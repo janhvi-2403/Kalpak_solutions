@@ -3,7 +3,7 @@
 import React, { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { apiClient, ApiClientError } from '@/lib/api-client';
+import { apiClient, ApiClientError, clearAuthToken } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import { KalpakLogo } from '@/components/KalpakLogo';
 import { Button, Alert, Input } from '@/components/ui';
@@ -30,7 +30,6 @@ import {
 } from '@kalpak/types';
 import { KALPAK_LOGO_DATA_URL } from '@/lib/kalpak-logo-base64';
 import { loadRazorpayScript } from '@/lib/razorpay';
-import { buildTenantSubdomainUrl } from '@/lib/subdomain';
 import { ALL_PLANS, getPlanDetails, PlanDetails } from '@/lib/plans';
 
 declare global {
@@ -338,6 +337,18 @@ function CheckoutContent() {
     }
   };
 
+  // Onboarding flow: Register -> Verify & 2FA -> Plan -> Payment -> Company Setup -> Login -> Dashboard.
+  // Once company setup is finished, end the onboarding session and send the admin to sign in.
+  const signOutToLogin = async () => {
+    try {
+      await apiClient('/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore logout errors; local cleanup below still forces a fresh sign-in
+    }
+    clearAuthToken();
+    window.location.href = '/login?returnUrl=%2Fdashboard&setup=complete';
+  };
+
   const handleSaveCompanySetup = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSavingSetup(true);
@@ -356,15 +367,12 @@ function CheckoutContent() {
         }),
       });
 
-      // Mark onboarding completed in tenant settings so companies enter dashboard directly
+      // Mark onboarding completed, then require a fresh sign-in before entering the Client Admin dashboard
       await apiClient('/tenants/onboarding/complete', {
         method: 'POST',
       }).catch(() => {});
 
-      const updated = await refetchSession();
-      const targetSlug = updated?.activeTenant?.slug || activeTenant?.slug;
-      const targetUrl = targetSlug ? buildTenantSubdomainUrl(targetSlug, '/dashboard') : '/dashboard';
-      window.location.href = targetUrl;
+      await signOutToLogin();
     } catch (err: unknown) {
       if (err instanceof ApiClientError) {
         setSetupError(err.errorResponse?.message || 'Failed to save company profile');
@@ -382,12 +390,9 @@ function CheckoutContent() {
       await apiClient('/tenants/onboarding/complete', {
         method: 'POST',
       }).catch(() => {});
-      const updated = await refetchSession();
-      const targetSlug = updated?.activeTenant?.slug || activeTenant?.slug;
-      const targetUrl = targetSlug ? buildTenantSubdomainUrl(targetSlug, '/dashboard') : '/dashboard';
-      window.location.href = targetUrl;
+      await signOutToLogin();
     } catch {
-      window.location.href = '/dashboard';
+      await signOutToLogin();
     } finally {
       setIsSavingSetup(false);
     }
@@ -651,7 +656,7 @@ function CheckoutContent() {
                 disabled={isSavingSetup}
                 className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl font-bold text-slate-700 hover:text-slate-900 text-xs bg-white hover:bg-slate-50 border border-slate-200 transition-all cursor-pointer"
               >
-                <span>Direct to Dashboard &rarr;</span>
+                <span>Skip Setup &amp; Sign In &rarr;</span>
               </button>
             </div>
           </div>
@@ -844,7 +849,7 @@ function CheckoutContent() {
                     disabled={isSavingSetup}
                     className="text-xs font-bold text-slate-500 hover:text-orange-600 transition-colors"
                   >
-                    Skip Setup & Enter Dashboard &rarr;
+                    Skip Setup & Sign In &rarr;
                   </button>
 
                   <Button
@@ -859,7 +864,7 @@ function CheckoutContent() {
                       </span>
                     ) : (
                       <span className="flex items-center gap-2">
-                        <span>Save & Enter Dashboard</span>
+                        <span>Save & Continue to Sign In</span>
                         <ArrowRight className="w-4 h-4" />
                       </span>
                     )}

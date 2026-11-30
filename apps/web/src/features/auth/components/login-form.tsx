@@ -344,6 +344,12 @@ export function LoginForm() {
           <div className="mb-6">
             <Alert variant="error">{error}</Alert>
           </div>
+        ) : searchParams?.get('setup') === 'complete' && !isMfaStep ? (
+          <div className="mb-6">
+            <Alert variant="success">
+              Your plan is active and your company workspace is configured. Sign in to open your Client Admin dashboard.
+            </Alert>
+          </div>
         ) : null}
 
         {!isMfaStep ? (

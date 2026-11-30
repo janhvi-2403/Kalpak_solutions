@@ -32,6 +32,10 @@ function VerifyEmailContent() {
   const plan = searchParams.get('plan') || '';
   const returnUrl = searchParams.get('returnUrl') || '/plans';
   const checkoutUrl = `/login?returnUrl=${encodeURIComponent(returnUrl)}${plan ? `&plan=${encodeURIComponent(plan)}` : ''}`;
+  // After 2FA is activated in this browser the session is fully verified, so the new
+  // Client Admin goes straight to plan purchase -> company setup -> login -> dashboard.
+  const safeReturnUrl = returnUrl.startsWith('/') && !returnUrl.startsWith('//') ? returnUrl : '/plans';
+  const purchaseUrl = plan ? `/checkout?plan=${encodeURIComponent(plan)}` : safeReturnUrl;
 
   const [isVerifying, setIsVerifying] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
@@ -42,6 +46,7 @@ function VerifyEmailContent() {
   const [totpCode, setTotpCode] = useState('');
   const [isEnablingMfa, setIsEnablingMfa] = useState(false);
   const [mfaEnabledSuccess, setMfaEnabledSuccess] = useState(false);
+  const [mfaJustActivated, setMfaJustActivated] = useState(false);
   const [mfaError, setMfaError] = useState<string | null>(null);
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedCodes, setCopiedCodes] = useState(false);
@@ -151,6 +156,7 @@ function VerifyEmailContent() {
         method: 'POST',
         body: JSON.stringify({ code: totpCode.trim() }),
       });
+      setMfaJustActivated(true);
       setMfaEnabledSuccess(true);
     } catch (err) {
       if (err instanceof ApiClientError) {
@@ -272,12 +278,22 @@ function VerifyEmailContent() {
                 </div>
               )}
 
-              <Link href={checkoutUrl} className="block">
-                <Button className="w-full h-11 text-sm font-extrabold text-white bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 hover:from-orange-600 shadow-lg shadow-orange-500/25">
-                  <span>Sign In & Enter Workspace</span>
-                  <ArrowRight className="ml-2 w-4 h-4" />
-                </Button>
-              </Link>
+              {mfaJustActivated ? (
+                // Full page navigation so the auth context loads the newly verified session
+                <a href={purchaseUrl} className="block">
+                  <Button className="w-full h-11 text-sm font-extrabold text-white bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 hover:from-orange-600 shadow-lg shadow-orange-500/25">
+                    <span>Continue to Choose Your Plan</span>
+                    <ArrowRight className="ml-2 w-4 h-4" />
+                  </Button>
+                </a>
+              ) : (
+                <Link href={checkoutUrl} className="block">
+                  <Button className="w-full h-11 text-sm font-extrabold text-white bg-gradient-to-r from-orange-500 via-amber-500 to-orange-600 hover:from-orange-600 shadow-lg shadow-orange-500/25">
+                    <span>Sign In & Enter Workspace</span>
+                    <ArrowRight className="ml-2 w-4 h-4" />
+                  </Button>
+                </Link>
+              )}
             </div>
           ) : mfaSetup ? (
             /* Sub-State 2B: Configure Google Authenticator 2FA */
