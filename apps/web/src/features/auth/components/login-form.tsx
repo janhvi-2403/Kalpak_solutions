@@ -96,9 +96,16 @@ export function LoginForm() {
       ? `/checkout?plan=${planParam}`
       : sanitizeReturnUrl(searchParams?.get('returnUrl'), defaultDest);
 
-    // If Client Admin has not finished onboarding, route to all plans page
+    // If Client Admin has not finished onboarding, always route to plans page
+    // unless they are already heading to plans, checkout, or onboarding
     const onboardingCompleted = (tenantSettings as any)?.onboarding?.completed;
-    if (userRole === 'CLIENT_ADMIN' && onboardingCompleted === false && dest === '/dashboard') {
+    if (
+      userRole === 'CLIENT_ADMIN' &&
+      onboardingCompleted === false &&
+      !dest.startsWith('/plans') &&
+      !dest.startsWith('/checkout') &&
+      !dest.startsWith('/onboarding')
+    ) {
       dest = '/plans';
     }
 
