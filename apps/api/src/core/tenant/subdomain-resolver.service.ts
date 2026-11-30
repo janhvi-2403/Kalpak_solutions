@@ -73,6 +73,12 @@ export class SubdomainResolverService {
         } else if (hostname.endsWith('.lvh.me')) {
           const parts = hostname.replace(/\.lvh\.me$/, '').split('.');
           candidate = parts[parts.length - 1] || null;
+        } else if (hostname.endsWith('.onrender.com')) {
+          // Render's shared domain: a single label (e.g. kalpak-api-o6cm.onrender.com) is the
+          // service's own hostname, never a tenant. Must run before the APP_BASE_DOMAIN check,
+          // because APP_BASE_DOMAIN is set to onrender.com on Render.
+          const parts = hostname.replace(/\.onrender\.com$/, '').split('.');
+          candidate = parts.length > 1 ? (parts[0] ?? null) : null;
         } else if (hostname.endsWith('.kalpaksolutions.com')) {
           // Explicit production custom domain match (e.g. acme.kalpaksolutions.com)
           const prefix = hostname.slice(0, -'.kalpaksolutions.com'.length);
@@ -83,9 +89,6 @@ export class SubdomainResolverService {
           const prefix = hostname.slice(0, -(baseDomain.length + 1));
           const parts = prefix.split('.');
           candidate = parts[parts.length - 1] || null;
-        } else if (hostname.endsWith('.onrender.com')) {
-          const parts = hostname.replace(/\.onrender\.com$/, '').split('.');
-          candidate = parts.length > 1 ? (parts[0] ?? null) : null;
         } else {
           // Generic multi-level subdomain detection (e.g. acme.kalpaksolutions.com)
           const parts = hostname.split('.');
