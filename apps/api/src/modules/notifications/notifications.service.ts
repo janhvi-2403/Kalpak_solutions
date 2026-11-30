@@ -14,7 +14,7 @@ export class NotificationsService {
   public getWebBaseUrl(): string {
     const configured = this.config.WEB_BASE_URL;
     if (process.env.NODE_ENV === 'production' && (!configured || configured.includes('localhost'))) {
-      return 'https://kalpak-web.onrender.com';
+      return 'https://kalpak-web-wzow.onrender.com';
     }
     return configured || 'http://localhost:3000';
   }

@@ -546,7 +546,7 @@ export class AuthService {
     const baseUrl =
       typeof this.mailService?.getWebBaseUrl === 'function'
         ? this.mailService.getWebBaseUrl()
-        : 'https://kalpak-web.onrender.com';
+        : 'https://kalpak-web-wzow.onrender.com';
     const verificationUrl = `${baseUrl}/verify-email?token=${token}`;
     const redirectUrl = `/verify-email?email=${encodeURIComponent(email)}`;
 
