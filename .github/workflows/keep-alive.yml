@@ -14,7 +14,7 @@ jobs:
       - name: Ping Kalpak Backend API
         run: |
           echo "Pinging Kalpak Backend API health check..."
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://kalpak-api.onrender.com/health)
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://kalpak-api-o6cm.onrender.com/health)
           echo "API Health Status: $HTTP_STATUS"
           if [ "$HTTP_STATUS" -eq 200 ]; then
             echo "Backend is warm and active."

@@ -1110,7 +1110,7 @@ export default function HelpAndSupportPage() {
             </a>
 
             <a
-              href="https://kalpak-api.onrender.com/api/docs"
+              href="https://kalpak-api-o6cm.onrender.com/api/docs"
               target="_blank"
               rel="noreferrer"
               className="p-2.5 rounded-xl border border-slate-200 hover:border-orange-300 hover:bg-orange-50/50 flex items-center justify-between transition-colors text-slate-700 font-medium"

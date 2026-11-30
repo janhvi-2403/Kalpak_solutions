@@ -148,7 +148,7 @@ export class EmailConfigController {
           provider: 'CLOUDMAILIN',
           webhookUrl: process.env.API_BASE_URL
             ? `${process.env.API_BASE_URL.replace(/\/$/, '')}/webhooks/cloudmailin`
-            : 'https://kalpak-api.onrender.com/webhooks/cloudmailin',
+            : 'https://kalpak-api-o6cm.onrender.com/webhooks/cloudmailin',
           webhookSecretConfigured: false,
           status: 'ACTIVE',
         },

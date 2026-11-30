@@ -19,9 +19,9 @@ export class KeepAliveService implements OnModuleInit, OnModuleDestroy {
 
     const apiUrl = process.env.RENDER_EXTERNAL_URL
       ? `${process.env.RENDER_EXTERNAL_URL}/health`
-      : 'https://kalpak-api.onrender.com/health';
+      : 'https://kalpak-api-o6cm.onrender.com/health';
 
-    const webUrl = 'https://kalpak-web.onrender.com';
+    const webUrl = 'https://kalpak-web-wzow.onrender.com';
 
     this.logger.log(`KeepAliveService initialized. Scheduled heartbeat every 10 minutes to prevent Render idle sleep.`);
 

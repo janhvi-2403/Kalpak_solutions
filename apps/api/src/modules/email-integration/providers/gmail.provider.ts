@@ -46,7 +46,7 @@ export class GmailEmailProvider {
     if (configured && configured.trim()) {
       return configured.trim();
     }
-    const apiBase = (this.config.API_BASE_URL || process.env.API_BASE_URL || 'https://kalpak-api.onrender.com').replace(/\/+$/, '');
+    const apiBase = (this.config.API_BASE_URL || process.env.API_BASE_URL || 'https://kalpak-api-o6cm.onrender.com').replace(/\/+$/, '');
     return `${apiBase}/api/v1/email-integration/gmail/oauth/callback`;
   }
 
