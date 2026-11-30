@@ -37,6 +37,19 @@ function PlansContent() {
     } | null;
   } | null>(null);
   const [checkingSubscription, setCheckingSubscription] = useState(true);
+  const [isEnteringDashboard, setIsEnteringDashboard] = useState(false);
+
+  // A paid organization whose onboarding flag never got saved (e.g. the company setup step failed)
+  // would otherwise bounce between /dashboard and /plans forever. Finalize onboarding first.
+  const handleGoToDashboard = async () => {
+    setIsEnteringDashboard(true);
+    const onboardingCompleted = (activeTenant?.settings as any)?.onboarding?.completed;
+    if (onboardingCompleted === false) {
+      await apiClient('/tenants/onboarding/complete', { method: 'POST' }).catch(() => {});
+    }
+    // Full reload so the session (and tenant settings) are fetched fresh
+    window.location.href = '/dashboard';
+  };
 
   // Check if active subscription exists
   useEffect(() => {
@@ -149,12 +162,14 @@ function PlansContent() {
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <Link
-                  href="/dashboard"
-                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 shadow-sm transition-colors whitespace-nowrap"
+                <button
+                  type="button"
+                  onClick={handleGoToDashboard}
+                  disabled={isEnteringDashboard}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 shadow-sm transition-colors whitespace-nowrap"
                 >
-                  Go to Dashboard &rarr;
-                </Link>
+                  {isEnteringDashboard ? 'Opening Dashboard...' : <>Go to Dashboard &rarr;</>}
+                </button>
               </div>
             </div>
           )}
