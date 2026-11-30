@@ -25,7 +25,7 @@ jobs:
       - name: Ping Kalpak Web Frontend
         run: |
           echo "Pinging Kalpak Web Frontend..."
-          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://kalpak-web.onrender.com)
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://kalpak-web-wzow.onrender.com)
           echo "Web Status: $HTTP_STATUS"
           if [ "$HTTP_STATUS" -eq 200 ]; then
             echo "Frontend is warm and active."

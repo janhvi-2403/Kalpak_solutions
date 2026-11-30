@@ -216,7 +216,19 @@ function SignupContent() {
           setGeneralError(err.message || 'Registration failed. Please try again.');
         }
       } else {
-        setGeneralError('An unexpected network error occurred. Please check your connection.');
+        // Log the raw error for debugging
+        console.error('[Signup] Non-API network error during registration:', err);
+
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        const isNetworkDown = err instanceof TypeError;
+
+        if (isAbort) {
+          setGeneralError('The request timed out. The server may be starting up — please wait a moment and try again.');
+        } else if (isNetworkDown) {
+          setGeneralError('Could not reach the server. Please check your internet connection or try again in a few moments.');
+        } else {
+          setGeneralError('An unexpected error occurred during registration. Please try again.');
+        }
       }
     } finally {
       setIsLoading(false);
