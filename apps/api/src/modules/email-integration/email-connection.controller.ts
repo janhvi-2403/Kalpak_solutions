@@ -2,6 +2,7 @@ import {
   Controller,
   Get,
   Post,
+  Body,
   Query,
   Res,
   UseGuards,
@@ -11,6 +12,8 @@ import {
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { Response } from 'express';
 import { createHmac } from 'crypto';
+import { promises as dns } from 'dns';
+import { isIP } from 'net';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantGuard } from '../../core/tenant/tenant.guard';
 import { PermissionsGuard } from '../../core/rbac/permissions.guard';
@@ -23,6 +26,26 @@ import { GmailSyncService } from './gmail-sync.service';
 import { AuditService } from '../audit/audit.service';
 import { getConfig } from '@kalpak/config';
 import { EmailConnectionStatus } from '@kalpak/database';
+import { MailboxService, IMAP_PROVIDER } from './mailbox.service';
+import { ImapSmtpProvider, ImapSmtpCredentials, MAILBOX_PRESETS } from './providers/imap-smtp.provider';
+import { ConnectImapMailboxDto } from './dto/connect-mailbox.dto';
+import { RateLimit } from '../../core/auth/rate-limiter.guard';
+
+/** Rejects hostnames that resolve to loopback/private/link-local ranges (SSRF protection). */
+async function assertPublicHost(host: string): Promise<void> {
+  const isPrivate = (ip: string) =>
+    /^(127\.|10\.|192\.168\.|169\.254\.|0\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip) ||
+    ip === '::1' ||
+    /^f[cd]/i.test(ip) ||
+    /^fe80/i.test(ip);
+  const addresses = isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true }).catch(() => []);
+  if (addresses.length === 0) {
+    throw new BadRequestException(`Mail server "${host}" could not be found`);
+  }
+  if (addresses.some((a) => isPrivate(a.address))) {
+    throw new BadRequestException(`Mail server "${host}" is not allowed`);
+  }
+}
 
 @ApiTags('Tenant Email Integration (Gmail & Google OAuth)')
 @Controller('email-integration/gmail')
@@ -33,7 +56,9 @@ export class EmailConnectionController {
     private readonly prisma: PrismaService,
     private readonly gmailProvider: GmailEmailProvider,
     private readonly gmailSyncService: GmailSyncService,
-    private readonly auditService: AuditService
+    private readonly auditService: AuditService,
+    private readonly mailboxService: MailboxService,
+    private readonly imapProvider: ImapSmtpProvider
   ) {}
 
   /**
@@ -133,7 +158,7 @@ export class EmailConnectionController {
   ) {
     if (!this.gmailProvider.clientId || !this.gmailProvider.clientSecret) {
       throw new BadRequestException(
-        'Google OAuth is not configured on the server. Please provide GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the environment variables.'
+        'Google sign-in is not set up on this server. Use "Connect with App Password" instead.'
       );
     }
 
@@ -237,6 +262,115 @@ export class EmailConnectionController {
     }
   }
 
+  @Post('connect-imap')
+  @ApiBearerAuth()
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @RateLimit({ points: 5, durationSeconds: 300 })
+  @ApiOperation({ summary: 'Connect a company mailbox using IMAP/SMTP and an App Password (free, no OAuth app needed)' })
+  async connectImap(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Body() dto: ConnectImapMailboxDto
+  ) {
+    const emailAddress = dto.emailAddress.trim().toLowerCase();
+    const servers =
+      dto.preset === 'CUSTOM'
+        ? {
+            imapHost: dto.imapHost!.trim(),
+            imapPort: dto.imapPort!,
+            smtpHost: dto.smtpHost!.trim(),
+            smtpPort: dto.smtpPort!,
+          }
+        : MAILBOX_PRESETS[dto.preset];
+
+    if (dto.preset === 'CUSTOM') {
+      await assertPublicHost(servers.imapHost);
+      await assertPublicHost(servers.smtpHost);
+    }
+
+    const credentials: ImapSmtpCredentials = {
+      type: 'IMAP_SMTP',
+      username: dto.username?.trim() || emailAddress,
+      // Google shows app passwords as "abcd efgh ijkl mnop"; spaces are not part of the password
+      password: dto.appPassword.replace(/\s+/g, ''),
+      ...servers,
+    };
+
+    // A mailbox may belong to only one company, otherwise its emails could reach the wrong tenant
+    const ownedElsewhere = await this.withTenant(null, true, (tx) =>
+      tx.emailConnection.findFirst({
+        where: {
+          emailAddress,
+          tenantId: { not: tenantCtx.tenantId },
+          status: EmailConnectionStatus.CONNECTED,
+        },
+        select: { id: true },
+      })
+    );
+    if (ownedElsewhere) {
+      throw new BadRequestException('This mailbox is already connected to another organization.');
+    }
+
+    try {
+      await this.imapProvider.verifyCredentials(credentials);
+    } catch (err: any) {
+      throw new BadRequestException(err?.message || 'Could not connect to the mailbox');
+    }
+
+    const encryptedTokenData = this.mailboxService.encryptImapCredentials(credentials);
+
+    await this.withTenant(tenantCtx.tenantId, false, async (tx) => {
+      await tx.emailConnection.upsert({
+        where: { tenantId: tenantCtx.tenantId },
+        update: {
+          provider: IMAP_PROVIDER,
+          emailAddress,
+          encryptedTokenData,
+          status: EmailConnectionStatus.CONNECTED,
+          lastSyncAt: null,
+          lastHistoryId: null,
+        },
+        create: {
+          tenantId: tenantCtx.tenantId,
+          provider: IMAP_PROVIDER,
+          emailAddress,
+          encryptedTokenData,
+          status: EmailConnectionStatus.CONNECTED,
+        },
+      });
+
+      await tx.emailConfiguration.upsert({
+        where: { tenantId: tenantCtx.tenantId },
+        update: { supportEmail: emailAddress, provider: IMAP_PROVIDER, enabled: true, status: 'ACTIVE' },
+        create: {
+          tenantId: tenantCtx.tenantId,
+          supportEmail: emailAddress,
+          provider: IMAP_PROVIDER,
+          enabled: true,
+          status: 'ACTIVE',
+        },
+      });
+    });
+
+    await this.auditService.record({
+      tenantId: tenantCtx.tenantId,
+      actorId: user.id,
+      eventType: AuditEventType.TENANT_UPDATED,
+      resourceType: 'EMAIL_CONNECTION',
+      resourceId: tenantCtx.tenantId,
+      action: 'IMAP_MAILBOX_CONNECTED',
+      metadata: { emailAddress, imapHost: servers.imapHost, smtpHost: servers.smtpHost },
+    });
+
+    return {
+      success: true,
+      message: `Mailbox ${emailAddress} connected. New emails will become tickets within about a minute.`,
+      emailAddress,
+      provider: IMAP_PROVIDER,
+    };
+  }
+
   @Post('disconnect')
   @ApiBearerAuth()
   @UseGuards(TenantGuard, PermissionsGuard)
@@ -257,7 +391,7 @@ export class EmailConnectionController {
     }
 
     try {
-      if (connection.encryptedTokenData) {
+      if (connection.encryptedTokenData && !this.mailboxService.isImap(connection)) {
         const tokens = this.gmailSyncService.decryptTokens(connection.encryptedTokenData);
         if (tokens.refreshToken || tokens.accessToken) {
           await this.gmailProvider.revokeToken(tokens.refreshToken || tokens.accessToken);

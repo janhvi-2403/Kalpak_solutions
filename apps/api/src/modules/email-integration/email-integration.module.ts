@@ -13,6 +13,8 @@ import { GenericInboundProvider } from './providers/generic.provider';
 import { CloudMailinInboundProvider } from './providers/cloudmailin.provider';
 
 import { GmailSyncService } from './gmail-sync.service';
+import { MailboxService } from './mailbox.service';
+import { ImapSmtpProvider } from './providers/imap-smtp.provider';
 import { EmailProviderService } from './email-provider.service';
 import { DepartmentRoutingService } from './department-routing.service';
 import { TenantResolverService } from './tenant-resolver.service';
@@ -38,6 +40,8 @@ import { OutgoingEmailController } from './outgoing-email.controller';
   providers: [
     GmailEmailProvider,
     GmailSyncService,
+    ImapSmtpProvider,
+    MailboxService,
     MailgunInboundProvider,
     ResendInboundProvider,
     PostmarkInboundProvider,
@@ -61,6 +65,8 @@ import { OutgoingEmailController } from './outgoing-email.controller';
   exports: [
     GmailEmailProvider,
     GmailSyncService,
+    ImapSmtpProvider,
+    MailboxService,
     CloudMailinInboundProvider,
     InboundEmailService,
     TenantResolverService,

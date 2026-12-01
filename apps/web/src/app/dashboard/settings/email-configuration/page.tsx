@@ -86,6 +86,16 @@ export default function EmailConfigurationPage() {
   const [isConnectingGmail, setIsConnectingGmail] = useState<boolean>(false);
   const [isDisconnectingGmail, setIsDisconnectingGmail] = useState<boolean>(false);
   const [isSyncingGmail, setIsSyncingGmail] = useState<boolean>(false);
+  const [mailboxForm, setMailboxForm] = useState({
+    preset: 'GMAIL' as 'GMAIL' | 'ZOHO' | 'YAHOO' | 'CUSTOM',
+    emailAddress: '',
+    appPassword: '',
+    imapHost: '',
+    imapPort: '993',
+    smtpHost: '',
+    smtpPort: '465',
+  });
+  const [isConnectingMailbox, setIsConnectingMailbox] = useState<boolean>(false);
   const [copiedInbound, setCopiedInbound] = useState<boolean>(false);
 
   // General Page & Feedback State
@@ -243,6 +253,37 @@ export default function EmailConfigurationPage() {
         type: 'error',
         message: err?.message || 'Google OAuth is not configured on server (requires GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET).',
       });
+    }
+  };
+
+  // Connect a mailbox with IMAP/SMTP + App Password (free, no Google OAuth app required)
+  const handleConnectMailbox = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setIsConnectingMailbox(true);
+      setFeedback(null);
+      const isCustom = mailboxForm.preset === 'CUSTOM';
+      const res = await apiClient<{ message: string }>('/email-integration/gmail/connect-imap', {
+        method: 'POST',
+        body: JSON.stringify({
+          preset: mailboxForm.preset,
+          emailAddress: mailboxForm.emailAddress.trim(),
+          appPassword: mailboxForm.appPassword,
+          ...(isCustom && {
+            imapHost: mailboxForm.imapHost.trim(),
+            imapPort: Number(mailboxForm.imapPort),
+            smtpHost: mailboxForm.smtpHost.trim(),
+            smtpPort: Number(mailboxForm.smtpPort),
+          }),
+        }),
+      });
+      setFeedback({ type: 'success', message: res?.message || 'Mailbox connected.' });
+      setMailboxForm((f) => ({ ...f, appPassword: '' }));
+      await Promise.all([fetchGmailStatus(), fetchPolicyConfig(), fetchInboundIntegration()]);
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Could not connect the mailbox' });
+    } finally {
+      setIsConnectingMailbox(false);
     }
   };
 
@@ -549,7 +590,7 @@ export default function EmailConfigurationPage() {
           <CardHeader className="p-6 pb-4">
             <div className="flex items-center justify-between gap-2">
               <Badge variant="neutral" className="bg-blue-100/80 text-blue-800 border-blue-300 font-bold text-[11px] px-2.5 py-0.5">
-                Channel 2 • 1-Click Google OAuth
+                Channel 2 • Your Own Mailbox
               </Badge>
               {gmailConnection.isConnected ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200">
@@ -564,10 +605,10 @@ export default function EmailConfigurationPage() {
             </div>
             <CardTitle className="text-base font-bold text-slate-900 mt-3 flex items-center gap-2">
               <Inbox className="w-5 h-5 text-blue-600" />
-              Connect with Google Workspace / Gmail
+              Connect Your Support Mailbox
             </CardTitle>
             <CardDescription className="text-xs text-slate-500 mt-1">
-              Connect your company&apos;s official Google Workspace or Gmail support mailbox. Incoming customer emails and replies sync into tickets automatically.
+              Connect your company&apos;s support mailbox (Gmail, Zoho, Yahoo or your own domain). Customer emails become tickets automatically, and ticket updates are sent to customers from this address.
             </CardDescription>
           </CardHeader>
           <CardContent className="p-6 pt-0 space-y-4">
@@ -614,52 +655,123 @@ export default function EmailConfigurationPage() {
                 </div>
               </div>
             ) : (
-              <div className="space-y-3">
+              <form onSubmit={handleConnectMailbox} className="space-y-3">
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['GMAIL', 'ZOHO', 'YAHOO', 'CUSTOM'] as const).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setMailboxForm((f) => ({ ...f, preset: p }))}
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-bold transition-colors ${
+                        mailboxForm.preset === p
+                          ? 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {p === 'CUSTOM' ? 'Other' : p.charAt(0) + p.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+                </div>
+                <div>
+                  <label htmlFor="mb-email" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    Support email address
+                  </label>
+                  <input
+                    id="mb-email"
+                    type="email"
+                    required
+                    autoComplete="off"
+                    placeholder="support@yourcompany.com"
+                    value={mailboxForm.emailAddress}
+                    onChange={(e) => setMailboxForm((f) => ({ ...f, emailAddress: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="mb-pass" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                    App Password
+                  </label>
+                  <input
+                    id="mb-pass"
+                    type="password"
+                    required
+                    autoComplete="new-password"
+                    placeholder="16-character app password"
+                    value={mailboxForm.appPassword}
+                    onChange={(e) => setMailboxForm((f) => ({ ...f, appPassword: e.target.value }))}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+                  />
+                </div>
+                {mailboxForm.preset === 'CUSTOM' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      aria-label="IMAP server"
+                      required
+                      placeholder="imap.yourhost.com"
+                      value={mailboxForm.imapHost}
+                      onChange={(e) => setMailboxForm((f) => ({ ...f, imapHost: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 col-span-2"
+                    />
+                    <input
+                      aria-label="IMAP port"
+                      required
+                      inputMode="numeric"
+                      value={mailboxForm.imapPort}
+                      onChange={(e) => setMailboxForm((f) => ({ ...f, imapPort: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <input
+                      aria-label="SMTP server"
+                      required
+                      placeholder="smtp.yourhost.com"
+                      value={mailboxForm.smtpHost}
+                      onChange={(e) => setMailboxForm((f) => ({ ...f, smtpHost: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 col-span-2"
+                    />
+                    <input
+                      aria-label="SMTP port"
+                      required
+                      inputMode="numeric"
+                      value={mailboxForm.smtpPort}
+                      onChange={(e) => setMailboxForm((f) => ({ ...f, smtpPort: e.target.value }))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                )}
                 <Button
-                  type="button"
-                  onClick={handleConnectGmail}
-                  disabled={isConnectingGmail}
-                  className="w-full bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 font-bold shadow-sm py-2.5 flex items-center justify-center gap-2.5 transition-colors"
+                  type="submit"
+                  disabled={isConnectingMailbox}
+                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 flex items-center justify-center gap-2"
                 >
-                  {isConnectingGmail ? (
+                  {isConnectingMailbox ? (
                     <>
-                      <RefreshCw className="w-4 h-4 animate-spin text-slate-600" />
-                      <span>Redirecting to Google...</span>
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      <span>Testing connection...</span>
                     </>
                   ) : (
-                    <>
-                      <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                        <path
-                          fill="#4285F4"
-                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z"
-                        />
-                      </svg>
-                      <span>Connect Google Workspace / Gmail (1-Click)</span>
-                    </>
+                    <span>Test &amp; Connect Mailbox</span>
                   )}
                 </Button>
                 <div className="p-3 bg-blue-50/60 rounded-xl border border-blue-100 text-xs text-slate-600 space-y-1">
                   <p className="font-semibold text-slate-800 flex items-center gap-1.5">
                     <ShieldCheck className="w-3.5 h-3.5 text-blue-600" />
-                    Official Google OAuth 2.0
+                    How to get a Gmail App Password
                   </p>
-                  <p className="text-[11px] text-slate-500 leading-relaxed">
-                    Authenticate once with Google. No forwarding rules or technical configurations required.
-                  </p>
+                  <ol className="text-[11px] text-slate-500 leading-relaxed list-decimal ml-4">
+                    <li>Turn on 2-Step Verification for the Gmail account.</li>
+                    <li>Open myaccount.google.com/apppasswords and create one named &quot;Kalpak&quot;.</li>
+                    <li>Paste the 16-character password here. It is stored encrypted and never shown again.</li>
+                  </ol>
                 </div>
-              </div>
+                <button
+                  type="button"
+                  onClick={handleConnectGmail}
+                  disabled={isConnectingGmail}
+                  className="w-full text-[11px] text-slate-500 hover:text-blue-700 hover:underline"
+                >
+                  {isConnectingGmail ? 'Redirecting to Google...' : 'Or sign in with Google instead (needs server OAuth setup)'}
+                </button>
+              </form>
             )}
           </CardContent>
         </Card>

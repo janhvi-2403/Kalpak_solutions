@@ -15,6 +15,8 @@ export interface ParsedGmailMessage {
   inReplyTo?: string;
   references?: string;
   receivedAt: Date;
+  /** True for auto-replies, bounces, mailing lists and no-reply senders. */
+  isAutomated?: boolean;
   rawPayload: any;
 }
 

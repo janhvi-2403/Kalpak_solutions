@@ -1416,6 +1416,13 @@ export class AuthService {
 
     const activeMembership = validMemberships.find((m) => m.tenantId === session.activeTenantId);
 
+    const activeTenantSettings = activeMembership
+      ? await this.reconcileOnboardingWithSubscription(
+          activeMembership.tenant.id,
+          activeMembership.tenant.settings
+        )
+      : null;
+
     const headedDept = user.headedDepartments?.find(
       (d) => !session.activeTenantId || d.tenantId === session.activeTenantId
     ) || user.headedDepartments?.[0];
@@ -1443,7 +1450,7 @@ export class AuthService {
             name: activeMembership.tenant.name,
             slug: activeMembership.tenant.slug,
             status: activeMembership.tenant.status,
-            settings: activeMembership.tenant.settings,
+            settings: activeTenantSettings,
           }
         : null,
       department: userDept
@@ -1467,6 +1474,42 @@ export class AuthService {
         role: m.role.name,
       })),
     };
+  }
+
+  /**
+   * A tenant that already paid must never be sent back to /plans. If its onboarding flag was
+   * left at `completed: false` (e.g. the post-payment step failed), heal it from the
+   * subscription record and persist the fix.
+   */
+  private async reconcileOnboardingWithSubscription(tenantId: string, rawSettings: unknown) {
+    const settings = (rawSettings as Record<string, any>) || {};
+    if (settings.onboarding?.completed !== false) {
+      return rawSettings;
+    }
+
+    try {
+      const paidSubscription = await this.prisma.subscription.findFirst({
+        where: { tenantId, status: 'ACTIVE', endsAt: { gt: new Date() } },
+        select: { id: true },
+      });
+      if (!paidSubscription) {
+        return rawSettings;
+      }
+
+      const healedSettings = {
+        ...settings,
+        onboarding: { ...settings.onboarding, completed: true, currentStep: 9 },
+      };
+      await this.prisma.tenant.update({
+        where: { id: tenantId },
+        data: { settings: healedSettings },
+      });
+      logger.info({ tenantId }, 'Marked onboarding complete for tenant with active subscription');
+      return healedSettings;
+    } catch (err) {
+      logger.warn({ tenantId, err }, 'Failed to reconcile onboarding with subscription');
+      return rawSettings;
+    }
   }
 
   async resolveSubdomainInfo(

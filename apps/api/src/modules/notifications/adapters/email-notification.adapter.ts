@@ -3,8 +3,8 @@ import { ModuleRef } from '@nestjs/core';
 import { PrismaService } from '../../../core/database/prisma.service';
 import { logger } from '@kalpak/logger';
 import { getConfig } from '@kalpak/config';
-import { GmailEmailProvider } from '../../email-integration/providers/gmail.provider';
-import { GmailSyncService } from '../../email-integration/gmail-sync.service';
+import { MailboxService } from '../../email-integration/mailbox.service';
+import { MailService } from '../../../core/mail/mail.service';
 import { EmailConnectionStatus, EmailDirection, EmailProcessingStatus } from '@kalpak/database';
 
 export interface EmailDispatchPayload {
@@ -23,7 +23,8 @@ export class EmailNotificationAdapter {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly moduleRef: ModuleRef
+    private readonly moduleRef: ModuleRef,
+    private readonly mailService: MailService
   ) {}
 
   private getWebBaseUrl(): string {
@@ -75,81 +76,103 @@ export class EmailNotificationAdapter {
         });
 
         if (connection && connection.status === EmailConnectionStatus.CONNECTED) {
-          const gmailSync = this.moduleRef.get(GmailSyncService, { strict: false });
-          const gmailProvider = this.moduleRef.get(GmailEmailProvider, { strict: false });
+          const mailbox = this.moduleRef.get(MailboxService, { strict: false });
+          const htmlContent = this.generateHtml(payload, link);
+          const thread = await this.findThreadHeaders(payload.tenantId, payload.ticketId);
+          const tenant = await this.prisma.tenant.findUnique({
+            where: { id: payload.tenantId },
+            select: { name: true },
+          });
 
-          if (gmailSync && gmailProvider) {
-            const accessToken = await gmailSync.getValidAccessToken(connection);
-            const htmlContent = this.generateHtml(payload, link);
+          const sent = await mailbox.sendEmail(connection, {
+            fromName: tenant?.name ? `${tenant.name} Support` : undefined,
+            to: payload.to,
+            subject: payload.subject,
+            bodyHtml: htmlContent,
+            inReplyTo: thread?.inReplyTo,
+            references: thread?.references,
+          });
 
-            const sent = await gmailProvider.sendEmail(accessToken, connection.emailAddress, {
-              to: payload.to,
+          await this.prisma.emailMessage.create({
+            data: {
+              tenantId: payload.tenantId,
+              ticketId: payload.ticketId || null,
+              provider: connection.provider,
+              providerMessageId: sent.providerMessageId,
+              messageId: sent.messageId,
+              inReplyTo: thread?.inReplyTo || null,
+              references: thread?.references || null,
+              fromEmail: connection.emailAddress,
+              toEmail: payload.to,
               subject: payload.subject,
               bodyHtml: htmlContent,
-            });
+              direction: EmailDirection.OUTBOUND,
+              processingStatus: EmailProcessingStatus.PROCESSED,
+              receivedAt: new Date(),
+            },
+          });
 
-            // Store outbound EmailMessage record
-            await this.prisma.emailMessage.create({
-              data: {
-                tenantId: payload.tenantId,
-                ticketId: payload.ticketId || null,
-                provider: 'GMAIL',
-                providerMessageId: sent.providerMessageId,
-                messageId: sent.messageId,
-                fromEmail: connection.emailAddress,
-                toEmail: payload.to,
-                subject: payload.subject,
-                bodyHtml: htmlContent,
-                direction: EmailDirection.OUTBOUND,
-                processingStatus: EmailProcessingStatus.PROCESSED,
-                receivedAt: new Date(),
-              },
-            });
-
-            logger.info(
-              {
-                tenantId: payload.tenantId,
-                to: payload.to,
-                subject: payload.subject,
-                providerMessageId: sent.providerMessageId,
-              },
-              `[EmailNotificationAdapter] Real notification email sent via Gmail API`
-            );
-
-            return { success: true, messageId: sent.messageId };
-          }
+          logger.info(
+            { tenantId: payload.tenantId, to: payload.to, subject: payload.subject, provider: connection.provider },
+            '[EmailNotificationAdapter] Notification email sent from company mailbox'
+          );
+          return { success: true, messageId: sent.messageId };
         }
       } catch (err) {
         logger.error(
-          { err, payload },
-          '[EmailNotificationAdapter] Failed to send via Gmail API, falling back to simulated output'
+          { err, tenantId: payload.tenantId, to: payload.to, subject: payload.subject },
+          '[EmailNotificationAdapter] Company mailbox send failed, falling back to platform mailer'
         );
       }
     }
 
-    // Fallback simulation logger (for local dev / unconfigured Gmail)
-    const simulatedMessageId = `msg_sim_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    logger.info(
-      {
-        channel: 'EMAIL',
-        to: payload.to,
-        subject: payload.subject,
-        template: payload.template,
-        simulatedMessageId,
-      },
-      `[EmailNotificationAdapter] Dispatched email notification to ${payload.to}`
-    );
+    // ─────────────────────────────────────────────────────────────────────────
+    // Fallback: platform mailer (Kalpak's Gmail SMTP / Resend). Replies go to the
+    // company's support address when one is configured.
+    // ─────────────────────────────────────────────────────────────────────────
+    let replyTo: string | undefined;
+    if (payload.tenantId) {
+      const cfg = await this.prisma.emailConfiguration
+        .findUnique({ where: { tenantId: payload.tenantId }, select: { supportEmail: true } })
+        .catch(() => null);
+      replyTo = cfg?.supportEmail || undefined;
+    }
 
-    console.log('\n======================================================');
-    console.log(`📧 [EMAIL NOTIFICATION DISPATCHED]`);
-    console.log(`To: ${payload.to} (${payload.recipientName || 'User'})`);
-    console.log(`Subject: ${payload.subject}`);
-    console.log(`Template: ${payload.template}`);
-    console.log(`Link: ${link}`);
-    console.log('Data:', JSON.stringify(payload.data, null, 2));
-    console.log('======================================================\n');
+    const result = await this.mailService.sendEmail({
+      to: payload.to,
+      subject: payload.subject,
+      html: this.generateHtml(payload, link),
+      text: `${payload.subject}\n\nView details: ${link}`,
+      replyTo,
+    });
 
-    return { success: true, messageId: simulatedMessageId };
+    if (!result.success) {
+      logger.warn(
+        { to: payload.to, subject: payload.subject, error: result.error },
+        '[EmailNotificationAdapter] Notification email could not be delivered (no mailbox connected and platform mailer failed)'
+      );
+    }
+    return { success: result.success, messageId: result.messageId || 'not_sent' };
+  }
+
+  /**
+   * Returns In-Reply-To/References so every email about one ticket shows as a single
+   * conversation in the customer's inbox.
+   */
+  private async findThreadHeaders(
+    tenantId: string,
+    ticketId?: string
+  ): Promise<{ inReplyTo: string; references: string } | null> {
+    if (!ticketId) return null;
+    const messages = await this.prisma.emailMessage.findMany({
+      where: { tenantId, ticketId, messageId: { not: null } },
+      orderBy: { createdAt: 'asc' },
+      select: { messageId: true },
+      take: 20,
+    });
+    const ids = messages.map((m) => m.messageId).filter((id): id is string => !!id);
+    if (ids.length === 0) return null;
+    return { inReplyTo: ids[ids.length - 1]!, references: ids.join(' ') };
   }
 
   private generateHtml(payload: EmailDispatchPayload, link: string): string {

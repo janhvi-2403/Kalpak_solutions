@@ -12,6 +12,7 @@ import { GmailEmailProvider, GoogleTokenData, ParsedGmailMessage } from './provi
 import { TicketsService } from '../tickets/tickets.service';
 import { DepartmentRoutingService } from './department-routing.service';
 import { AuditService } from '../audit/audit.service';
+import { MailboxService } from './mailbox.service';
 import { encryptSecret, decryptSecret } from '@kalpak/auth';
 import { getConfig } from '@kalpak/config';
 import { TenantContext, SystemRole, AuditEventType } from '@kalpak/types';
@@ -31,18 +32,19 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
     @Inject(forwardRef(() => TicketsService))
     private readonly ticketsService: TicketsService,
     private readonly routingService: DepartmentRoutingService,
-    private readonly auditService: AuditService
+    private readonly auditService: AuditService,
+    @Inject(forwardRef(() => MailboxService))
+    private readonly mailbox: MailboxService
   ) {}
 
   onModuleInit() {
-    if (this.config.EMAIL_PROVIDER !== 'gmail') {
-      this.logger.log(
-        `[GmailSyncService] Background Gmail polling disabled (active EMAIL_PROVIDER is '${this.config.EMAIL_PROVIDER}')`
-      );
+    if (process.env.NODE_ENV === 'test' || process.env.DISABLE_MAILBOX_POLLING === 'true') {
+      this.logger.log('[MailboxSync] Background mailbox polling disabled for this process');
       return;
     }
 
-    this.logger.log('Initializing Gmail scheduled sync service (Polling interval: 60s)...');
+    // Polls every tenant mailbox connected via Google OAuth or IMAP/SMTP.
+    this.logger.log('Initializing tenant mailbox sync (Polling interval: 60s)...');
     // Run scheduled sync every 60 seconds
     this.pollIntervalTimer = setInterval(async () => {
       if (this.isPollingActive) {
@@ -186,20 +188,13 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
       return { syncedCount: 0, errors: ['Email integration is disabled in tenant settings'] };
     }
 
-    let accessToken: string;
-    try {
-      accessToken = await this.getValidAccessToken(connection);
-    } catch (err: any) {
-      return { syncedCount: 0, errors: [err?.message || 'Failed retrieving valid access token'] };
-    }
-
-    // Fetch incoming messages from Gmail
+    // Fetch unread incoming messages from the connected mailbox (Gmail API or IMAP)
     let messages: ParsedGmailMessage[];
     try {
-      messages = await this.gmailProvider.fetchNewMessages(accessToken, 'label:INBOX');
+      messages = await this.mailbox.fetchNewMessages(connection);
     } catch (err: any) {
-      this.logger.error(`Failed fetching messages from Gmail API for ${connection.emailAddress}: ${err}`);
-      return { syncedCount: 0, errors: [err?.message || 'Gmail fetch failed'] };
+      this.logger.error(`Failed fetching messages for ${connection.emailAddress}: ${err}`);
+      return { syncedCount: 0, errors: [err?.message || 'Mailbox fetch failed'] };
     }
 
     if (messages.length === 0) {
@@ -221,9 +216,16 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
       isSuperAdmin: false,
     };
 
+    const tenantRecord = await this.withTenant(tenantId, false, (tx) =>
+      tx.tenant.findUnique({ where: { id: tenantId }, select: { name: true } })
+    );
+    const senderName = tenantRecord?.name ? `${tenantRecord.name} Support` : 'Customer Support';
+
     return this.tenantContextService.runWithContext(tenantContext, async () => {
       let syncedCount = 0;
       const errors: string[] = [];
+      // Messages that are fully handled and may be marked as read in the mailbox
+      const processedIds: string[] = [];
 
       for (const msg of messages) {
         try {
@@ -238,11 +240,34 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
           });
 
           if (existing) {
-            continue; // Already processed
+            processedIds.push(msg.providerMessageId); // Already processed
+            continue;
           }
 
           // Ignore emails sent by the mailbox itself to prevent loops
-          if (msg.fromEmail.toLowerCase() === connection.emailAddress.toLowerCase()) {
+          if (!msg.fromEmail || msg.fromEmail.toLowerCase() === connection.emailAddress.toLowerCase()) {
+            processedIds.push(msg.providerMessageId);
+            continue;
+          }
+
+          // Never create tickets from (or auto-reply to) auto-replies, bounces or no-reply senders
+          if (msg.isAutomated) {
+            await this.prisma.emailMessage.create({
+              data: {
+                tenantId,
+                provider: connection.provider,
+                providerMessageId: msg.providerMessageId,
+                messageId: msg.messageId,
+                fromEmail: msg.fromEmail,
+                toEmail: msg.toEmail,
+                subject: msg.subject.slice(0, 500),
+                bodyText: msg.bodyText,
+                direction: 'INBOUND',
+                processingStatus: 'IGNORED',
+                receivedAt: msg.receivedAt,
+              },
+            });
+            processedIds.push(msg.providerMessageId);
             continue;
           }
 
@@ -265,7 +290,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               await this.prisma.emailMessage.create({
                 data: {
                   tenantId,
-                  provider: 'GMAIL',
+                  provider: connection.provider,
                   providerMessageId: msg.providerMessageId,
                   messageId: msg.messageId,
                   inReplyTo: msg.inReplyTo,
@@ -378,7 +403,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               data: {
                 tenantId,
                 ticketId: matchedTicket.id,
-                provider: 'GMAIL',
+                provider: connection.provider,
                 providerMessageId: msg.providerMessageId,
                 messageId: msg.messageId,
                 inReplyTo: msg.inReplyTo,
@@ -408,10 +433,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               });
             }
 
-            // Mark processed reply in Gmail (remove UNREAD label)
-            await this.gmailProvider.modifyMessageLabels(accessToken, msg.providerMessageId, {
-              removeLabelIds: ['UNREAD'],
-            });
+            processedIds.push(msg.providerMessageId);
 
             syncedCount++;
           } else {
@@ -421,7 +443,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               await this.prisma.emailMessage.create({
                 data: {
                   tenantId,
-                  provider: 'GMAIL',
+                  provider: connection.provider,
                   providerMessageId: msg.providerMessageId,
                   messageId: msg.messageId,
                   inReplyTo: msg.inReplyTo,
@@ -478,7 +500,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               data: {
                 tenantId,
                 ticketId: createdTicket.id,
-                provider: 'GMAIL',
+                provider: connection.provider,
                 providerMessageId: msg.providerMessageId,
                 messageId: msg.messageId,
                 inReplyTo: msg.inReplyTo,
@@ -520,7 +542,8 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
                   </div>
                 `;
 
-                const sent = await this.gmailProvider.sendEmail(accessToken, connection.emailAddress, {
+                const sent = await this.mailbox.sendEmail(connection, {
+                  fromName: senderName,
                   to: msg.fromEmail,
                   subject: ackSubject,
                   bodyHtml: ackHtml,
@@ -533,7 +556,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
                   data: {
                     tenantId,
                     ticketId: createdTicket.id,
-                    provider: 'GMAIL',
+                    provider: connection.provider,
                     providerMessageId: sent.providerMessageId,
                     messageId: sent.messageId,
                     inReplyTo: msg.messageId,
@@ -556,10 +579,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               }
             }
 
-            // Mark processed incoming email in Gmail (remove UNREAD label)
-            await this.gmailProvider.modifyMessageLabels(accessToken, msg.providerMessageId, {
-              removeLabelIds: ['UNREAD'],
-            });
+            processedIds.push(msg.providerMessageId);
 
             syncedCount++;
           }
@@ -567,6 +587,13 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
           this.logger.error(`Error processing Gmail message ${msg.providerMessageId}: ${msgErr}`);
           errors.push(msgErr?.message || 'Message processing failed');
         }
+      }
+
+      try {
+        await this.mailbox.markAsProcessed(connection, processedIds);
+      } catch (markErr) {
+        // Safe to ignore: unread messages are re-fetched next poll and de-duplicated by ID
+        this.logger.warn(`Could not mark ${processedIds.length} message(s) as read: ${markErr}`);
       }
 
       await this.withTenant(tenantId, false, async (tx) => {

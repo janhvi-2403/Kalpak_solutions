@@ -191,7 +191,9 @@ export class TenantResolverService {
     }
 
     // 4. Configured Default Fallback for CloudMailin testing (e.g. CLOUDMAILIN_DEFAULT_TENANT_SLUG=apple)
-    const defaultSlug = process.env.CLOUDMAILIN_DEFAULT_TENANT_SLUG?.trim();
+    // Development-only convenience: never route unmatched mail to a default tenant in production.
+    const defaultSlug =
+      process.env.NODE_ENV !== 'production' ? process.env.CLOUDMAILIN_DEFAULT_TENANT_SLUG?.trim() : undefined;
     if (defaultSlug) {
       const defaultTenant = await this.prisma.tenant.findUnique({
         where: { slug: defaultSlug },
@@ -231,7 +233,7 @@ export class TenantResolverService {
 
     // 5. CloudMailin Shared Recipient Fallback:
     // If the email was delivered to a cloudmailin address (e.g. *@cloudmailin.net),
-    // find a tenant configuring that inbound address or default to the primary active tenant.
+    // match ONLY a tenant that configured exactly that inbound address.
     const hasCloudMailinRecipient = normalizedRecipients.some((r) => r.includes('@cloudmailin.net'));
     if (hasCloudMailinRecipient) {
       for (const recipient of normalizedRecipients) {
@@ -241,7 +243,7 @@ export class TenantResolverService {
               status: 'ACTIVE',
               deletedAt: null,
               emailConfiguration: {
-                inboundAddress: { contains: recipient, mode: 'insensitive' },
+                inboundAddress: { equals: recipient, mode: 'insensitive' },
               },
             },
             include: { emailConfiguration: true },
@@ -261,50 +263,8 @@ export class TenantResolverService {
         }
       }
 
-      // If still not resolved but delivered to cloudmailin.net, resolve to default tenant or primary active tenant
-      const defaultSlug = process.env.CLOUDMAILIN_DEFAULT_TENANT_SLUG?.trim() || 'bmc-helix';
-      const fallbackTenant = await this.prisma.tenant.findFirst({
-        where: {
-          OR: [
-            { slug: { equals: defaultSlug, mode: 'insensitive' } },
-            { status: 'ACTIVE' },
-          ],
-          deletedAt: null,
-        },
-        orderBy: { updatedAt: 'desc' },
-        include: { emailConfiguration: true },
-      });
-
-      if (fallbackTenant) {
-        let emailConfig = fallbackTenant.emailConfiguration;
-        if (!emailConfig) {
-          emailConfig = await this.prisma.emailConfiguration.create({
-            data: {
-              tenantId: fallbackTenant.id,
-              supportEmail: `support@${fallbackTenant.slug}.com`,
-              provider: 'CLOUDMAILIN',
-              enabled: true,
-              autoCreateTicket: true,
-              autoRoute: true,
-              status: 'ACTIVE',
-            },
-          });
-        } else if (!emailConfig.enabled || !emailConfig.autoCreateTicket) {
-          emailConfig = await this.prisma.emailConfiguration.update({
-            where: { id: emailConfig.id },
-            data: { enabled: true, autoCreateTicket: true },
-          });
-        }
-        logger.info(
-          { tenantId: fallbackTenant.id, tenantSlug: fallbackTenant.slug },
-          '[TenantResolver] Resolved CloudMailin webhook to active tenant'
-        );
-        return {
-          tenant: fallbackTenant,
-          emailConfig,
-          matchedRecipient: normalizedRecipients[0] || 'cloudmailin-fallback',
-        };
-      }
+      // Unmatched CloudMailin address: do NOT guess a tenant. Delivering an email to the
+      // wrong organization would leak one company's customer data into another company.
     }
 
     // No tenant match found

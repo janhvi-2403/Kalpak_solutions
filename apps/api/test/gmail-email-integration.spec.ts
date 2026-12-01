@@ -1,5 +1,7 @@
 import { GmailEmailProvider, ParsedGmailMessage } from '../src/modules/email-integration/providers/gmail.provider';
 import { GmailSyncService } from '../src/modules/email-integration/gmail-sync.service';
+import { MailboxService } from '../src/modules/email-integration/mailbox.service';
+import { ImapSmtpProvider } from '../src/modules/email-integration/providers/imap-smtp.provider';
 import { EmailConnectionController } from '../src/modules/email-integration/email-connection.controller';
 import { EmailConfigController } from '../src/modules/email-integration/email-config.controller';
 import { TenantContextService } from '../src/core/tenant/tenant-context.service';
@@ -81,20 +83,27 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
 
     routingService = new DepartmentRoutingService(mockPrisma);
 
+    const imapProvider = new ImapSmtpProvider();
+    // MailboxService and GmailSyncService reference each other (as wired by Nest forwardRef)
+    const mailboxService: MailboxService = new MailboxService(gmailProvider, imapProvider, null as any);
     gmailSyncService = new GmailSyncService(
       mockPrisma,
       tenantContextService,
       gmailProvider,
       mockTicketsService,
       routingService,
-      mockAuditService
+      mockAuditService,
+      mailboxService
     );
+    (mailboxService as any).gmailSync = gmailSyncService;
 
     connectionController = new EmailConnectionController(
       mockPrisma,
       gmailProvider,
       gmailSyncService,
-      mockAuditService
+      mockAuditService,
+      mailboxService,
+      imapProvider
     );
 
     configController = new EmailConfigController(
