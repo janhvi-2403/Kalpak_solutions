@@ -313,7 +313,8 @@ export class EmailConnectionController {
     }
 
     try {
-      await this.imapProvider.verifyCredentials(credentials);
+      const check = await this.imapProvider.verifyCredentials(credentials);
+      credentials.smtpAvailable = check.smtpAvailable;
     } catch (err: any) {
       throw new BadRequestException(err?.message || 'Could not connect to the mailbox');
     }
@@ -360,14 +361,24 @@ export class EmailConnectionController {
       resourceType: 'EMAIL_CONNECTION',
       resourceId: tenantCtx.tenantId,
       action: 'IMAP_MAILBOX_CONNECTED',
-      metadata: { emailAddress, imapHost: servers.imapHost, smtpHost: servers.smtpHost },
+      metadata: {
+        emailAddress,
+        imapHost: servers.imapHost,
+        smtpHost: servers.smtpHost,
+        smtpAvailable: credentials.smtpAvailable,
+      },
     });
+
+    const sendingNote = credentials.smtpAvailable
+      ? 'Ticket updates will be sent from this address.'
+      : 'Ticket updates will be sent by the Kalpak mailer with your company name, and customer replies will come back to this mailbox.';
 
     return {
       success: true,
-      message: `Mailbox ${emailAddress} connected. New emails will become tickets within about a minute.`,
+      message: `Mailbox ${emailAddress} connected. New emails become tickets within about a minute. ${sendingNote}`,
       emailAddress,
       provider: IMAP_PROVIDER,
+      smtpAvailable: credentials.smtpAvailable,
     };
   }
 

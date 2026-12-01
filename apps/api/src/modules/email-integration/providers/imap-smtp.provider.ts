@@ -18,6 +18,11 @@ export interface ImapSmtpCredentials {
   imapPort: number;
   smtpHost: string;
   smtpPort: number;
+  /**
+   * False when the server cannot reach the SMTP port (e.g. Render free tier blocks 25/465/587).
+   * Sending then goes through the platform mailer with Reply-To set to this mailbox.
+   */
+  smtpAvailable?: boolean;
 }
 
 export type MailboxPreset = 'GMAIL' | 'ZOHO' | 'YAHOO' | 'CUSTOM';
@@ -62,14 +67,17 @@ export class ImapSmtpProvider {
       port: creds.smtpPort,
       secure: creds.smtpPort === 465,
       auth: { user: creds.username, pass: creds.password },
-      connectionTimeout: 20000,
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 15000,
     });
   }
 
   /**
-   * Verifies both IMAP login and SMTP login. Throws a user-readable error on failure.
+   * Verifies IMAP login (required) and SMTP login (optional). Throws a user-readable error when
+   * the mailbox cannot be read. Returns whether direct SMTP sending is possible from this server.
    */
-  async verifyCredentials(creds: ImapSmtpCredentials): Promise<void> {
+  async verifyCredentials(creds: ImapSmtpCredentials): Promise<{ smtpAvailable: boolean; smtpError?: string }> {
     const client = this.createImapClient(creds);
     try {
       await client.connect();
@@ -85,10 +93,16 @@ export class ImapSmtpProvider {
 
     try {
       await this.createSmtpTransport(creds).verify();
+      return { smtpAvailable: true };
     } catch (err: any) {
-      throw new Error(
-        `Mailbox can receive but cannot send (SMTP ${creds.smtpHost}). Details: ${err?.message || err}`
-      );
+      const message = String(err?.message || err);
+      // A wrong password on SMTP (but not IMAP) is a real configuration problem.
+      if (/auth|credential|535|534/i.test(message)) {
+        throw new Error(`Mailbox can receive but SMTP sign-in was rejected (${creds.smtpHost}). Details: ${message}`);
+      }
+      // Network blocks/timeouts are expected on some hosts; sending will use the platform mailer.
+      this.logger.warn(`SMTP ${creds.smtpHost}:${creds.smtpPort} unreachable, using platform mailer: ${message}`);
+      return { smtpAvailable: false, smtpError: message };
     }
   }
 

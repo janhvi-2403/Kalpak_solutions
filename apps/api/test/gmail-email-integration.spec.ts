@@ -85,7 +85,7 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
 
     const imapProvider = new ImapSmtpProvider();
     // MailboxService and GmailSyncService reference each other (as wired by Nest forwardRef)
-    const mailboxService: MailboxService = new MailboxService(gmailProvider, imapProvider, null as any);
+    const mailboxService: MailboxService = new MailboxService(gmailProvider, imapProvider, null as any, { sendEmail: jest.fn() } as any);
     gmailSyncService = new GmailSyncService(
       mockPrisma,
       tenantContextService,

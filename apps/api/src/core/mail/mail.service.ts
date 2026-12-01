@@ -11,6 +11,19 @@ export interface EmailDispatchOptions {
   html: string;
   from?: string;
   replyTo?: string;
+  /** Display name to show as the sender, e.g. "Infosys Support". The verified address is kept. */
+  fromName?: string;
+  /** Threading headers so all emails about one ticket appear as one conversation. */
+  inReplyTo?: string;
+  references?: string;
+}
+
+/** Replaces the display name of a sender like `"Kalpak" <a@b.com>` while keeping its address. */
+function withDisplayName(sender: string, name?: string): string {
+  if (!name) return sender;
+  const match = sender.match(/<([^>]+)>/);
+  const address = (match?.[1] ?? sender).trim();
+  return `"${name.replace(/["<>]/g, '')}" <${address}>`;
 }
 
 export interface EmailDispatchResult {
@@ -150,7 +163,8 @@ export class MailService implements OnModuleInit {
    * Unified email dispatcher: sends via Brevo SMTP first to reach any recipient without sandbox restrictions.
    */
   async sendEmail(options: EmailDispatchOptions): Promise<EmailDispatchResult> {
-    const { to, subject, text, html, replyTo } = options;
+    const { to, subject, text, html, replyTo, fromName, inReplyTo, references } = options;
+    const threading = { inReplyTo, references };
     const recipients = Array.isArray(to) ? to : [to];
     const fromAddress = this.getFromAddress(options.from);
 
@@ -185,12 +199,13 @@ export class MailService implements OnModuleInit {
                   : fromAddress);
 
             const info = await transporter.sendMail({
-              from: sender,
+              from: withDisplayName(sender, fromName),
               to: recipients.join(', '),
               subject,
               text,
               html,
               replyTo: replyTo || 'janhvipagare3@gmail.com',
+              ...threading,
             });
             logger.info({ messageId: info.messageId, to: recipients, port, subject }, '[MailService] Email sent successfully via Brevo SMTP to actual recipient');
             return { success: true, messageId: info.messageId, provider: 'smtp' };
@@ -206,7 +221,7 @@ export class MailService implements OnModuleInit {
     if (resendClient) {
       try {
         const { data, error } = await resendClient.emails.send({
-          from: fromAddress,
+          from: withDisplayName(fromAddress, fromName),
           to: recipients,
           subject,
           text,
@@ -228,12 +243,13 @@ export class MailService implements OnModuleInit {
             try {
               const sender = process.env.GMAIL_USER ? `"Kalpak Solutions" <${process.env.GMAIL_USER}>` : fromAddress;
               const info = await transporter.sendMail({
-                from: sender,
+                from: withDisplayName(sender, fromName),
                 to: recipients.join(', '),
                 subject,
                 text,
                 html,
                 replyTo: replyTo || undefined,
+                ...threading,
               });
               logger.info({ messageId: info.messageId, to: recipients }, '[MailService] Email successfully delivered to actual recipient via secondary transporter');
               return { success: true, messageId: info.messageId, provider: 'smtp' };
@@ -304,12 +320,13 @@ export class MailService implements OnModuleInit {
           try {
             const sender = process.env.GMAIL_USER ? `"Kalpak Solutions" <${process.env.GMAIL_USER}>` : fromAddress;
             const info = await transporter.sendMail({
-              from: sender,
+              from: withDisplayName(sender, fromName),
               to: recipients.join(', '),
               subject,
               text,
               html,
               replyTo: replyTo || undefined,
+              ...threading,
             });
             return { success: true, messageId: info.messageId, provider: 'smtp' };
           } catch (smtpErr: any) {
@@ -325,12 +342,16 @@ export class MailService implements OnModuleInit {
     if (transporter) {
       try {
         const info = await transporter.sendMail({
-          from: fromAddress.includes('<') ? fromAddress : `"Kalpak Solutions" <${fromAddress}>`,
+          from: withDisplayName(
+            fromAddress.includes('<') ? fromAddress : `"Kalpak Solutions" <${fromAddress}>`,
+            fromName
+          ),
           to: recipients.join(', '),
           subject,
           text,
           html,
           replyTo: replyTo || undefined,
+          ...threading,
         });
 
         logger.info(
