@@ -9,6 +9,12 @@ import { GmailSyncService } from './gmail-sync.service';
 
 export const IMAP_PROVIDER = 'IMAP_SMTP';
 
+export interface MailboxFetchResult {
+  messages: ParsedGmailMessage[];
+  /** Finish a sync run. Returns the new cursor to persist, or null when not applicable. */
+  complete: (failedIds: string[]) => Promise<string | null>;
+}
+
 /**
  * Single entry point for reading from and sending through a tenant's connected mailbox,
  * whichever way it was connected (Google OAuth or IMAP/SMTP with an app password).
@@ -42,24 +48,38 @@ export class MailboxService {
     return JSON.parse(decryptSecret(connection.encryptedTokenData, this.encryptionKey));
   }
 
-  async fetchNewMessages(connection: EmailConnection): Promise<ParsedGmailMessage[]> {
+  /**
+   * Fetches new messages. After processing, call `complete(failedIds)`: it returns the sync cursor
+   * to store in EmailConnection.lastHistoryId (IMAP), or marks messages read (Gmail API).
+   */
+  async fetchNewMessages(connection: EmailConnection): Promise<MailboxFetchResult> {
     if (this.isImap(connection)) {
-      return this.imapProvider.fetchNewMessages(this.decryptImapCredentials(connection));
+      const result = await this.imapProvider.fetchNewMessages(
+        this.decryptImapCredentials(connection),
+        connection.lastHistoryId
+      );
+      return {
+        messages: result.messages,
+        complete: async (failedIds) =>
+          ImapSmtpProvider.nextCursor(result.uidValidity, result.baselineUid, result.scannedUpToUid, failedIds),
+      };
     }
-    const accessToken = await this.gmailSync.getValidAccessToken(connection);
-    return this.gmailProvider.fetchNewMessages(accessToken, 'label:INBOX is:unread');
-  }
 
-  async markAsProcessed(connection: EmailConnection, providerMessageIds: string[]): Promise<void> {
-    if (providerMessageIds.length === 0) return;
-    if (this.isImap(connection)) {
-      await this.imapProvider.markAsProcessed(this.decryptImapCredentials(connection), providerMessageIds);
-      return;
-    }
     const accessToken = await this.gmailSync.getValidAccessToken(connection);
-    for (const id of providerMessageIds) {
-      await this.gmailProvider.modifyMessageLabels(accessToken, id, { removeLabelIds: ['UNREAD'] });
-    }
+    const messages = await this.gmailProvider.fetchNewMessages(accessToken, 'label:INBOX is:unread');
+    return {
+      messages,
+      complete: async (failedIds) => {
+        const failed = new Set(failedIds);
+        for (const msg of messages) {
+          if (failed.has(msg.providerMessageId)) continue;
+          await this.gmailProvider
+            .modifyMessageLabels(accessToken, msg.providerMessageId, { removeLabelIds: ['UNREAD'] })
+            .catch(() => undefined);
+        }
+        return null;
+      },
+    };
   }
 
   async sendEmail(

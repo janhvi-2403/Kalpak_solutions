@@ -324,14 +324,24 @@ export default function EmailConfigurationPage() {
     try {
       setIsSyncingGmail(true);
       setFeedback(null);
-      const res = await apiClient<{ success: boolean; syncedCount: number }>(
+      const res = await apiClient<{ success: boolean; syncedCount: number; errors?: string[] }>(
         '/email-integration/gmail/sync',
         { method: 'POST' }
       );
-      setFeedback({
-        type: 'success',
-        message: `Synced ${res?.syncedCount || 0} message(s) from your Gmail mailbox.`,
-      });
+      if (res?.errors && res.errors.length > 0) {
+        setFeedback({
+          type: 'error',
+          message: `Synced ${res.syncedCount || 0} message(s). Problems: ${res.errors.join(' | ')}`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message:
+            (res?.syncedCount || 0) > 0
+              ? `Synced ${res.syncedCount} new message(s) into tickets.`
+              : 'Mailbox checked. No new emails since the last sync.',
+        });
+      }
       await Promise.all([fetchGmailStatus(), fetchPolicyConfig(), fetchRecentEmails()]);
     } catch (err: any) {
       setFeedback({

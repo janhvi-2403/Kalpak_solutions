@@ -44,7 +44,11 @@ export interface OutgoingMailOptions {
 }
 
 const MAX_MESSAGES_PER_POLL = 25;
-const LOOKBACK_DAYS = 7;
+const FIRST_SYNC_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+
+function uidOf(providerMessageId: string): number {
+  return Number(providerMessageId.split(':').pop()) || 0;
+}
 
 @Injectable()
 export class ImapSmtpProvider {
@@ -107,61 +111,80 @@ export class ImapSmtpProvider {
   }
 
   /**
-   * Fetches unread INBOX messages from the last few days. Messages are NOT marked as read here;
-   * call markAsProcessed once each message has been stored, so a crash never loses an email.
+   * Fetches INBOX messages newer than the sync cursor ("uidValidity:lastUid"). Read/unread status
+   * is ignored, so an email someone already opened in Gmail still becomes a ticket. Without a
+   * cursor (first sync after connecting) it imports the last day of mail.
+   * Messages come back oldest first so the cursor only moves forward.
    */
-  async fetchNewMessages(creds: ImapSmtpCredentials): Promise<ParsedGmailMessage[]> {
+  async fetchNewMessages(
+    creds: ImapSmtpCredentials,
+    cursor?: string | null
+  ): Promise<{ messages: ParsedGmailMessage[]; uidValidity: string; baselineUid: number; scannedUpToUid: number }> {
     const client = this.createImapClient(creds);
-    const results: ParsedGmailMessage[] = [];
+    const messages: ParsedGmailMessage[] = [];
 
     await client.connect();
     try {
       const lock = await client.getMailboxLock('INBOX');
       try {
-        const since = new Date(Date.now() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000);
-        const found = await client.search({ seen: false, since }, { uid: true });
-        const uids = (Array.isArray(found) ? found : []).slice(-MAX_MESSAGES_PER_POLL);
-        if (uids.length === 0) return results;
-
         const mailbox = client.mailbox;
         const uidValidity = mailbox ? String(mailbox.uidValidity) : '0';
+        const highestUid = mailbox && mailbox.uidNext ? Number(mailbox.uidNext) - 1 : 0;
+
+        const [cursorValidity, cursorUid] = (cursor || '').split(':');
+        const lastUid = cursorValidity === uidValidity ? Number(cursorUid) || 0 : null;
+
+        let uids: number[];
+        if (lastUid !== null) {
+          if (highestUid <= lastUid) {
+            return { messages, uidValidity, baselineUid: lastUid, scannedUpToUid: lastUid };
+          }
+          const found = await client.search({ uid: `${lastUid + 1}:*` }, { uid: true });
+          uids = (Array.isArray(found) ? found : []).filter((u) => u > lastUid);
+        } else {
+          const since = new Date(Date.now() - FIRST_SYNC_LOOKBACK_MS);
+          const found = await client.search({ since }, { uid: true });
+          uids = Array.isArray(found) ? found : [];
+        }
+
+        uids = uids.sort((x, y) => x - y).slice(0, MAX_MESSAGES_PER_POLL);
+        if (uids.length === 0) {
+          const baseline = lastUid ?? highestUid;
+          return { messages, uidValidity, baselineUid: baseline, scannedUpToUid: baseline };
+        }
 
         for await (const msg of client.fetch(uids, { uid: true, source: true }, { uid: true })) {
           if (!msg.source) continue;
           try {
-            results.push(await this.parseRawMessage(`imap:${uidValidity}:${msg.uid}`, msg.uid, msg.source));
+            messages.push(await this.parseRawMessage(`imap:${uidValidity}:${msg.uid}`, msg.uid, msg.source));
           } catch (err) {
             this.logger.warn(`Skipping unparsable IMAP message uid=${msg.uid}: ${err}`);
           }
         }
+        messages.sort((x, y) => uidOf(x.providerMessageId) - uidOf(y.providerMessageId));
+        return { messages, uidValidity, baselineUid: lastUid ?? 0, scannedUpToUid: uids[uids.length - 1] ?? 0 };
       } finally {
         lock.release();
       }
     } finally {
       await client.logout().catch(() => undefined);
     }
-
-    return results;
   }
 
-  async markAsProcessed(creds: ImapSmtpCredentials, providerMessageIds: string[]): Promise<void> {
-    const uids = providerMessageIds
-      .map((id) => Number(id.split(':').pop()))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    if (uids.length === 0) return;
-
-    const client = this.createImapClient(creds);
-    await client.connect();
-    try {
-      const lock = await client.getMailboxLock('INBOX');
-      try {
-        await client.messageFlagsAdd(uids, ['\\Seen'], { uid: true });
-      } finally {
-        lock.release();
-      }
-    } finally {
-      await client.logout().catch(() => undefined);
-    }
+  /**
+   * Computes the next sync cursor: up to the last message handled, but never past a message that
+   * failed, so failed messages are retried on the next poll (successes are de-duplicated by ID).
+   */
+  static nextCursor(
+    uidValidity: string,
+    baselineUid: number,
+    scannedUpToUid: number,
+    failedIds: string[]
+  ): string {
+    const failed = failedIds.map(uidOf).filter((u) => u > 0);
+    let last = Math.max(baselineUid, scannedUpToUid);
+    if (failed.length > 0) last = Math.max(baselineUid, Math.min(...failed) - 1);
+    return `${uidValidity}:${last}`;
   }
 
   async sendEmail(

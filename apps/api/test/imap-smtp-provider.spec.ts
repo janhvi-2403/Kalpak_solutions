@@ -1,4 +1,8 @@
-import { isAutomatedMessage, stripQuotedReply } from '../src/modules/email-integration/providers/imap-smtp.provider';
+import {
+  ImapSmtpProvider,
+  isAutomatedMessage,
+  stripQuotedReply,
+} from '../src/modules/email-integration/providers/imap-smtp.provider';
 
 const headers = (entries: Record<string, string>) => new Map(Object.entries(entries));
 
@@ -35,6 +39,21 @@ describe('IMAP/SMTP mailbox helpers', () => {
 
     it('returns the original text when everything would be stripped', () => {
       expect(stripQuotedReply('> only quoted')).toBe('> only quoted');
+    });
+  });
+
+  describe('nextCursor (sync position, independent of read/unread)', () => {
+    it('moves to the last scanned message when everything succeeded', () => {
+      expect(ImapSmtpProvider.nextCursor('77', 10, 15, [])).toBe('77:15');
+    });
+
+    it('stops before the first failed message so it is retried next poll', () => {
+      expect(ImapSmtpProvider.nextCursor('77', 10, 15, ['imap:77:13', 'imap:77:14'])).toBe('77:12');
+    });
+
+    it('never moves backwards', () => {
+      expect(ImapSmtpProvider.nextCursor('77', 10, 10, [])).toBe('77:10');
+      expect(ImapSmtpProvider.nextCursor('77', 10, 15, ['imap:77:5'])).toBe('77:10');
     });
   });
 });

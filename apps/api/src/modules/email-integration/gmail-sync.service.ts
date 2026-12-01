@@ -12,7 +12,7 @@ import { GmailEmailProvider, GoogleTokenData, ParsedGmailMessage } from './provi
 import { TicketsService } from '../tickets/tickets.service';
 import { DepartmentRoutingService } from './department-routing.service';
 import { AuditService } from '../audit/audit.service';
-import { MailboxService } from './mailbox.service';
+import { MailboxService, MailboxFetchResult } from './mailbox.service';
 import { encryptSecret, decryptSecret } from '@kalpak/auth';
 import { getConfig } from '@kalpak/config';
 import { TenantContext, SystemRole, AuditEventType } from '@kalpak/types';
@@ -24,6 +24,8 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
   private readonly config = getConfig();
   private pollIntervalTimer: NodeJS.Timeout | null = null;
   private isPollingActive = false;
+  /** Tenants whose mailbox is being synced right now (background poll or "Sync Now"). */
+  private readonly syncingTenants = new Set<string>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -167,6 +169,19 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
    * Every operation is strictly executed within that tenant's RLS and TenantContext.
    */
   async syncTenantMailbox(tenantId: string): Promise<{ syncedCount: number; errors: string[] }> {
+    // Two overlapping syncs could turn the same email into two tickets
+    if (this.syncingTenants.has(tenantId)) {
+      return { syncedCount: 0, errors: ['A sync is already running for this mailbox. Try again in a few seconds.'] };
+    }
+    this.syncingTenants.add(tenantId);
+    try {
+      return await this.runTenantMailboxSync(tenantId);
+    } finally {
+      this.syncingTenants.delete(tenantId);
+    }
+  }
+
+  private async runTenantMailboxSync(tenantId: string): Promise<{ syncedCount: number; errors: string[] }> {
     const connection = await this.withTenant(tenantId, false, async (tx) => {
       return tx.emailConnection.findFirst({
         where: { tenantId, status: EmailConnectionStatus.CONNECTED },
@@ -188,22 +203,34 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
       return { syncedCount: 0, errors: ['Email integration is disabled in tenant settings'] };
     }
 
-    // Fetch unread incoming messages from the connected mailbox (Gmail API or IMAP)
-    let messages: ParsedGmailMessage[];
+    // Fetch new incoming messages from the connected mailbox (Gmail API or IMAP)
+    let fetched: MailboxFetchResult;
     try {
-      messages = await this.mailbox.fetchNewMessages(connection);
+      fetched = await this.mailbox.fetchNewMessages(connection);
     } catch (err: any) {
-      this.logger.error(`Failed fetching messages for ${connection.emailAddress}: ${err}`);
-      return { syncedCount: 0, errors: [err?.message || 'Mailbox fetch failed'] };
+      const reason = err?.responseText || err?.message || 'Mailbox fetch failed';
+      this.logger.error(`Failed fetching messages for ${connection.emailAddress}: ${reason}`);
+      return { syncedCount: 0, errors: [`Could not read mailbox ${connection.emailAddress}: ${reason}`] };
     }
+    const messages: ParsedGmailMessage[] = fetched.messages;
 
-    if (messages.length === 0) {
+    const finishSync = async (failedIds: string[]) => {
+      let cursor: string | null = null;
+      try {
+        cursor = await fetched.complete(failedIds);
+      } catch (err) {
+        this.logger.warn(`Could not finalize mailbox sync for ${connection.emailAddress}: ${err}`);
+      }
       await this.withTenant(tenantId, false, async (tx) => {
         await tx.emailConnection.update({
           where: { id: connection.id },
-          data: { lastSyncAt: new Date() },
+          data: { lastSyncAt: new Date(), ...(cursor && { lastHistoryId: cursor }) },
         });
       });
+    };
+
+    if (messages.length === 0) {
+      await finishSync([]);
       return { syncedCount: 0, errors: [] };
     }
 
@@ -224,8 +251,8 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
     return this.tenantContextService.runWithContext(tenantContext, async () => {
       let syncedCount = 0;
       const errors: string[] = [];
-      // Messages that are fully handled and may be marked as read in the mailbox
-      const processedIds: string[] = [];
+      // Messages that failed and must be retried on the next poll
+      const failedIds: string[] = [];
 
       for (const msg of messages) {
         try {
@@ -240,13 +267,11 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
           });
 
           if (existing) {
-            processedIds.push(msg.providerMessageId); // Already processed
             continue;
           }
 
           // Ignore emails sent by the mailbox itself to prevent loops
           if (!msg.fromEmail || msg.fromEmail.toLowerCase() === connection.emailAddress.toLowerCase()) {
-            processedIds.push(msg.providerMessageId);
             continue;
           }
 
@@ -267,7 +292,6 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
                 receivedAt: msg.receivedAt,
               },
             });
-            processedIds.push(msg.providerMessageId);
             continue;
           }
 
@@ -433,7 +457,6 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               });
             }
 
-            processedIds.push(msg.providerMessageId);
 
             syncedCount++;
           } else {
@@ -579,29 +602,17 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               }
             }
 
-            processedIds.push(msg.providerMessageId);
 
             syncedCount++;
           }
         } catch (msgErr: any) {
-          this.logger.error(`Error processing Gmail message ${msg.providerMessageId}: ${msgErr}`);
-          errors.push(msgErr?.message || 'Message processing failed');
+          this.logger.error(`Error processing mailbox message ${msg.providerMessageId}: ${msgErr}`);
+          errors.push(`"${msg.subject}" from ${msg.fromEmail}: ${msgErr?.message || 'processing failed'}`);
+          failedIds.push(msg.providerMessageId);
         }
       }
 
-      try {
-        await this.mailbox.markAsProcessed(connection, processedIds);
-      } catch (markErr) {
-        // Safe to ignore: unread messages are re-fetched next poll and de-duplicated by ID
-        this.logger.warn(`Could not mark ${processedIds.length} message(s) as read: ${markErr}`);
-      }
-
-      await this.withTenant(tenantId, false, async (tx) => {
-        await tx.emailConnection.update({
-          where: { id: connection.id },
-          data: { lastSyncAt: new Date() },
-        });
-      });
+      await finishSync(failedIds);
 
       return { syncedCount, errors };
     });
