@@ -19,6 +19,7 @@ import {
   AddTicketNoteDto,
   UpdateTicketPriorityDto,
   TicketStatsQueryDto,
+  MarkTicketsSpamDto,
 } from './dto/ticket.dto';
 import { CurrentUser } from '../../core/auth/current-user.decorator';
 import { CurrentTenant } from '../../core/tenant/current-tenant.decorator';
@@ -165,6 +166,21 @@ export class TicketsController {
       user.id,
       dto,
     );
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // POST /api/v1/tickets/mark-spam — Remove junk tickets (newsletters, alerts)
+  // ─────────────────────────────────────────────────────────────────────────
+  @Post('mark-spam')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TICKET_DELETE)
+  @ApiOperation({ summary: 'Remove tickets as spam and optionally block their email senders' })
+  async markSpam(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Body() dto: MarkTicketsSpamDto,
+  ) {
+    return this.ticketsService.markAsSpam(tenantCtx.tenantId, user.id, dto.ticketIds, dto.blockSenders ?? true);
   }
 
   // ─────────────────────────────────────────────────────────────────────────

@@ -1120,6 +1120,101 @@ export class TicketsService {
   // ─────────────────────────────────────────────────────────────────────────
   // Auto assign (round-robin equal distribution)
   // ─────────────────────────────────────────────────────────────────────────
+  /**
+   * Removes junk tickets (newsletters, alerts, spam) in one step:
+   * soft-deletes the tickets, removes customers that were auto-created only for them,
+   * and optionally adds the senders to the tenant's email blocklist.
+   */
+  async markAsSpam(
+    tenantId: string,
+    actorUserId: string,
+    ticketIds: string[],
+    blockSenders: boolean,
+  ): Promise<{ removedTickets: number; removedCustomers: number; blockedSenders: string[] }> {
+    const tickets = await this.prisma.serviceTicket.findMany({
+      where: { id: { in: ticketIds }, tenantId, deletedAt: null },
+      select: {
+        id: true,
+        ticketNumber: true,
+        status: true,
+        assignedToUserId: true,
+        raisedForCustomerId: true,
+        raisedForCustomer: { select: { id: true, email: true, notes: true } },
+      },
+    });
+    if (tickets.length === 0) {
+      return { removedTickets: 0, removedCustomers: 0, blockedSenders: [] };
+    }
+
+    const now = new Date();
+    const ids = tickets.map((t) => t.id);
+    let removedCustomers = 0;
+    let blockedSenders: string[] = [];
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.serviceTicket.updateMany({ where: { id: { in: ids }, tenantId }, data: { deletedAt: now } });
+
+      // Keep employee workload counters correct for tickets that were still open
+      for (const t of tickets) {
+        if (t.assignedToUserId && !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)) {
+          await tx.employeeProfile.updateMany({
+            where: { userId: t.assignedToUserId, tenantId, activeTicketsCount: { gt: 0 } },
+            data: { activeTicketsCount: { decrement: 1 } },
+          });
+        }
+      }
+
+      // Remove customers that exist only because a junk email auto-created them
+      const autoCustomers = new Map<string, string>();
+      for (const t of tickets) {
+        const c = t.raisedForCustomer;
+        if (c && (c.notes || '').startsWith('Auto-provisioned via')) autoCustomers.set(c.id, c.id);
+      }
+      for (const customerId of autoCustomers.keys()) {
+        const remaining = await tx.serviceTicket.count({
+          where: { tenantId, raisedForCustomerId: customerId, deletedAt: null },
+        });
+        if (remaining === 0) {
+          await tx.customer.updateMany({ where: { id: customerId, tenantId }, data: { deletedAt: now } });
+          removedCustomers++;
+        }
+      }
+
+      if (blockSenders) {
+        const senders = tickets
+          .map((t) => t.raisedForCustomer?.email?.trim().toLowerCase())
+          .filter((e): e is string => !!e && e.includes('@'));
+        if (senders.length > 0) {
+          const tenant = await tx.tenant.findUnique({ where: { id: tenantId }, select: { settings: true } });
+          const settings = (tenant?.settings as Record<string, any>) || {};
+          const existing: string[] = Array.isArray(settings.emailBlocklist) ? settings.emailBlocklist : [];
+          const merged = Array.from(new Set([...existing, ...senders])).slice(-1000);
+          blockedSenders = merged.filter((e) => !existing.includes(e));
+          await tx.tenant.update({
+            where: { id: tenantId },
+            data: { settings: { ...settings, emailBlocklist: merged } },
+          });
+        }
+      }
+    });
+
+    await this.auditService.record({
+      tenantId,
+      actorId: actorUserId,
+      eventType: AuditEventType.TICKET_STATUS_CHANGED,
+      resourceType: 'TICKET',
+      resourceId: ids[0]!,
+      action: 'MARK_SPAM',
+      metadata: {
+        ticketNumbers: tickets.map((t) => t.ticketNumber),
+        removedCustomers,
+        blockedSenders,
+      },
+    });
+
+    return { removedTickets: ids.length, removedCustomers, blockedSenders };
+  }
+
   async autoAssign(tenantId: string, ticketId: string, departmentId?: string): Promise<void> {
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id: ticketId, tenantId, deletedAt: null },

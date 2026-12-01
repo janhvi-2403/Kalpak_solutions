@@ -44,7 +44,21 @@ export interface OutgoingMailOptions {
 }
 
 const MAX_MESSAGES_PER_POLL = 25;
-const FIRST_SYNC_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const SYSTEM_SENDER_WORDS = new Set([
+  'newsletter',
+  'newsletters',
+  'news',
+  'notification',
+  'notifications',
+  'notify',
+  'digest',
+  'marketing',
+  'mailer',
+  'promo',
+  'promotions',
+  'alerts',
+  'updates',
+]);
 
 function uidOf(providerMessageId: string): number {
   return Number(providerMessageId.split(':').pop()) || 0;
@@ -113,7 +127,7 @@ export class ImapSmtpProvider {
   /**
    * Fetches INBOX messages newer than the sync cursor ("uidValidity:lastUid"). Read/unread status
    * is ignored, so an email someone already opened in Gmail still becomes a ticket. Without a
-   * cursor (first sync after connecting) it imports the last day of mail.
+   * cursor (first sync after connecting) it only records the current position.
    * Messages come back oldest first so the cursor only moves forward.
    */
   async fetchNewMessages(
@@ -134,23 +148,22 @@ export class ImapSmtpProvider {
         const [cursorValidity, cursorUid] = (cursor || '').split(':');
         const lastUid = cursorValidity === uidValidity ? Number(cursorUid) || 0 : null;
 
-        let uids: number[];
-        if (lastUid !== null) {
-          if (highestUid <= lastUid) {
-            return { messages, uidValidity, baselineUid: lastUid, scannedUpToUid: lastUid };
-          }
-          const found = await client.search({ uid: `${lastUid + 1}:*` }, { uid: true });
-          uids = (Array.isArray(found) ? found : []).filter((u) => u > lastUid);
-        } else {
-          const since = new Date(Date.now() - FIRST_SYNC_LOOKBACK_MS);
-          const found = await client.search({ since }, { uid: true });
-          uids = Array.isArray(found) ? found : [];
+        // First sync after connecting: start from "now". Importing older mail would turn the
+        // mailbox's existing newsletters and alerts into tickets.
+        if (lastUid === null) {
+          return { messages, uidValidity, baselineUid: highestUid, scannedUpToUid: highestUid };
         }
 
-        uids = uids.sort((x, y) => x - y).slice(0, MAX_MESSAGES_PER_POLL);
+        if (highestUid <= lastUid) {
+          return { messages, uidValidity, baselineUid: lastUid, scannedUpToUid: lastUid };
+        }
+        const found = await client.search({ uid: `${lastUid + 1}:*` }, { uid: true });
+        const uids = (Array.isArray(found) ? found : [])
+          .filter((u) => u > lastUid)
+          .sort((x, y) => x - y)
+          .slice(0, MAX_MESSAGES_PER_POLL);
         if (uids.length === 0) {
-          const baseline = lastUid ?? highestUid;
-          return { messages, uidValidity, baselineUid: baseline, scannedUpToUid: baseline };
+          return { messages, uidValidity, baselineUid: lastUid, scannedUpToUid: lastUid };
         }
 
         for await (const msg of client.fetch(uids, { uid: true, source: true }, { uid: true })) {
@@ -162,7 +175,7 @@ export class ImapSmtpProvider {
           }
         }
         messages.sort((x, y) => uidOf(x.providerMessageId) - uidOf(y.providerMessageId));
-        return { messages, uidValidity, baselineUid: lastUid ?? 0, scannedUpToUid: uids[uids.length - 1] ?? 0 };
+        return { messages, uidValidity, baselineUid: lastUid, scannedUpToUid: uids[uids.length - 1] ?? lastUid };
       } finally {
         lock.release();
       }
@@ -258,20 +271,33 @@ export class ImapSmtpProvider {
 }
 
 /**
- * Detects auto-replies, bounces, mailing lists and no-reply senders.
- * Creating tickets from (or auto-replying to) these causes infinite email loops.
+ * Detects mail that must never become a ticket: auto-replies, bounces, newsletters, marketing,
+ * social/notification digests and no-reply senders. Ticketing these floods the queue with junk
+ * and auto-replying to them can cause email loops.
  */
 export function isAutomatedMessage(headers: Map<string, any>, fromAddress: string): boolean {
   const header = (name: string) => String(headers.get(name) ?? '').toLowerCase();
   const from = fromAddress.toLowerCase();
+  const localPart = from.split('@')[0] || '';
 
-  if (/^(mailer-daemon|postmaster|no-?reply|do-?not-?reply|bounce[s]?)@/.test(from)) return true;
+  // System senders: bounces, no-reply and notification/newsletter mailboxes.
+  // Keywords are matched as whole words so real people (e.g. "andrews@", "promod@") pass.
+  const compact = localPart.replace(/[._-]/g, '');
+  if (/^(mailerdaemon|postmaster|bounces?)$/.test(compact)) return true;
+  if (compact.includes('noreply') || compact.includes('donotreply')) return true;
+  const words = localPart.split(/[._+-]+/);
+  if (words.some((w) => SYSTEM_SENDER_WORDS.has(w))) return true;
 
+  // Auto-replies (out-of-office etc.)
   const autoSubmitted = header('auto-submitted');
   if (autoSubmitted && autoSubmitted !== 'no') return true;
-  if (['bulk', 'junk', 'list', 'auto_reply'].includes(header('precedence'))) return true;
   if (headers.has('x-autoreply') || headers.has('x-autorespond')) return true;
   if (header('x-auto-response-suppress').includes('all')) return true;
+
+  // Bulk mail: mailing lists, newsletters and marketing platforms always send these headers
+  if (['bulk', 'junk', 'list', 'auto_reply'].includes(header('precedence'))) return true;
+  if (headers.has('list-unsubscribe') || headers.has('list-id')) return true;
+  if (headers.has('feedback-id') || headers.has('x-campaign') || headers.has('x-mailchimp-id')) return true;
 
   return false;
 }

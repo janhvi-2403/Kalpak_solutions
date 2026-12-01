@@ -244,8 +244,18 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
     };
 
     const tenantRecord = await this.withTenant(tenantId, false, (tx) =>
-      tx.tenant.findUnique({ where: { id: tenantId }, select: { name: true } })
+      tx.tenant.findUnique({ where: { id: tenantId }, select: { name: true, settings: true } })
     );
+    const blocklist = new Set<string>(
+      (((tenantRecord?.settings as Record<string, any>)?.emailBlocklist as string[]) || []).map((e) =>
+        String(e).toLowerCase()
+      )
+    );
+    const isBlocked = (address: string) => {
+      const email = address.toLowerCase();
+      const domain = email.split('@')[1] || '';
+      return blocklist.has(email) || blocklist.has(`@${domain}`) || blocklist.has(domain);
+    };
     const senderName = tenantRecord?.name ? `${tenantRecord.name} Support` : 'Customer Support';
 
     return this.tenantContextService.runWithContext(tenantContext, async () => {
@@ -275,8 +285,9 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
             continue;
           }
 
-          // Never create tickets from (or auto-reply to) auto-replies, bounces or no-reply senders
-          if (msg.isAutomated) {
+          // Never create tickets from (or auto-reply to) newsletters, auto-replies, bounces,
+          // no-reply senders, or senders the company marked as spam
+          if (msg.isAutomated || isBlocked(msg.fromEmail)) {
             await this.prisma.emailMessage.create({
               data: {
                 tenantId,

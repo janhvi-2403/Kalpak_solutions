@@ -1,4 +1,15 @@
-import { IsString, IsOptional, IsEnum, MaxLength, MinLength } from 'class-validator';
+import {
+  IsString,
+  IsOptional,
+  IsEnum,
+  MaxLength,
+  MinLength,
+  IsArray,
+  ArrayMinSize,
+  ArrayMaxSize,
+  IsUUID,
+  IsBoolean,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateTicketDto {
@@ -148,4 +159,18 @@ export class TicketStatsQueryDto {
   @IsOptional()
   @IsString()
   status?: string;
+}
+
+export class MarkTicketsSpamDto {
+  @ApiProperty({ type: [String], description: 'Tickets to remove as spam (max 100 per request)' })
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(100)
+  @IsUUID('all', { each: true })
+  ticketIds!: string[];
+
+  @ApiPropertyOptional({ default: true, description: 'Ignore future emails from these senders' })
+  @IsOptional()
+  @IsBoolean()
+  blockSenders?: boolean;
 }

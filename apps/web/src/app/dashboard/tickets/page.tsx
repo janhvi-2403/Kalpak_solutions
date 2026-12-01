@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { apiClient } from '@/lib/api-client';
+import { useAuth } from '@/lib/auth-context';
 import {
   LifeBuoy,
   Plus,
@@ -20,6 +21,7 @@ import {
   Globe,
   Phone,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import {
   Button,
@@ -85,6 +87,13 @@ export default function TicketsPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  // Bulk "Mark as spam" (removes junk email tickets such as newsletters)
+  const { permissions } = useAuth();
+  const canDeleteTickets = permissions.includes('*') || permissions.includes('ticket:delete');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [blockSenders, setBlockSenders] = useState(true);
+  const [isMarkingSpam, setIsMarkingSpam] = useState(false);
+
   // Filters
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -110,6 +119,46 @@ export default function TicketsPage() {
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [selectedAssetId, setSelectedAssetId] = useState('');
+
+  useEffect(() => {
+    setSelectedIds(new Set());
+  }, [page, search, statusFilter, priorityFilter, sourceFilter, overdueOnly]);
+
+  const toggleSelected = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleMarkSpam = async () => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    const confirmText = blockSenders
+      ? `Remove ${ids.length} ticket(s) as spam and ignore future emails from these senders?`
+      : `Remove ${ids.length} ticket(s) as spam?`;
+    if (!window.confirm(confirmText)) return;
+
+    try {
+      setIsMarkingSpam(true);
+      const res = await apiClient<{ removedTickets: number; removedCustomers: number; blockedSenders: string[] }>(
+        '/tickets/mark-spam',
+        { method: 'POST', body: JSON.stringify({ ticketIds: ids, blockSenders }) }
+      );
+      const parts = [`Removed ${res.removedTickets} ticket(s)`];
+      if (res.removedCustomers > 0) parts.push(`${res.removedCustomers} auto-created customer(s)`);
+      if (res.blockedSenders.length > 0) parts.push(`blocked ${res.blockedSenders.length} sender(s)`);
+      setFeedbackMsg({ type: 'success', text: parts.join(', ') + '.' });
+      setSelectedIds(new Set());
+      await Promise.all([fetchTickets(true), fetchStats()]);
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'error', text: err?.message || 'Could not remove the selected tickets' });
+    } finally {
+      setIsMarkingSpam(false);
+    }
+  };
 
   const fetchStats = useCallback(async () => {
     try {
@@ -548,6 +597,39 @@ export default function TicketsPage() {
         </div>
       </div>
 
+      {canDeleteTickets && selectedIds.size > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs">
+          <span className="font-bold text-rose-800">{selectedIds.size} selected</span>
+          <label className="flex items-center gap-1.5 text-rose-900">
+            <input
+              type="checkbox"
+              checked={blockSenders}
+              onChange={(e) => setBlockSenders(e.target.checked)}
+              className="accent-rose-600"
+            />
+            Also ignore future emails from these senders
+          </label>
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="px-3 py-1.5 rounded-lg text-slate-600 hover:bg-white"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleMarkSpam}
+              disabled={isMarkingSpam}
+              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white font-bold flex items-center gap-1.5"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              {isMarkingSpam ? 'Removing...' : 'Mark as spam'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Ticket List Table */}
       <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
         {isLoading ? (
@@ -578,6 +660,19 @@ export default function TicketsPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                  {canDeleteTickets && (
+                    <th className="py-3 pl-4 pr-0 w-8">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all tickets on this page"
+                        checked={tickets.length > 0 && tickets.every((t) => selectedIds.has(t.id))}
+                        onChange={(e) =>
+                          setSelectedIds(e.target.checked ? new Set(tickets.map((t) => t.id)) : new Set())
+                        }
+                        className="accent-blue-600"
+                      />
+                    </th>
+                  )}
                   <th className="py-3 px-4">Ticket Ref</th>
                   <th className="py-3 px-4">Issue Title & Details</th>
                   <th className="py-3 px-4">Customer & Machine</th>
@@ -593,8 +688,21 @@ export default function TicketsPage() {
                 {tickets.map((t) => (
                   <tr
                     key={t.id}
-                    className="hover:bg-slate-50/70 transition-colors group cursor-pointer"
+                    className={`hover:bg-slate-50/70 transition-colors group cursor-pointer ${
+                      selectedIds.has(t.id) ? 'bg-rose-50/60' : ''
+                    }`}
                   >
+                    {canDeleteTickets && (
+                      <td className="py-3.5 pl-4 pr-0 w-8">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ticket ${t.ticketNumber}`}
+                          checked={selectedIds.has(t.id)}
+                          onChange={() => toggleSelected(t.id)}
+                          className="accent-blue-600"
+                        />
+                      </td>
+                    )}
                     {/* Ticket Ref */}
                     <td className="py-3.5 px-4 font-mono font-bold text-blue-600 whitespace-nowrap">
                       <Link

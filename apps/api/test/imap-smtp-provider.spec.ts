@@ -19,6 +19,20 @@ describe('IMAP/SMTP mailbox helpers', () => {
       expect(isAutomatedMessage(headers({}), 'donotreply@bank.com')).toBe(true);
     });
 
+    it('detects newsletters and notification senders', () => {
+      expect(isAutomatedMessage(headers({ 'list-unsubscribe': '<mailto:u@x.com>' }), 'editor@economictimes.com')).toBe(true);
+      expect(isAutomatedMessage(headers({ 'list-id': 'devpost' }), 'darlyze@devpost.com')).toBe(true);
+      expect(isAutomatedMessage(headers({ 'feedback-id': '1:2:3' }), 'team@brevo.com')).toBe(true);
+      expect(isAutomatedMessage(headers({}), 'notifications-noreply@linkedin.com')).toBe(true);
+      expect(isAutomatedMessage(headers({}), 'news@company.com')).toBe(true);
+    });
+
+    it('does not flag real people whose names contain keywords', () => {
+      expect(isAutomatedMessage(headers({}), 'andrews@factory.com')).toBe(false);
+      expect(isAutomatedMessage(headers({}), 'promod.k@factory.com')).toBe(false);
+      expect(isAutomatedMessage(headers({}), 'janhvi.1252010010@vit.edu')).toBe(false);
+    });
+
     it('detects auto-replies and bulk mail by header', () => {
       expect(isAutomatedMessage(headers({ 'auto-submitted': 'auto-replied' }), 'a@b.com')).toBe(true);
       expect(isAutomatedMessage(headers({ precedence: 'bulk' }), 'a@b.com')).toBe(true);
