@@ -316,7 +316,7 @@ export default function DepartmentDashboardPage() {
       const deptDataPromise = apiClient<{ department: DepartmentItem }>(`/departments/${deptId}`).catch(() => null);
 
       // 2. Fetch Tickets Scoped strictly to this Department
-      const ticketsPromise = apiClient<{ items: TicketItem[]; total: number }>(`/tickets?departmentId=${deptId}&pageSize=100`).catch(() => ({ items: [], total: 0 }));
+      const ticketsPromise = apiClient<{ items?: TicketItem[]; data?: TicketItem[]; total: number }>(`/tickets?departmentId=${deptId}&pageSize=100`).catch(() => ({ items: [] as TicketItem[], data: [] as TicketItem[], total: 0 }));
 
       // 3. Fetch Department Employees Scoped strictly to this Department
       const usersPromise = apiClient<{ items: DepartmentEmployee[] }>(`/users?departmentId=${deptId}&limit=50`).catch(() => ({ items: [] }));
@@ -331,7 +331,8 @@ export default function DepartmentDashboardPage() {
         setCurrentDept(fallback);
       }
 
-      const fetchedTickets = ticketRes.items || [];
+      // The tickets API returns { data }; older shape used { items }
+      const fetchedTickets = ticketRes.data || ticketRes.items || [];
       setTickets(fetchedTickets);
 
       // Calculate enhanced metrics

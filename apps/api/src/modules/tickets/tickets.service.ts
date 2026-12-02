@@ -17,6 +17,7 @@ import {
 import { AuditEventType } from '@kalpak/types';
 import { TicketStatus, TicketEventType, Prisma } from '@kalpak/database';
 import { NotificationsService } from '../notifications/notifications.service';
+import { TicketAccessScope, ticketScopeWhere } from './ticket-access';
 
 // State machine: which transitions are allowed
 const VALID_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
@@ -336,14 +337,15 @@ export class TicketsService {
     search?: string;
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
-  }) {
-    const page = query.page ?? 1;
-    const pageSize = query.pageSize ?? 20;
+  }, scope?: TicketAccessScope) {
+    const page = Math.max(1, query.page ?? 1);
+    const pageSize = Math.min(Math.max(1, query.pageSize ?? 20), 100);
     const skip = (page - 1) * pageSize;
 
     const where: Prisma.ServiceTicketWhereInput = {
       tenantId,
       deletedAt: null,
+      AND: [ticketScopeWhere(scope)],
       ...(query.status && { status: query.status as TicketStatus }),
       ...(query.priority && { priority: query.priority as any }),
       ...(query.source && { source: query.source as any }),
@@ -386,9 +388,22 @@ export class TicketsService {
   // ─────────────────────────────────────────────────────────────────────────
   // Get single ticket detail with timeline and assignment history
   // ─────────────────────────────────────────────────────────────────────────
-  async getTicketById(tenantId: string, id: string) {
+  /**
+   * Throws 404 (not 403, so ticket IDs from other departments are not revealed) when the
+   * ticket does not exist or is outside the caller's access scope.
+   */
+  async assertTicketAccess(tenantId: string, ticketId: string, scope?: TicketAccessScope): Promise<void> {
+    const visible = await this.prisma.serviceTicket.count({
+      where: { id: ticketId, tenantId, deletedAt: null, AND: [ticketScopeWhere(scope)] },
+    });
+    if (visible === 0) {
+      throw new NotFoundException(`Ticket ${ticketId} not found`);
+    }
+  }
+
+  async getTicketById(tenantId: string, id: string, scope?: TicketAccessScope) {
     const ticket = await this.prisma.serviceTicket.findFirst({
-      where: { id, tenantId, deletedAt: null },
+      where: { id, tenantId, deletedAt: null, AND: [ticketScopeWhere(scope)] },
       include: {
         raisedForCustomer: { select: { id: true, companyName: true } },
         assignedTo: { select: { id: true, fullName: true, email: true } },
@@ -704,13 +719,14 @@ export class TicketsService {
   // ─────────────────────────────────────────────────────────────────────────
   // Dashboard stats — Overall Company View for Client Admin
   // ─────────────────────────────────────────────────────────────────────────
-  async getStats(tenantId: string, query?: TicketStatsQueryDto) {
+  async getStats(tenantId: string, query?: TicketStatsQueryDto, scope?: TicketAccessScope) {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
     const baseWhere: Prisma.ServiceTicketWhereInput = {
       tenantId,
       deletedAt: null,
+      AND: [ticketScopeWhere(scope)],
     };
 
     // Filter: Date Range
@@ -835,7 +851,10 @@ export class TicketsService {
         select: { id: true, name: true },
       }),
       this.prisma.ticketTimeline.findMany({
-        where: { tenantId },
+        where: {
+          tenantId,
+          ...(scope && scope.kind !== 'ALL' && { ticket: ticketScopeWhere(scope) }),
+        },
         orderBy: { createdAt: 'desc' },
         take: 12,
         include: {
@@ -844,7 +863,14 @@ export class TicketsService {
         },
       }),
       this.prisma.notification.findMany({
-        where: { tenantId, isRead: false },
+        where: {
+          tenantId,
+          isRead: false,
+          // Staff outside the admin scope only see their own notifications
+          ...(scope && scope.kind !== 'ALL' && {
+            userId: scope.kind === 'NONE' ? '00000000-0000-0000-0000-000000000000' : scope.userId,
+          }),
+        },
         orderBy: { createdAt: 'desc' },
         take: 8,
       }),

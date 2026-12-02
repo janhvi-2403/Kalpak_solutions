@@ -51,6 +51,12 @@ interface TenantPolicy {
   maxUsersQuota: number;
   subscriptionStartsAt: string;
   subscriptionEndsAt?: string | null;
+  maxOpenTicketsPerAgent?: number;
+  acceptTimeoutMinutes?: number;
+  allowSelfAssign?: boolean;
+  autoCloseResolvedDays?: number;
+  reopenWindowDays?: number;
+  defaultDepartmentId?: string | null;
 }
 
 export default function SettingsPage() {
@@ -71,6 +77,15 @@ export default function SettingsPage() {
   const [notificationChannels, setNotificationChannels] = useState('BOTH');
   const [platformAccess, setPlatformAccess] = useState('BOTH');
   const [pushNotifications, setPushNotifications] = useState(true);
+
+  // Assignment workflow
+  const [maxOpenTicketsPerAgent, setMaxOpenTicketsPerAgent] = useState(10);
+  const [acceptTimeoutMinutes, setAcceptTimeoutMinutes] = useState(120);
+  const [allowSelfAssign, setAllowSelfAssign] = useState(true);
+  const [autoCloseResolvedDays, setAutoCloseResolvedDays] = useState(3);
+  const [reopenWindowDays, setReopenWindowDays] = useState(7);
+  const [defaultDepartmentId, setDefaultDepartmentId] = useState('');
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
 
   // MFA / 2FA State
   const [mfaStatus, setMfaStatus] = useState<{ mfaEnabled: boolean; backupCodesRemaining: number } | null>(null);
@@ -100,6 +115,14 @@ export default function SettingsPage() {
       setNotificationChannels(data.notificationChannels);
       setPlatformAccess(data.platformAccess);
       setPushNotifications(data.pushNotifications);
+      setMaxOpenTicketsPerAgent(data.maxOpenTicketsPerAgent ?? 10);
+      setAcceptTimeoutMinutes(data.acceptTimeoutMinutes ?? 120);
+      setAllowSelfAssign(data.allowSelfAssign ?? true);
+      setAutoCloseResolvedDays(data.autoCloseResolvedDays ?? 3);
+      setReopenWindowDays(data.reopenWindowDays ?? 7);
+      setDefaultDepartmentId(data.defaultDepartmentId ?? '');
+      const depts = await apiClient<{ id: string; name: string }[]>('/departments').catch(() => []);
+      setDepartments(Array.isArray(depts) ? depts : []);
     } catch (err) {
       setFeedbackMsg({ type: 'error', text: err instanceof Error ? err.message : 'Failed to fetch policy' });
     } finally {
@@ -237,6 +260,12 @@ export default function SettingsPage() {
           notificationChannels,
           platformAccess,
           pushNotifications,
+          maxOpenTicketsPerAgent: Number(maxOpenTicketsPerAgent),
+          acceptTimeoutMinutes: Number(acceptTimeoutMinutes),
+          allowSelfAssign,
+          autoCloseResolvedDays: Number(autoCloseResolvedDays),
+          reopenWindowDays: Number(reopenWindowDays),
+          defaultDepartmentId: defaultDepartmentId || null,
         }),
       });
 
@@ -451,6 +480,75 @@ export default function SettingsPage() {
                   </span>
                 )}
               </div>
+
+              <Select
+                id="default-dept"
+                label="Default department (when routing finds no match)"
+                value={defaultDepartmentId}
+                onChange={(e) => setDefaultDepartmentId(e.target.value)}
+                options={[
+                  { value: '', label: 'None (ticket stays unrouted for the admin)' },
+                  ...departments.map((d) => ({ value: d.id, label: d.name })),
+                ]}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <Input
+                  id="max-open-tickets"
+                  type="number"
+                  min={1}
+                  max={100}
+                  label="Max open tickets per employee"
+                  helperText="Auto-assignment skips anyone at this limit."
+                  value={maxOpenTicketsPerAgent}
+                  onChange={(e) => setMaxOpenTicketsPerAgent(Number(e.target.value))}
+                />
+                <Input
+                  id="accept-timeout"
+                  type="number"
+                  min={15}
+                  max={1440}
+                  label="Accept within (minutes)"
+                  helperText="Not accepted in time: moved to the next available employee."
+                  value={acceptTimeoutMinutes}
+                  onChange={(e) => setAcceptTimeoutMinutes(Number(e.target.value))}
+                />
+                <Input
+                  id="auto-close-days"
+                  type="number"
+                  min={1}
+                  max={30}
+                  label="Auto-close resolved tickets after (days)"
+                  helperText="If the customer does not reply after resolution."
+                  value={autoCloseResolvedDays}
+                  onChange={(e) => setAutoCloseResolvedDays(Number(e.target.value))}
+                />
+                <Input
+                  id="reopen-window"
+                  type="number"
+                  min={1}
+                  max={60}
+                  label="Reopen window after closing (days)"
+                  helperText="Later replies create a new linked ticket."
+                  value={reopenWindowDays}
+                  onChange={(e) => setReopenWindowDays(Number(e.target.value))}
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={allowSelfAssign}
+                  onChange={(e) => setAllowSelfAssign(e.target.checked)}
+                  className="mt-0.5 accent-indigo-600"
+                />
+                <span>
+                  <span className="font-medium">Employees can take tickets from their department queue</span>
+                  <span className="block text-xs text-slate-500">
+                    When off, employees only see tickets assigned to them.
+                  </span>
+                </span>
+              </label>
             </CardContent>
           </Card>
 

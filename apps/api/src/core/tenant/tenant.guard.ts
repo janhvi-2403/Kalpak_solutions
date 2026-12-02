@@ -170,6 +170,7 @@ export class TenantGuard implements CanActivate {
           PermissionCode.TICKET_UPDATE,
           PermissionCode.TICKET_ASSIGN,
           PermissionCode.TICKET_RESOLVE,
+          PermissionCode.TICKET_DELETE,
           PermissionCode.CUSTOMER_READ,
           PermissionCode.CUSTOMER_CREATE,
           PermissionCode.CUSTOMER_UPDATE,

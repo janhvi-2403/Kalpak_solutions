@@ -241,7 +241,7 @@ export class TenantsController {
     @CurrentUser() user: UserPrincipal,
     @Body() dto: UpdateTenantPolicyDto
   ) {
-    return this.tenantsService.updateTenantPolicy(tenantId, user.id, dto);
+    return this.tenantsService.updateTenantPolicy(tenantId, user.id, dto, { allowPlatformFields: true });
   }
 
   @Patch(':id/subscription')

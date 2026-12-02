@@ -27,13 +27,28 @@ import { UserPrincipal, TenantContext, PermissionCode } from '@kalpak/types';
 import { TenantGuard } from '../../core/tenant/tenant.guard';
 import { PermissionsGuard } from '../../core/rbac/permissions.guard';
 import { RequirePermissions } from '../../core/rbac/require-permissions.decorator';
+import { PrismaService } from '../../core/database/prisma.service';
+import { resolveTicketAccessScope } from './ticket-access';
 
 @ApiTags('Tickets')
 @ApiBearerAuth()
 @Controller('tickets')
 @UseGuards(TenantGuard, PermissionsGuard)
 export class TicketsController {
-  constructor(private readonly ticketsService: TicketsService) {}
+  constructor(
+    private readonly ticketsService: TicketsService,
+    private readonly prisma: PrismaService,
+  ) {}
+
+  /** Role-based visibility, enforced server-side for every ticket endpoint. */
+  private scopeFor(tenantCtx: TenantContext) {
+    return resolveTicketAccessScope(this.prisma, tenantCtx);
+  }
+
+  /** 404s when the ticket is outside the caller's scope, before any change is made. */
+  private async guardTicket(tenantCtx: TenantContext, ticketId: string) {
+    await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, ticketId, await this.scopeFor(tenantCtx));
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // GET /api/v1/tickets/stats — Dashboard statistics
@@ -45,7 +60,7 @@ export class TicketsController {
     @CurrentTenant() tenantCtx: TenantContext,
     @Query() query: TicketStatsQueryDto,
   ) {
-    return this.ticketsService.getStats(tenantCtx.tenantId, query);
+    return this.ticketsService.getStats(tenantCtx.tenantId, query, await this.scopeFor(tenantCtx));
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -94,7 +109,7 @@ export class TicketsController {
       search,
       sortBy,
       sortOrder: sortOrder as 'asc' | 'desc' | undefined,
-    });
+    }, await this.scopeFor(tenantCtx));
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -125,7 +140,7 @@ export class TicketsController {
     @CurrentTenant() tenantCtx: TenantContext,
     @Param('id') id: string,
   ) {
-    return this.ticketsService.getTicketById(tenantCtx.tenantId, id);
+    return this.ticketsService.getTicketById(tenantCtx.tenantId, id, await this.scopeFor(tenantCtx));
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -140,6 +155,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: UpdateTicketStatusDto,
   ) {
+    await this.guardTicket(tenantCtx, id);
     return this.ticketsService.updateStatus(
       tenantCtx.tenantId,
       id,
@@ -160,6 +176,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: AssignTicketDto,
   ) {
+    await this.guardTicket(tenantCtx, id);
     return this.ticketsService.assignTicket(
       tenantCtx.tenantId,
       id,
@@ -196,6 +213,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: AddTicketNoteDto,
   ) {
+    await this.guardTicket(tenantCtx, id);
     return this.ticketsService.addNote(tenantCtx.tenantId, id, user.id, dto);
   }
 
@@ -211,6 +229,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: UpdateTicketPriorityDto,
   ) {
+    await this.guardTicket(tenantCtx, id);
     return this.ticketsService.updatePriority(tenantCtx.tenantId, id, user.id, dto);
   }
 }

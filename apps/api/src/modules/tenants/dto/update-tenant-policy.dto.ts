@@ -6,7 +6,7 @@ import {
   NotificationChannel,
   PlatformAccess,
 } from '@kalpak/types';
-import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString } from 'class-validator';
+import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID } from 'class-validator';
 
 export class UpdateTenantPolicyDto {
   @IsOptional()
@@ -60,4 +60,38 @@ export class UpdateTenantPolicyDto {
   @IsOptional()
   @IsDateString()
   subscriptionEndsAt?: string | null;
+
+  // ── Ticket assignment workflow ──────────────────────────────────────────
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  maxOpenTicketsPerAgent?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(15)
+  @Max(1440)
+  acceptTimeoutMinutes?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  allowSelfAssign?: boolean;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  autoCloseResolvedDays?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  reopenWindowDays?: number;
+
+  /** Department that receives tickets routing could not place. null clears it. */
+  @IsOptional()
+  @IsUUID()
+  defaultDepartmentId?: string | null;
 }

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import { TenantBadge } from './tenant-badge';
 import { NotificationDropdown } from './notification-dropdown';
+import { AvailabilityToggle } from './availability-toggle';
 import {
   LogOut,
   ChevronDown,
@@ -142,6 +143,8 @@ export function Header() {
 
       {/* Right side: Onboarding quick action, notifications, user avatar, logout */}
       <div className="flex items-center space-x-4">
+        {/* Support staff: Available / On leave (auto-assignment skips staff on leave) */}
+        {(activeRole === 'SUPPORT_EMPLOYEE' || activeRole === 'DEPARTMENT_ADMIN') && <AvailabilityToggle />}
         {/* Onboarding / Setup Quick Link */}
         {isOnboardingPending && (
           <Link

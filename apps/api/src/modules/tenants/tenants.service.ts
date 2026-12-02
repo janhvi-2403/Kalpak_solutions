@@ -817,9 +817,31 @@ export class TenantsService {
     return policy;
   }
 
-  async updateTenantPolicy(tenantId: string, actorId: string, dto: any) {
+  async updateTenantPolicy(
+    tenantId: string,
+    actorId: string,
+    dto: any,
+    options: { allowPlatformFields: boolean } = { allowPlatformFields: false },
+  ) {
     // Ensure policy exists
     await this.getTenantPolicy(tenantId);
+
+    // Subscription dates and user quota are billing controls: only the platform (super admin)
+    // may change them. Without this a client admin could extend their own subscription.
+    if (!options.allowPlatformFields) {
+      dto = { ...dto };
+      delete dto.subscriptionEndsAt;
+      delete dto.subscriptionStartsAt;
+      delete dto.maxUsersQuota;
+    }
+
+    if (dto.defaultDepartmentId) {
+      const dept = await this.prisma.department.findFirst({
+        where: { id: dto.defaultDepartmentId, tenantId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!dept) throw new BadRequestException('Default department does not belong to this organization');
+    }
 
     const updated = await this.prisma.tenantPolicy.update({
       where: { tenantId },
