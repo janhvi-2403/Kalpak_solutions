@@ -36,7 +36,9 @@ export class EmailNotificationAdapter {
   }
 
   async send(payload: EmailDispatchPayload): Promise<{ success: boolean; messageId: string }> {
-    const link = payload.data.link || `${this.getWebBaseUrl()}/dashboard/tickets`;
+    // link === null means the recipient has no account to open (email-only customer)
+    const link: string | null =
+      payload.data.link === null ? null : payload.data.link || `${this.getWebBaseUrl()}/dashboard/tickets`;
 
     // ─────────────────────────────────────────────────────────────────────────
     // If tenantId is provided, check for active Gmail connection and settings
@@ -175,7 +177,7 @@ export class EmailNotificationAdapter {
     return { inReplyTo: ids[ids.length - 1]!, references: ids.join(' ') };
   }
 
-  private generateHtml(payload: EmailDispatchPayload, link: string): string {
+  private generateHtml(payload: EmailDispatchPayload, link: string | null): string {
     const esc = (v: unknown) =>
       String(v ?? '')
         .replace(/&/g, '&amp;')
@@ -201,14 +203,21 @@ export class EmailNotificationAdapter {
             ${payload.data.newStatus ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>New Status:</strong> ${esc(payload.data.newStatus)}</p>` : ''}
           </div>
 
-          <p style="margin: 24px 0;">
+          ${payload.data.feedbackYesUrl && payload.data.feedbackNoUrl ? `
+          <div style="margin: 24px 0; padding: 16px; border: 1px solid #bbf7d0; background-color: #f0fdf4; border-radius: 8px;">
+            <p style="margin: 0 0 12px; font-size: 15px; font-weight: bold; color: #14532d;">Is your issue fixed?</p>
+            <a href="${esc(payload.data.feedbackYesUrl)}" style="background-color: #16a34a; color: #ffffff; padding: 10px 18px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; margin-right: 8px;">Yes, it's fixed</a>
+            <a href="${esc(payload.data.feedbackNoUrl)}" style="background-color: #ffffff; color: #b91c1c; padding: 9px 17px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; border: 1px solid #fca5a5;">No, still a problem</a>
+          </div>` : ''}
+
+          ${link ? `<p style="margin: 24px 0;">
             <a href="${esc(link)}" style="background-color: #f97316; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">
               View Ticket in Portal
             </a>
-          </p>
+          </p>` : ''}
 
           <p style="font-size: 13px; color: #64748b; margin-top: 32px; border-top: 1px solid #f1f5f9; padding-top: 16px;">
-            You can also reply directly to this email to add notes or provide updates.<br/>
+            ${link ? 'You can also reply directly to this email to add notes or provide updates.' : 'Simply reply to this email to add details or answer our questions. Keep the ticket number in the subject.'}<br/>
             &copy; Kalpak Solutions. All rights reserved.
           </p>
         </div>

@@ -20,6 +20,7 @@ import { TicketStatus, TicketEventType, Prisma } from '@kalpak/database';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TicketAccessScope, ticketScopeWhere } from './ticket-access';
 import { TicketAssignmentService } from './ticket-assignment.service';
+import { createFeedbackToken } from './ticket-feedback-token';
 
 // State machine: which transitions are allowed
 const VALID_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
@@ -610,6 +611,29 @@ export class TicketsService {
       actorUserId,
     ].filter(Boolean) as string[];
 
+    // Email-only customers answer "Is your issue fixed?" with one click (signed link, no login)
+    let feedbackLinks: { yes: string; no: string } | undefined;
+    if (newStatus === 'RESOLVED' && customerEmail && updated.raisedForCustomer?.id) {
+      const policy = await this.prisma.tenantPolicy.findUnique({
+        where: { tenantId },
+        select: { reopenWindowDays: true },
+      });
+      try {
+        const token = createFeedbackToken({
+          tn: tenantId,
+          t: ticketId,
+          c: updated.raisedForCustomer.id,
+          r: now.getTime(),
+          exp: now.getTime() + (policy?.reopenWindowDays ?? 7) * 24 * 60 * 60 * 1000,
+        });
+        const base = `${this.notificationsService.getWebBaseUrl()}/ticket-feedback?token=${encodeURIComponent(token)}`;
+        feedbackLinks = { yes: `${base}&answer=yes`, no: `${base}&answer=no` };
+      } catch (err) {
+        // Never block resolving a ticket: the customer can still reply to the email
+        this.logger.warn(`Could not create feedback links for ${ticketId}: ${err}`);
+      }
+    }
+
     await this.notificationsService.dispatchStatusChanged({
       tenantId,
       ticket: updated,
@@ -619,6 +643,7 @@ export class TicketsService {
       customerEmail,
       customerPhone,
       note: customerMessage,
+      feedbackLinks,
     });
 
     return updated;

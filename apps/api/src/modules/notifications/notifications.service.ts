@@ -218,12 +218,12 @@ export class NotificationsService {
       await this.whatsappAdapter.send({
         toPhone: customerPhone,
         template: 'ticket_alert',
-        bodyText: `Hello! Your service ticket #${ticket.ticketNumber} ("${ticket.title}") has been registered. View progress: ${externalTicketLink}`,
+        bodyText: `Hello! Your service ticket #${ticket.ticketNumber} ("${ticket.title}") has been registered. ${externalTicketLink ? `View progress: ${externalTicketLink}` : 'Reply to our email for updates.'}`,
         parameters: {
           ticketNumber: ticket.ticketNumber,
           title: ticket.title,
           priority: ticket.priority,
-          link: externalTicketLink,
+          link: externalTicketLink ?? '',
         },
       });
     }
@@ -326,8 +326,10 @@ export class NotificationsService {
     customerEmail?: string | null;
     customerPhone?: string | null;
     note?: string;
+    /** One-click "Is your issue fixed?" links for the RESOLVED email */
+    feedbackLinks?: { yes: string; no: string };
   }) {
-    const { tenantId, ticket, oldStatus, newStatus, notifyUserIds, customerEmail, customerPhone, note } = params;
+    const { tenantId, ticket, oldStatus, newStatus, notifyUserIds, customerEmail, customerPhone, note, feedbackLinks } = params;
     const inAppTicketLink = `/dashboard/tickets/${ticket.id}`;
     const externalTicketLink = await this.getCustomerTicketLink(tenantId, ticket.id);
 
@@ -382,6 +384,7 @@ export class NotificationsService {
           newStatus,
           note: note || '',
           link: await this.getCustomerTicketLink(tenantId, ticket.id),
+          ...(feedbackLinks && { feedbackYesUrl: feedbackLinks.yes, feedbackNoUrl: feedbackLinks.no }),
         },
       });
     }
@@ -391,23 +394,33 @@ export class NotificationsService {
       await this.whatsappAdapter.send({
         toPhone: customerPhone,
         template: 'status_update',
-        bodyText: `Status Update: Your ticket #${ticket.ticketNumber} is now ${newStatus}. Details: ${externalTicketLink}`,
+        bodyText: `Status Update: Your ticket #${ticket.ticketNumber} is now ${newStatus}. ${externalTicketLink ? `Details: ${externalTicketLink}` : ''}`,
         parameters: {
           ticketNumber: ticket.ticketNumber,
           oldStatus,
           newStatus,
-          link: externalTicketLink,
+          link: externalTicketLink ?? '',
         },
       });
     }
   }
 
-  /** Link a customer can open: their portal ticket page. */
-  async getCustomerTicketLink(tenantId: string, ticketId: string): Promise<string> {
-    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } });
-    return tenant?.slug
-      ? `${this.getWebBaseUrl()}/portal/${tenant.slug}/tickets/${ticketId}`
-      : `${this.getWebBaseUrl()}/dashboard/tickets/${ticketId}`;
+  /**
+   * Portal link for customers who have a portal login; null for email-only customers (most
+   * customers who just email support), whose emails tell them to reply instead.
+   */
+  async getCustomerTicketLink(tenantId: string, ticketId: string): Promise<string | null> {
+    const [tenant, ticket] = await Promise.all([
+      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } }),
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId },
+        select: { raisedForCustomer: { select: { portalAccessEnabled: true, userId: true } } },
+      }),
+    ]);
+    const customer = ticket?.raisedForCustomer;
+    const hasPortal = Boolean(customer?.portalAccessEnabled && customer.userId);
+    if (!hasPortal || !tenant?.slug) return null;
+    return `${this.getWebBaseUrl()}/portal/${tenant.slug}/tickets/${ticketId}`;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
