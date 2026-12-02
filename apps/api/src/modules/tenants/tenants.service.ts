@@ -8,9 +8,9 @@ import {
 import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../../core/mail/mail.service';
-import { CreateInvitationDto } from './dto/create-invitation.dto';
+import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
-import { AuditEventType, TenantStatus } from '@kalpak/types';
+import { AuditEventType, SystemRole, TenantStatus } from '@kalpak/types';
 import { generateSessionToken, hashToken } from '@kalpak/auth';
 import { PLAN_PRICING } from '../payments/payments.service';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
@@ -429,7 +429,12 @@ export class TenantsService {
   // Employee Invitations
   // --------------------------------------------------------------------------
 
-  async createInvitation(tenantId: string, actorId: string, dto: CreateInvitationDto) {
+  async createInvitation(
+    tenantId: string,
+    actorId: string,
+    dto: CreateInvitationDto,
+    options: { departmentId?: string } = {},
+  ) {
     try {
       const email = dto.email.trim().toLowerCase();
 
@@ -527,6 +532,7 @@ export class TenantsService {
         email,
         roleId: roleRecord.id,
         department: dto.department?.trim() || null,
+        departmentId: options.departmentId ?? null,
         fullName: dto.fullName?.trim() || null,
         phone: dto.phone?.trim() || null,
         tokenHash,
@@ -598,6 +604,114 @@ export class TenantsService {
       }
       throw new BadRequestException(err?.message || 'Failed to dispatch invitation. Please verify email address.');
     }
+  }
+
+  // --------------------------------------------------------------------------
+  // Team invitations: department heads invite support employees into their department
+  // --------------------------------------------------------------------------
+
+  /** Departments the caller may invite into: all for client admins, headed ones for heads. */
+  private async managedDepartmentIds(tenantId: string, actorId: string, actorRole?: string): Promise<string[] | 'ALL'> {
+    if (actorRole === SystemRole.CLIENT_ADMIN) return 'ALL';
+    const headed = await this.prisma.department.findMany({
+      where: { tenantId, headUserId: actorId, deletedAt: null },
+      select: { id: true },
+    });
+    return headed.map((d) => d.id);
+  }
+
+  private async assertCanManageDepartment(tenantId: string, actorId: string, actorRole: string | undefined, departmentId: string) {
+    const managed = await this.managedDepartmentIds(tenantId, actorId, actorRole);
+    if (managed !== 'ALL' && !managed.includes(departmentId)) {
+      throw new ForbiddenException('You can only invite employees into a department you head');
+    }
+  }
+
+  async createTeamInvitation(tenantId: string, actorId: string, actorRole: string | undefined, dto: CreateTeamInvitationDto) {
+    const dept = await this.prisma.department.findFirst({
+      where: { id: dto.departmentId, tenantId, deletedAt: null },
+      select: { id: true, name: true },
+    });
+    if (!dept) throw new NotFoundException('Department not found in this organization');
+    await this.assertCanManageDepartment(tenantId, actorId, actorRole, dept.id);
+
+    // Always a support employee: a department head cannot create admins or other heads
+    return this.createInvitation(
+      tenantId,
+      actorId,
+      {
+        email: dto.email,
+        role: SystemRole.SUPPORT_EMPLOYEE,
+        department: dept.name,
+        fullName: dto.fullName,
+        phone: dto.phone,
+        designation: dto.designation,
+      },
+      { departmentId: dept.id },
+    );
+  }
+
+  /** Pending employee invitations for the departments the caller manages. */
+  async listTeamInvitations(tenantId: string, actorId: string, actorRole: string | undefined, departmentId?: string) {
+    const managed = await this.managedDepartmentIds(tenantId, actorId, actorRole);
+    let ids: string[] | 'ALL' = managed;
+    if (departmentId) {
+      if (managed !== 'ALL' && !managed.includes(departmentId)) {
+        throw new ForbiddenException('You can only view invitations for a department you head');
+      }
+      ids = [departmentId];
+    }
+    if (ids !== 'ALL' && ids.length === 0) return [];
+
+    const invitations = await this.prisma.invitation.findMany({
+      where: {
+        tenantId,
+        acceptedAt: null,
+        revokedAt: null,
+        role: { name: SystemRole.SUPPORT_EMPLOYEE },
+        ...(ids !== 'ALL' && { departmentId: { in: ids } }),
+      },
+      include: { role: true, invitedBy: { select: { fullName: true } } },
+      orderBy: { createdAt: 'desc' },
+    });
+    return invitations.map((inv) => ({
+      id: inv.id,
+      email: inv.email,
+      fullName: inv.fullName,
+      phone: inv.phone,
+      role: inv.role.name,
+      department: inv.department,
+      departmentId: inv.departmentId,
+      invitedBy: inv.invitedBy?.fullName || 'Administrator',
+      expiresAt: inv.expiresAt,
+      isExpired: inv.expiresAt.getTime() < Date.now(),
+      createdAt: inv.createdAt,
+    }));
+  }
+
+  /** Loads an employee invitation the caller is allowed to manage (404 otherwise). */
+  private async getManagedTeamInvitation(tenantId: string, invitationId: string, actorId: string, actorRole?: string) {
+    const invitation = await this.prisma.invitation.findFirst({
+      where: { id: invitationId, tenantId },
+      select: { id: true, departmentId: true, role: { select: { name: true } } },
+    });
+    const managed = invitation ? await this.managedDepartmentIds(tenantId, actorId, actorRole) : [];
+    const allowed =
+      invitation &&
+      invitation.role.name === SystemRole.SUPPORT_EMPLOYEE &&
+      (managed === 'ALL' || (invitation.departmentId !== null && managed.includes(invitation.departmentId)));
+    if (!allowed) throw new NotFoundException('Invitation not found');
+    return invitation;
+  }
+
+  async revokeTeamInvitation(tenantId: string, invitationId: string, actorId: string, actorRole?: string) {
+    await this.getManagedTeamInvitation(tenantId, invitationId, actorId, actorRole);
+    return this.revokeInvitation(tenantId, invitationId, actorId);
+  }
+
+  async resendTeamInvitation(tenantId: string, invitationId: string, actorId: string, actorRole?: string) {
+    await this.getManagedTeamInvitation(tenantId, invitationId, actorId, actorRole);
+    return this.resendInvitation(tenantId, invitationId, actorId);
   }
 
   async listInvitations(tenantId: string) {

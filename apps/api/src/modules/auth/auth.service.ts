@@ -1099,20 +1099,29 @@ export class AuthService {
       }
 
       // Link to Department and update Department Head / POC
-      if (invitation.department) {
-        const trimmedDept = invitation.department.trim();
-        let department = await tx.department.findFirst({
-          where: {
-            tenantId: invitation.tenantId,
-            deletedAt: null,
-            OR: [
-              { name: { equals: trimmedDept, mode: 'insensitive' } },
-              { code: { equals: trimmedDept, mode: 'insensitive' } },
-            ],
-          },
-        });
+      if (invitation.department || invitation.departmentId) {
+        const trimmedDept = (invitation.department || '').trim();
+        let department = invitation.departmentId
+          ? await tx.department.findFirst({
+              where: { id: invitation.departmentId, tenantId: invitation.tenantId, deletedAt: null },
+            })
+          : null;
 
-        if (!department) {
+        if (!department && trimmedDept) {
+          department = await tx.department.findFirst({
+            where: {
+              tenantId: invitation.tenantId,
+              deletedAt: null,
+              OR: [
+                { name: { equals: trimmedDept, mode: 'insensitive' } },
+                { code: { equals: trimmedDept, mode: 'insensitive' } },
+              ],
+            },
+          });
+        }
+
+        // Loose name match is only for older invitations that stored a free-text department
+        if (!department && trimmedDept && !invitation.departmentId) {
           department = await tx.department.findFirst({
             where: {
               tenantId: invitation.tenantId,
@@ -1125,6 +1134,11 @@ export class AuthService {
         const isDeptHead = invitation.role.name === 'DEPARTMENT_ADMIN' || invitation.role.name === 'DEPARTMENT_HEAD';
 
         if (!department) {
+          if (invitation.departmentId || !trimmedDept) {
+            throw new BadRequestException(
+              'The department for this invitation no longer exists. Ask your department head to send a new invitation.'
+            );
+          }
           const cleanCode = trimmedDept
             .toUpperCase()
             .replace(/[^A-Z0-9]/g, '')
@@ -1152,12 +1166,13 @@ export class AuthService {
               pocPhone: resolvedPhone,
             },
           });
-        } else {
-          // Assign as head and POC of department
+        } else if (isDeptHead) {
+          // A new head becomes the department head and point of contact.
+          // Employees joining a department never replace the head's contact details.
           await tx.department.update({
             where: { id: department.id },
             data: {
-              ...(isDeptHead ? { headUserId: user.id } : {}),
+              headUserId: user.id,
               pocUserId: user.id,
               pocName: user.fullName || department.pocName,
               pocEmail: user.email || department.pocEmail,
@@ -1173,7 +1188,7 @@ export class AuthService {
             tenantId: invitation.tenantId,
             userId: user.id,
             departmentId: department.id,
-            designation: isDeptHead ? 'Department Head' : 'Department Specialist',
+            designation: isDeptHead ? 'Department Head' : 'Support Engineer',
             phone: resolvedPhone,
             isAvailable: true,
           },
@@ -1216,8 +1231,10 @@ export class AuthService {
         data: { acceptedAt: new Date() },
       });
 
-      // If this is a department head invitation, mark any other pending invites for this department as revoked
-      if (invitation.department) {
+      // A department has one head: accepting a head invitation cancels other pending head invitations
+      // for that department. Employee invitations never cancel each other.
+      const acceptedAsHead = invitation.role.name === 'DEPARTMENT_ADMIN' || invitation.role.name === 'DEPARTMENT_HEAD';
+      if (invitation.department && acceptedAsHead) {
         await tx.invitation.updateMany({
           where: {
             tenantId: invitation.tenantId,

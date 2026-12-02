@@ -176,6 +176,8 @@ model Invitation {
   email           String    @db.VarChar(255)
   roleId          String    @map("role_id") @db.Uuid
   department      String?   @db.VarChar(100)
+  /// Exact department the invitee joins (department heads invite into their own department)
+  departmentId    String?   @map("department_id") @db.Uuid
   tokenHash       String    @unique @map("token_hash") @db.VarChar(64)
   invitedByUserId String?   @map("invited_by_user_id") @db.Uuid
   expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)

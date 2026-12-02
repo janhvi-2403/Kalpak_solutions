@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { apiClient } from '@/lib/api-client';
+import { InviteEmployeePanel } from './invite-employee-panel';
 import {
   Layers,
   LayoutDashboard,
@@ -1346,6 +1347,8 @@ export default function DepartmentDashboardPage() {
       ───────────────────────────────────────────────────────────────────────────── */}
       {currentTab === 'employees' && (
         <div className="space-y-6">
+          {selectedDeptId && <InviteEmployeePanel departmentId={selectedDeptId} departmentName={currentDept?.name} />}
+
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-xs">
             <div>
               <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">

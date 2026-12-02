@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  Query,
   Req,
   UseGuards,
   HttpCode,
@@ -15,7 +16,7 @@ import { Request } from 'express';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { TenantsService } from './tenants.service';
 import { SwitchTenantDto } from './dto/switch-tenant.dto';
-import { CreateInvitationDto } from './dto/create-invitation.dto';
+import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
 import { UpdateTenantPolicyDto } from './dto/update-tenant-policy.dto';
 import { UpdateCompanyProfileDto } from './dto/update-company-profile.dto';
@@ -198,6 +199,62 @@ export class TenantsController {
     @Param('id') id: string
   ) {
     return this.tenantsService.resendInvitation(tenantCtx.tenantId, id, user.id);
+  }
+
+  // --------------------------------------------------------------------------
+  // Team invitations: department heads invite support employees into their own department
+  // (client admins may use these for any department). Role is always SUPPORT_EMPLOYEE.
+  // --------------------------------------------------------------------------
+
+  @Post('team-invitations')
+  @HttpCode(HttpStatus.CREATED)
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Department head: invite a support employee into your department' })
+  async createTeamInvitation(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Body() dto: CreateTeamInvitationDto
+  ) {
+    return this.tenantsService.createTeamInvitation(tenantCtx.tenantId, user.id, tenantCtx.roles[0], dto);
+  }
+
+  @Get('team-invitations')
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Department head: pending employee invitations for your department(s)' })
+  async listTeamInvitations(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Query('departmentId') departmentId?: string
+  ) {
+    return this.tenantsService.listTeamInvitations(tenantCtx.tenantId, user.id, tenantCtx.roles[0], departmentId);
+  }
+
+  @Delete('team-invitations/:id')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Department head: cancel a pending employee invitation' })
+  async revokeTeamInvitation(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string
+  ) {
+    return this.tenantsService.revokeTeamInvitation(tenantCtx.tenantId, id, user.id, tenantCtx.roles[0]);
+  }
+
+  @Post('team-invitations/:id/resend')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantGuard, PermissionsGuard)
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Department head: resend a pending employee invitation' })
+  async resendTeamInvitation(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string
+  ) {
+    return this.tenantsService.resendTeamInvitation(tenantCtx.tenantId, id, user.id, tenantCtx.roles[0]);
   }
 
   // --------------------------------------------------------------------------
