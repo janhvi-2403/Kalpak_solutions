@@ -67,10 +67,14 @@ describe('CustomersService (Multi-Tenant Customer Management)', () => {
         findUnique: jest.fn(),
       },
       role: {
-        findFirst: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue({ id: 'role-customer' }),
       },
       tenant: {
         findUnique: jest.fn(),
+      },
+      tenantMembership: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        create: jest.fn().mockResolvedValue({ id: 'membership-1' }),
       },
     };
 
@@ -317,6 +321,11 @@ describe('CustomersService (Multi-Tenant Customer Management)', () => {
       expect(prisma.customer.update).toHaveBeenCalledWith({
         where: { id: customerId },
         data: { portalAccessEnabled: true },
+      });
+
+      // Existing accounts become members of this company so the portal lets them in
+      expect(prisma.tenantMembership.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ roleId: 'role-customer' }),
       });
     });
 

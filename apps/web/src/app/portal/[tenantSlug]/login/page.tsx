@@ -109,6 +109,9 @@ export default function PortalLoginPage() {
                 <label className="block text-xs font-semibold text-slate-300">
                   Portal Password
                 </label>
+                <a href="/forgot-password" className="text-[11px] font-semibold text-blue-400 hover:text-blue-300">
+                  Forgot password?
+                </a>
               </div>
               <div className="relative">
                 <Lock className="w-4 h-4 absolute left-3 top-3 text-slate-500" />

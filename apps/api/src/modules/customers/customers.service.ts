@@ -1101,9 +1101,27 @@ export class CustomersService {
       data: { portalAccessEnabled: true },
     });
 
+    // Portal endpoints require membership in this company. An existing account (e.g. registered
+    // elsewhere) gets the CUSTOMER role here; existing staff memberships are never downgraded.
+    const membership = await this.prisma.tenantMembership.findUnique({
+      where: { uq_membership_tenant_user: { tenantId, userId: targetUserId } },
+      select: { id: true },
+    });
+    if (!membership) {
+      const customerRole = await this.prisma.role.findFirst({
+        where: { name: SystemRole.CUSTOMER, OR: [{ tenantId }, { tenantId: null }] },
+        select: { id: true },
+      });
+      if (!customerRole) throw new BadRequestException('Customer role is not configured');
+      await this.prisma.tenantMembership.create({
+        data: { tenantId, userId: targetUserId, roleId: customerRole.id },
+      });
+    }
+
     // The person already had an account, so there is no invitation link: tell them where to log in
     const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, slug: true } });
     const loginUrl = `${this.mailService.getWebBaseUrl()}/portal/${tenant?.slug}/login`;
+    const resetUrl = `${this.mailService.getWebBaseUrl()}/forgot-password`;
     const delivery = await this.mailService
       .sendEmail({
         to: user.email,
@@ -1111,8 +1129,9 @@ export class CustomersService {
         text: `Hello ${user.fullName},
 
 You can now track and raise support tickets for ${customer.companyName}.
-Sign in with your existing password: ${loginUrl}`,
-        html: `<p>Hello ${escapeHtml(user.fullName)},</p><p>You can now track and raise support tickets for <strong>${escapeHtml(customer.companyName)}</strong>.</p><p><a href="${loginUrl}">Sign in to the support portal</a> with your existing password.</p>`,
+Sign in with your existing password: ${loginUrl}
+Forgot it? Set a new one here: ${resetUrl}`,
+        html: `<p>Hello ${escapeHtml(user.fullName)},</p><p>You can now track and raise support tickets for <strong>${escapeHtml(customer.companyName)}</strong>.</p><p><a href="${loginUrl}">Sign in to the support portal</a> with your existing password.</p><p>Forgot your password? <a href="${resetUrl}">Set a new one</a>.</p>`,
       })
       .catch(() => ({ success: false }) as { success: boolean });
 
