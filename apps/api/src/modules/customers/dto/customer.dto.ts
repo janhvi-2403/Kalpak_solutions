@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsString,
   IsNotEmpty,
@@ -406,6 +407,10 @@ export class UpdateCustomerContactDto {
   notes?: string;
 }
 
+/** Optional text fields sent as "" (blank form inputs) are treated as not provided. */
+const blankToUndefined = ({ value }: { value: unknown }) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 export class AssignCustomerUserDto {
   @IsString()
   @IsOptional()
@@ -415,16 +420,19 @@ export class AssignCustomerUserDto {
   @IsOptional()
   email?: string;
 
+  @Transform(blankToUndefined)
   @IsString()
   @IsOptional()
   @Length(2, 150)
   fullName?: string;
 
+  @Transform(blankToUndefined)
   @IsString()
   @IsOptional()
   @Length(5, 30)
   phone?: string;
 
+  @Transform(blankToUndefined)
   @IsString()
   @IsOptional()
   branchId?: string;

@@ -345,11 +345,12 @@ export default function CustomerDetailPage() {
       const res = await apiClient.post<{ message?: string; emailDelivered?: boolean; inviteUrl?: string }>(
         `/customers/${customerId}/portal-users`,
         {
-          email: userForm.email,
-          fullName: userForm.fullName,
-          phone: userForm.phone,
-          branchId: userForm.branchId || null,
-          roleTitle: userForm.roleTitle || 'Customer Portal User',
+          // Leave out optional fields that were left blank (empty strings fail validation)
+          email: userForm.email.trim(),
+          ...(userForm.fullName.trim() && { fullName: userForm.fullName.trim() }),
+          ...(userForm.phone.trim() && { phone: userForm.phone.trim() }),
+          ...(userForm.branchId && { branchId: userForm.branchId }),
+          roleTitle: userForm.roleTitle.trim() || 'Customer Portal User',
         }
       );
       const delivered = res?.emailDelivered !== false;
