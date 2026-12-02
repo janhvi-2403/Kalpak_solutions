@@ -1077,6 +1077,8 @@ export class CustomersService {
     });
 
     if (existing) {
+      // Repair accounts linked before memberships were created, then report the duplicate
+      await this.ensureCustomerMembership(tenantId, targetUserId);
       throw new ConflictException('User is already authorized for this customer');
     }
 
@@ -1101,22 +1103,7 @@ export class CustomersService {
       data: { portalAccessEnabled: true },
     });
 
-    // Portal endpoints require membership in this company. An existing account (e.g. registered
-    // elsewhere) gets the CUSTOMER role here; existing staff memberships are never downgraded.
-    const membership = await this.prisma.tenantMembership.findUnique({
-      where: { uq_membership_tenant_user: { tenantId, userId: targetUserId } },
-      select: { id: true },
-    });
-    if (!membership) {
-      const customerRole = await this.prisma.role.findFirst({
-        where: { name: SystemRole.CUSTOMER, OR: [{ tenantId }, { tenantId: null }] },
-        select: { id: true },
-      });
-      if (!customerRole) throw new BadRequestException('Customer role is not configured');
-      await this.prisma.tenantMembership.create({
-        data: { tenantId, userId: targetUserId, roleId: customerRole.id },
-      });
-    }
+    await this.ensureCustomerMembership(tenantId, targetUserId);
 
     // The person already had an account, so there is no invitation link: tell them where to log in
     const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, slug: true } });
@@ -1154,6 +1141,24 @@ Forgot it? Set a new one here: ${resetUrl}`,
         ? `${user.email} already had an account and now has portal access. A sign-in link was emailed.`
         : `${user.email} already had an account and now has portal access. They can sign in at ${loginUrl}`,
     };
+  }
+
+  /**
+   * Portal endpoints require membership in this company. An existing account (e.g. registered
+   * elsewhere) gets the CUSTOMER role here; existing staff memberships are never downgraded.
+   */
+  private async ensureCustomerMembership(tenantId: string, userId: string) {
+    const membership = await this.prisma.tenantMembership.findUnique({
+      where: { uq_membership_tenant_user: { tenantId, userId } },
+      select: { id: true },
+    });
+    if (membership) return;
+    const customerRole = await this.prisma.role.findFirst({
+      where: { name: SystemRole.CUSTOMER, OR: [{ tenantId }, { tenantId: null }] },
+      select: { id: true },
+    });
+    if (!customerRole) throw new BadRequestException('Customer role is not configured');
+    await this.prisma.tenantMembership.create({ data: { tenantId, userId, roleId: customerRole.id } });
   }
 
   async removePortalUser(tenantId: string, customerId: string, customerUserId: string, actorId: string) {
