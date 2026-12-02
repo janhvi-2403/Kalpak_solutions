@@ -191,6 +191,8 @@ export default function CustomerDetailPage() {
   });
 
   const [showUserModal, setShowUserModal] = useState(false);
+  // Result of the last portal invitation (kept on screen so a failed email still gives a usable link)
+  const [portalInviteResult, setPortalInviteResult] = useState<{ ok: boolean; message: string; link?: string } | null>(null);
   const [userForm, setUserForm] = useState({
     email: '',
     fullName: '',
@@ -340,19 +342,28 @@ export default function CustomerDetailPage() {
   const handleAssignPortalUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await apiClient.post(`/customers/${customerId}/portal-users`, {
-        email: userForm.email,
-        fullName: userForm.fullName,
-        phone: userForm.phone,
-        branchId: userForm.branchId || null,
-        roleTitle: userForm.roleTitle || 'Customer Portal User',
+      const res = await apiClient.post<{ message?: string; emailDelivered?: boolean; inviteUrl?: string }>(
+        `/customers/${customerId}/portal-users`,
+        {
+          email: userForm.email,
+          fullName: userForm.fullName,
+          phone: userForm.phone,
+          branchId: userForm.branchId || null,
+          roleTitle: userForm.roleTitle || 'Customer Portal User',
+        }
+      );
+      const delivered = res?.emailDelivered !== false;
+      setPortalInviteResult({
+        ok: delivered,
+        message: res?.message || 'User authorized for customer portal',
+        link: !delivered ? res?.inviteUrl : undefined,
       });
-      showToast('success', 'User authorized for customer portal');
+      showToast(delivered ? 'success' : 'error', delivered ? 'Portal invitation sent' : 'Email could not be sent. Copy the link shown on the page.');
       setShowUserModal(false);
       setUserForm({ email: '', fullName: '', phone: '', branchId: '', roleTitle: '' });
       fetchCustomer();
     } catch (err: any) {
-      showToast('error', err.response?.data?.message || 'Failed to authorize user');
+      showToast('error', err?.message || err.response?.data?.message || 'Failed to authorize user');
     }
   };
 
@@ -919,6 +930,30 @@ export default function CustomerDetailPage() {
             <div>
               <h3 className="text-base font-semibold text-slate-900">Authorized Self-Service Portal Accounts</h3>
               <p className="text-xs text-slate-500">Users authorized to sign in and raise tickets for this customer</p>
+              {portalInviteResult && (
+                <div
+                  role="status"
+                  className={`mt-2 text-xs rounded-lg px-3 py-2 border ${
+                    portalInviteResult.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  {portalInviteResult.message}
+                  {portalInviteResult.link && (
+                    <div className="mt-1 flex items-center gap-2">
+                      <code className="truncate bg-white border border-amber-200 rounded px-2 py-0.5 max-w-md">{portalInviteResult.link}</code>
+                      <button
+                        type="button"
+                        onClick={() => navigator.clipboard?.writeText(portalInviteResult.link!)}
+                        className="shrink-0 font-bold underline"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             <Button
               size="sm"

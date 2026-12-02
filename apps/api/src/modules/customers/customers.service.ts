@@ -1024,7 +1024,7 @@ export class CustomersService {
           },
         });
 
-        await this.mailService.sendInvitationEmail(
+        const delivery = await this.mailService.sendInvitationEmail(
           email,
           rawToken,
           tenant?.name || 'Kalpak Solutions',
@@ -1033,11 +1033,17 @@ export class CustomersService {
           dto.fullName,
           dto.phone
         );
+        const inviteUrl = `${this.mailService.getWebBaseUrl()}/accept-invitation?token=${rawToken}`;
 
+        // Report what actually happened: a "sent" message when the email failed hides the problem
         return {
           success: true,
-          message: `Invitation sent to ${email}. Once they accept, they will have portal access to ${customer.companyName}.`,
           invited: true,
+          emailDelivered: delivery.success,
+          inviteUrl,
+          message: delivery.success
+            ? `Invitation emailed to ${email}. Once they accept and set a password, they can use the ${customer.companyName} portal.`
+            : `Invitation created, but the email could not be sent (${delivery.error || delivery.provider}). Share this link with ${email} directly.`,
         };
       }
       targetUserId = user.id;
@@ -1095,6 +1101,21 @@ export class CustomersService {
       data: { portalAccessEnabled: true },
     });
 
+    // The person already had an account, so there is no invitation link: tell them where to log in
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, slug: true } });
+    const loginUrl = `${this.mailService.getWebBaseUrl()}/portal/${tenant?.slug}/login`;
+    const delivery = await this.mailService
+      .sendEmail({
+        to: user.email,
+        subject: `You now have access to the ${tenant?.name || 'customer'} support portal`,
+        text: `Hello ${user.fullName},
+
+You can now track and raise support tickets for ${customer.companyName}.
+Sign in with your existing password: ${loginUrl}`,
+        html: `<p>Hello ${escapeHtml(user.fullName)},</p><p>You can now track and raise support tickets for <strong>${escapeHtml(customer.companyName)}</strong>.</p><p><a href="${loginUrl}">Sign in to the support portal</a> with your existing password.</p>`,
+      })
+      .catch(() => ({ success: false }) as { success: boolean });
+
     await this.auditService.record({
       tenantId,
       actorId,
@@ -1105,7 +1126,15 @@ export class CustomersService {
       metadata: { customerId, userId: targetUserId, roleTitle: dto.roleTitle },
     });
 
-    return customerUser;
+    return {
+      ...customerUser,
+      success: true,
+      invited: false,
+      emailDelivered: delivery.success,
+      message: delivery.success
+        ? `${user.email} already had an account and now has portal access. A sign-in link was emailed.`
+        : `${user.email} already had an account and now has portal access. They can sign in at ${loginUrl}`,
+    };
   }
 
   async removePortalUser(tenantId: string, customerId: string, customerUserId: string, actorId: string) {
@@ -1413,4 +1442,12 @@ export class CustomersService {
     }
     return customer;
   }
+}
+
+function escapeHtml(value: string): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }

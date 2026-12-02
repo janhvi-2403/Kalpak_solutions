@@ -79,7 +79,9 @@ describe('CustomersService (Multi-Tenant Customer Management)', () => {
     };
 
     mailService = {
-      sendInvitationEmail: jest.fn().mockResolvedValue(undefined),
+      sendInvitationEmail: jest.fn().mockResolvedValue({ success: true, provider: 'smtp' }),
+      sendEmail: jest.fn().mockResolvedValue({ success: true, provider: 'smtp' }),
+      getWebBaseUrl: jest.fn().mockReturnValue('https://app.test'),
     };
 
     const module: TestingModule = await Test.createTestingModule({
