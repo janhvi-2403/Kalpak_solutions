@@ -75,6 +75,9 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
       createTicket: jest.fn(),
       addNote: jest.fn(),
       updateStatus: jest.fn(),
+      handleCustomerReply: jest
+        .fn()
+        .mockImplementation(async (_tenantId: string, ticketId: string) => ({ ticketId, action: 'NOTED' })),
     };
 
     mockAuditService = {
@@ -397,23 +400,14 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
       // Critical requirement: MUST NOT create a new ticket
       expect(mockTicketsService.createTicket).not.toHaveBeenCalled();
 
-      // Must append note to existing ticket
-      expect(mockTicketsService.addNote).toHaveBeenCalledWith(
+      // Reply handed to the ticket workflow (adds it, resumes AWAITING_CUSTOMER, reopens, ...)
+      expect(mockTicketsService.handleCustomerReply).toHaveBeenCalledWith(
         TENANT_A_ID,
         'ticket-10001',
-        null,
         expect.objectContaining({
-          note: expect.stringContaining('I restarted the router'),
-        })
-      );
-
-      // Automatically restored status from AWAITING_CUSTOMER to IN_PROGRESS
-      expect(mockTicketsService.updateStatus).toHaveBeenCalledWith(
-        TENANT_A_ID,
-        'ticket-10001',
-        '',
-        expect.objectContaining({
-          status: 'IN_PROGRESS',
+          fromEmail: 'rahul@gmail.com',
+          body: expect.stringContaining('I restarted the router'),
+          source: 'EMAIL',
         })
       );
 
@@ -486,14 +480,67 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
 
       expect(result.syncedCount).toBe(1);
       expect(mockTicketsService.createTicket).not.toHaveBeenCalled();
-      expect(mockTicketsService.addNote).toHaveBeenCalledWith(
+      expect(mockTicketsService.handleCustomerReply).toHaveBeenCalledWith(
         TENANT_A_ID,
         'ticket-10001',
-        null,
         expect.objectContaining({
-          note: expect.stringContaining('Do I need to bring the charger as well?'),
+          body: expect.stringContaining('Do I need to bring the charger as well?'),
         })
       );
+    });
+
+    it('should NOT let a different sender write into someone else\'s ticket by quoting its number', async () => {
+      const encryptedData = gmailSyncService.encryptTokens({
+        accessToken: 'mock_token',
+        expiryDate: Date.now() + 3600000,
+      });
+      mockPrisma.emailConnection.findFirst.mockResolvedValue({
+        id: 'conn-a',
+        tenantId: TENANT_A_ID,
+        emailAddress: 'support.companya@gmail.com',
+        encryptedTokenData: encryptedData,
+        status: EmailConnectionStatus.CONNECTED,
+      });
+      mockPrisma.emailConfiguration.findUnique.mockResolvedValue({
+        tenantId: TENANT_A_ID,
+        enabled: true,
+        autoCreateTicket: true,
+        customerRepliesEnabled: true,
+      });
+      mockPrisma.emailMessage.findFirst.mockResolvedValue(null);
+      // Sender is a different customer than the one who owns KAL-2026-0001
+      mockPrisma.customer.findFirst.mockResolvedValue({ id: 'cust-mallory', tenantId: TENANT_A_ID, email: 'mallory@evil.com' });
+      mockPrisma.serviceTicket.findFirst.mockResolvedValue({
+        id: 'ticket-10001',
+        ticketNumber: 'KAL-2026-0001',
+        status: 'RESOLVED',
+        raisedForCustomerId: 'cust-rahul',
+      });
+      mockTicketsService.createTicket.mockResolvedValue({
+        id: 'ticket-new',
+        ticketNumber: 'KAL-2026-0002',
+        title: 'Re: KAL-2026-0001',
+        status: 'OPEN',
+        priority: 'MEDIUM',
+      });
+
+      jest.spyOn(gmailProvider, 'fetchNewMessages').mockResolvedValue([
+        {
+          providerMessageId: 'gmail-foreign-004',
+          messageId: '<foreign@evil.com>',
+          fromEmail: 'mallory@evil.com',
+          toEmail: 'support.companya@gmail.com',
+          subject: 'Re: [KAL-2026-0001] reopen this',
+          bodyText: 'Not fixed!',
+          receivedAt: new Date(),
+          rawPayload: {},
+        },
+      ]);
+
+      await gmailSyncService.syncTenantMailbox(TENANT_A_ID);
+
+      expect(mockTicketsService.handleCustomerReply).not.toHaveBeenCalled();
+      expect(mockTicketsService.createTicket).toHaveBeenCalled();
     });
 
     it('should ignore duplicate emails idempotently without creating multiple tickets', async () => {
@@ -540,7 +587,7 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
 
       expect(result.syncedCount).toBe(0);
       expect(mockTicketsService.createTicket).not.toHaveBeenCalled();
-      expect(mockTicketsService.addNote).not.toHaveBeenCalled();
+      expect(mockTicketsService.handleCustomerReply).not.toHaveBeenCalled();
     });
   });
 

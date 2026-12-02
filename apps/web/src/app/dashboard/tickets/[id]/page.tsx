@@ -34,6 +34,7 @@ interface TimelineEvent {
   previousStatus?: string | null;
   newStatus?: string | null;
   note?: string | null;
+  visibility?: 'PUBLIC' | 'INTERNAL';
   metadata?: Record<string, unknown>;
   actor?: { id: string; fullName: string; email: string } | null;
   createdAt: string;
@@ -142,6 +143,7 @@ export default function TicketDetailPage() {
 
   // Add Note Box
   const [newNote, setNewNote] = useState('');
+  const [noteIsPublic, setNoteIsPublic] = useState(false);
   const [isAddingNote, setIsAddingNote] = useState(false);
 
   // Priority Change Modal
@@ -259,10 +261,13 @@ export default function TicketDetailPage() {
 
       await apiClient(`/tickets/${ticketId}/notes`, {
         method: 'POST',
-        body: JSON.stringify({ note: newNote.trim() }),
+        body: JSON.stringify({ note: newNote.trim(), visibility: noteIsPublic ? 'PUBLIC' : 'INTERNAL' }),
       });
 
-      setFeedbackMsg({ type: 'success', text: 'Note appended to timeline' });
+      setFeedbackMsg({
+        type: 'success',
+        text: noteIsPublic ? 'Reply emailed to the customer' : 'Internal note saved (not visible to the customer)',
+      });
       setNewNote('');
       await fetchTicket();
     } catch (err) {
@@ -582,12 +587,32 @@ export default function TicketDetailPage() {
               <textarea
                 required
                 rows={2}
-                placeholder="Type technical observations, parts used, or telemetry notes..."
+                placeholder={
+                  noteIsPublic
+                    ? 'Reply to the customer (emailed to them and shown in their portal)...'
+                    : 'Internal note for the team: observations, parts used, next steps...'
+                }
                 value={newNote}
                 onChange={(e) => setNewNote(e.target.value)}
                 className="w-full text-xs p-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all placeholder:text-slate-400"
               />
-              <div className="flex justify-end">
+              <div className="flex items-center justify-between gap-3">
+                <div className="inline-flex rounded-lg border border-slate-200 p-0.5 text-[11px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setNoteIsPublic(false)}
+                    className={`px-2.5 py-1 rounded-md ${!noteIsPublic ? 'bg-amber-100 text-amber-900' : 'text-slate-500'}`}
+                  >
+                    🔒 Internal note
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNoteIsPublic(true)}
+                    className={`px-2.5 py-1 rounded-md ${noteIsPublic ? 'bg-blue-100 text-blue-900' : 'text-slate-500'}`}
+                  >
+                    💬 Reply to customer
+                  </button>
+                </div>
                 <Button
                   type="submit"
                   disabled={isAddingNote || !newNote.trim()}
@@ -595,7 +620,7 @@ export default function TicketDetailPage() {
                   className="bg-blue-600 hover:bg-blue-700 text-white font-semibold gap-1.5 shadow-sm"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>{isAddingNote ? 'Adding...' : 'Post Note'}</span>
+                  <span>{isAddingNote ? 'Sending...' : noteIsPublic ? 'Send reply' : 'Save note'}</span>
                 </Button>
               </div>
             </form>
@@ -658,7 +683,16 @@ export default function TicketDetailPage() {
 
                       {/* Note Content */}
                       {event.note && (
-                        <p className="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-lg border border-slate-100 mt-1 leading-relaxed">
+                        <p
+                          className={`text-xs p-2.5 rounded-lg border mt-1 leading-relaxed whitespace-pre-wrap ${
+                            event.visibility === 'INTERNAL'
+                              ? 'text-amber-900 bg-amber-50 border-amber-200'
+                              : 'text-slate-600 bg-slate-50 border-slate-100'
+                          }`}
+                        >
+                          {event.visibility === 'INTERNAL' && (
+                            <span className="block text-[10px] font-bold uppercase tracking-wider mb-1">🔒 Internal</span>
+                          )}
                           {event.note}
                         </p>
                       )}

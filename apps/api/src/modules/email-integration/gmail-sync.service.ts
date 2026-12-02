@@ -428,16 +428,31 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
           // ─────────────────────────────────────────────────────────────────
           // 4. Handle Customer Reply vs New Ticket Creation
           // ─────────────────────────────────────────────────────────────────
+          // Only the ticket's own customer may continue a ticket by email. Otherwise anyone could
+          // put "KAL-2026-0042" in a subject and write into (or reopen) someone else's ticket.
+          if (matchedTicket && matchedTicket.raisedForCustomerId && matchedTicket.raisedForCustomerId !== customer.id) {
+            this.logger.warn(
+              `[MailboxSync] ${msg.fromEmail} referenced ${matchedTicket.ticketNumber} but is not its customer; creating a new ticket instead`
+            );
+            matchedTicket = null;
+          }
+
           if (matchedTicket && (emailConfig?.customerRepliesEnabled ?? true)) {
             this.logger.log(
-              `[GmailSync] Message is a reply to existing Ticket #${matchedTicket.ticketNumber} (ID: ${matchedTicket.id})`
+              `[MailboxSync] Reply to existing ticket #${matchedTicket.ticketNumber} (ID: ${matchedTicket.id})`
             );
 
-            // Record EmailMessage linked to existing ticket
+            // Adds the reply, resumes / reopens the ticket, or creates a follow-up if closed long ago
+            const outcome = await this.ticketsService.handleCustomerReply(tenantId, matchedTicket.id, {
+              fromEmail: msg.fromEmail,
+              body: msg.bodyText || '(No plain text content)',
+              source: 'EMAIL',
+            });
+
             await this.prisma.emailMessage.create({
               data: {
                 tenantId,
-                ticketId: matchedTicket.id,
+                ticketId: outcome.ticketId,
                 provider: connection.provider,
                 providerMessageId: msg.providerMessageId,
                 messageId: msg.messageId,
@@ -454,20 +469,6 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
                 receivedAt: msg.receivedAt,
               },
             });
-
-            // Append reply as timeline note to ticket
-            await this.ticketsService.addNote(tenantId, matchedTicket.id, null, {
-              note: `[Email Reply from ${msg.fromEmail}]\n\n${msg.bodyText || '(No plain text content)'}`,
-            });
-
-            // If ticket was awaiting customer, automatically restore to IN_PROGRESS
-            if (matchedTicket.status === 'AWAITING_CUSTOMER') {
-              await this.ticketsService.updateStatus(tenantId, matchedTicket.id, '', {
-                status: 'IN_PROGRESS',
-                note: 'Customer responded via email reply',
-              });
-            }
-
 
             syncedCount++;
           } else {

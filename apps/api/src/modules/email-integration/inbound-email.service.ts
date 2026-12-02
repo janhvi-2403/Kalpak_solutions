@@ -272,7 +272,17 @@ export class InboundEmailService {
           },
         });
 
-        if (existingTicket) {
+        // Only the ticket's own customer may continue it by email (prevents writing into or
+        // reopening someone else's ticket by guessing its number)
+        const isOwnTicket =
+          existingTicket && (!existingTicket.raisedForCustomerId || existingTicket.raisedForCustomerId === customer.id);
+        if (existingTicket && !isOwnTicket) {
+          this.logger.warn(
+            `[InboundEmail] ${normalizedFromEmail} referenced ${existingTicket.ticketNumber} but is not its customer; creating a new ticket`
+          );
+        }
+
+        if (existingTicket && isOwnTicket) {
           this.logger.log(
             `[InboundEmail] Email identified as a reply to existing ticket #${existingTicket.ticketNumber} in tenant '${tenant.slug}'`
           );
@@ -296,16 +306,19 @@ export class InboundEmailService {
                 .join('\n');
           }
 
-          // Append reply as timeline note to existing ticket
-          await this.ticketsService.addNote(tenant.id, existingTicket.id, null, {
-            note: `[Inbound Email Reply from ${parsed.fromName || parsed.fromEmail} <${normalizedFromEmail}>]\n\n${parsed.bodyText || parsed.bodyHtml || '(No text content)'}${attachmentSummaryText}`,
+          // Adds the reply, resumes / reopens the ticket, or creates a follow-up if closed long ago
+          const outcome = await this.ticketsService.handleCustomerReply(tenant.id, existingTicket.id, {
+            fromEmail: normalizedFromEmail,
+            body: `${parsed.bodyText || parsed.bodyHtml || '(No text content)'}${attachmentSummaryText}`,
+            source: 'EMAIL',
           });
+          const replyTicketId = outcome.ticketId;
 
           // Save EmailMessage record
           await this.prisma.emailMessage.create({
             data: {
               tenantId: tenant.id,
-              ticketId: existingTicket.id,
+              ticketId: replyTicketId,
               provider: parsed.provider,
               providerMessageId: parsed.messageId,
               messageId: parsed.messageId,
@@ -325,7 +338,7 @@ export class InboundEmailService {
           await this.prisma.inboundEmail.create({
             data: {
               tenantId: tenant.id,
-              ticketId: existingTicket.id,
+              ticketId: replyTicketId,
               provider: parsed.provider,
               providerEventId: parsed.providerEventId,
               messageId: parsed.messageId,
@@ -336,7 +349,7 @@ export class InboundEmailService {
               bodyText: parsed.bodyText,
               bodyHtml: parsed.bodyHtml,
               inReplyTo: parsed.inReplyTo,
-              threadId: existingTicket.id,
+              threadId: replyTicketId,
               rawPayload: {
                 ...((parsed.rawPayload as any) || {}),
                 savedAttachments,
@@ -346,7 +359,7 @@ export class InboundEmailService {
 
           return {
             status: 'THREAD_REPLY_RECORDED',
-            ticketId: existingTicket.id,
+            ticketId: replyTicketId,
             ticketNumber: existingTicket.ticketNumber,
             customerId: customer.id,
             tenantId: tenant.id,

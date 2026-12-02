@@ -427,6 +427,14 @@ export class TicketsService {
     }
   }
 
+  async getAssigneeId(tenantId: string, ticketId: string): Promise<string | null> {
+    const t = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { assignedToUserId: true },
+    });
+    return t?.assignedToUserId ?? null;
+  }
+
   async getTicketById(tenantId: string, id: string, scope?: TicketAccessScope) {
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id, tenantId, deletedAt: null, AND: [ticketScopeWhere(scope)] },
@@ -506,11 +514,42 @@ export class TicketsService {
       }
     }
 
+    const newStatus = dto.status as TicketStatus;
+    const isAccept = ticket.status === 'ASSIGNED' && newStatus === 'IN_PROGRESS';
+    const isReopen = ['RESOLVED', 'CLOSED'].includes(ticket.status) && ['IN_PROGRESS', 'OPEN'].includes(newStatus);
+
+    // Resolving needs a summary of the fix (kept on the ticket, emailed to the customer)
+    let resolutionSummary: string | undefined;
+    if (newStatus === 'RESOLVED') {
+      resolutionSummary = (dto.resolutionSummary ?? dto.note ?? '').trim();
+      if (resolutionSummary.length < 10) {
+        throw new BadRequestException('Describe what was done to fix the issue (at least 10 characters).');
+      }
+    }
+    // Waiting on the customer needs the question we are asking them
+    if (newStatus === 'AWAITING_CUSTOMER' && !dto.note?.trim()) {
+      throw new BadRequestException('Write the question or information you need from the customer.');
+    }
+
+    // Statuses the customer is told about (with the message), everything else stays internal
+    const customerFacing =
+      ['AWAITING_CUSTOMER', 'RESOLVED', 'CLOSED', 'CANCELLED'].includes(newStatus) || isReopen;
+    const customerMessage =
+      newStatus === 'RESOLVED' ? resolutionSummary : customerFacing ? dto.note?.trim() : undefined;
+
     const now = new Date();
     const updateData: Prisma.ServiceTicketUpdateInput = {
-      status: dto.status as TicketStatus,
-      ...(dto.status === 'RESOLVED' && { resolvedAt: now }),
-      ...(dto.status === 'CLOSED' && { closedAt: now }),
+      status: newStatus,
+      ...(newStatus === 'RESOLVED' && { resolvedAt: now, resolutionSummary }),
+      ...(newStatus === 'CLOSED' && { closedAt: now }),
+      ...(isAccept && !ticket.acceptedAt && { acceptedAt: now }),
+      ...(customerMessage && !ticket.firstResponseAt && { firstResponseAt: now }),
+      ...(isReopen && {
+        resolvedAt: null,
+        closedAt: null,
+        escalationLevel: 0,
+        reopenCount: { increment: 1 },
+      }),
     };
 
     await this.prisma.$transaction(async (tx) => {
@@ -524,11 +563,12 @@ export class TicketsService {
           tenantId,
           ticketId,
           eventType: TicketEventType.STATUS_CHANGED,
-          actorUserId,
+          actorUserId: actorUserId || null, // '' = system (e.g. customer email reply)
           previousStatus: ticket.status,
-          newStatus: dto.status as TicketStatus,
-          note: dto.note,
-          metadata: { fromStatus: ticket.status, toStatus: dto.status },
+          newStatus,
+          note: newStatus === 'RESOLVED' ? resolutionSummary : dto.note,
+          visibility: customerFacing ? 'PUBLIC' : 'INTERNAL',
+          metadata: { fromStatus: ticket.status, toStatus: dto.status, ...(isReopen && { reopened: true }) },
         },
       });
 
@@ -540,8 +580,8 @@ export class TicketsService {
         });
       }
 
-      // If reopened from resolved, increment again
-      if (ticket.status === 'RESOLVED' && dto.status === 'IN_PROGRESS' && ticket.assignedToUserId) {
+      // If reopened, the ticket counts towards the assignee's workload again
+      if (isReopen && ticket.assignedToUserId) {
         await tx.employeeProfile.updateMany({
           where: { userId: ticket.assignedToUserId, tenantId },
           data: { activeTicketsCount: { increment: 1 } },
@@ -554,7 +594,7 @@ export class TicketsService {
     // Multi-channel Status Notification Dispatch
     let customerEmail: string | null = null;
     let customerPhone: string | null = null;
-    if (updated.raisedForCustomer?.id) {
+    if (customerFacing && updated.raisedForCustomer?.id) {
       const customer = await this.prisma.customer.findUnique({
         where: { id: updated.raisedForCustomer.id },
         select: { email: true, phone: true },
@@ -577,10 +617,133 @@ export class TicketsService {
       notifyUserIds,
       customerEmail,
       customerPhone,
-      note: dto.note,
+      note: customerMessage,
     });
 
     return updated;
+  }
+
+  /** The assignee accepts a ticket: ASSIGNED -> IN_PROGRESS, acceptance time recorded. */
+  async acceptTicket(tenantId: string, ticketId: string, userId: string) {
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { status: true, assignedToUserId: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (ticket.assignedToUserId !== userId) {
+      throw new ForbiddenException('Only the person this ticket is assigned to can accept it');
+    }
+    if (ticket.status !== 'ASSIGNED') {
+      throw new BadRequestException(`Ticket is ${ticket.status}; only ASSIGNED tickets can be accepted`);
+    }
+    return this.updateStatus(tenantId, ticketId, userId, { status: 'IN_PROGRESS', note: 'Accepted and started work' });
+  }
+
+  /**
+   * A customer replied (email or portal). Adds the reply to the ticket and moves it along:
+   * - waiting on customer -> back to in progress
+   * - resolved, or closed within the reopen window -> reopened for the same employee
+   * - closed longer ago than the reopen window -> a new follow-up ticket is created
+   * Returns the ticket the reply ended up on.
+   */
+  async handleCustomerReply(
+    tenantId: string,
+    ticketId: string,
+    reply: { fromEmail: string; body: string; source: 'EMAIL' | 'PORTAL' },
+  ): Promise<{ ticketId: string; action: 'NOTED' | 'RESUMED' | 'REOPENED' | 'FOLLOW_UP_CREATED' }> {
+    const [ticket, policy] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId, deletedAt: null },
+        select: {
+          id: true,
+          ticketNumber: true,
+          title: true,
+          status: true,
+          closedAt: true,
+          departmentId: true,
+          priority: true,
+          assignedToUserId: true,
+          raisedForCustomerId: true,
+          customerAssetId: true,
+        },
+      }),
+      this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { reopenWindowDays: true } }),
+    ]);
+    if (!ticket) throw new NotFoundException('Ticket not found');
+
+    const body = reply.body.trim() || '(empty reply)';
+    const windowDays = policy?.reopenWindowDays ?? 7;
+    const closedTooLongAgo =
+      ['CLOSED', 'CANCELLED'].includes(ticket.status) &&
+      (!ticket.closedAt || Date.now() - ticket.closedAt.getTime() > windowDays * 24 * 60 * 60 * 1000);
+
+    if (closedTooLongAgo) {
+      const followUp = await this.createTicket(tenantId, null, {
+        title: `Follow-up: ${ticket.title}`.slice(0, 200),
+        description: `${body}\n\n(Follow-up to ${ticket.ticketNumber}, which was closed more than ${windowDays} days ago.)`,
+        priority: ticket.priority,
+        raisedBy: 'CUSTOMER',
+        raisedForCustomerId: ticket.raisedForCustomerId ?? undefined,
+        customerAssetId: ticket.customerAssetId ?? undefined,
+        departmentId: ticket.departmentId ?? undefined,
+        source: reply.source,
+      } as any);
+      await this.writeTimeline(tenantId, ticket.id, null, TicketEventType.NOTE_ADDED,
+        `Customer wrote again after closure. Follow-up ticket ${followUp.ticketNumber} created.`, 'INTERNAL');
+      return { ticketId: followUp.id, action: 'FOLLOW_UP_CREATED' };
+    }
+
+    await this.writeTimeline(tenantId, ticket.id, null, TicketEventType.NOTE_ADDED,
+      `[Customer reply from ${reply.fromEmail}]\n\n${body}`, 'PUBLIC');
+
+    if (ticket.status === 'AWAITING_CUSTOMER') {
+      await this.updateStatus(tenantId, ticket.id, '', { status: 'IN_PROGRESS', note: 'Customer replied' });
+      return { ticketId: ticket.id, action: 'RESUMED' };
+    }
+
+    if (['RESOLVED', 'CLOSED'].includes(ticket.status)) {
+      // Reopen to the same employee; without an assignee it goes back through assignment
+      if (ticket.assignedToUserId) {
+        await this.updateStatus(tenantId, ticket.id, '', {
+          status: 'IN_PROGRESS',
+          note: 'Reopened: the customer says the issue is not fixed',
+        });
+      } else {
+        await this.updateStatus(tenantId, ticket.id, '', { status: 'OPEN', note: 'Reopened by customer reply' });
+        await this.assignmentService.autoAssignTicket(tenantId, ticket.id).catch(() => undefined);
+      }
+      return { ticketId: ticket.id, action: 'REOPENED' };
+    }
+
+    // Still being worked on: just tell the assignee
+    if (ticket.assignedToUserId) {
+      await this.notificationsService
+        .createNotification({
+          tenantId,
+          userId: ticket.assignedToUserId,
+          type: 'NOTE_ADDED' as any,
+          title: `Customer replied on ${ticket.ticketNumber}`,
+          message: body.slice(0, 200),
+          link: `/dashboard/tickets/${ticket.id}`,
+          metadata: { ticketId: ticket.id },
+        })
+        .catch(() => undefined);
+    }
+    return { ticketId: ticket.id, action: 'NOTED' };
+  }
+
+  private async writeTimeline(
+    tenantId: string,
+    ticketId: string,
+    actorUserId: string | null,
+    eventType: TicketEventType,
+    note: string,
+    visibility: 'PUBLIC' | 'INTERNAL',
+  ) {
+    return this.prisma.ticketTimeline.create({
+      data: { tenantId, ticketId, eventType, actorUserId, note, visibility, metadata: {} },
+      include: { actor: { select: { id: true, fullName: true, email: true } } },
+    });
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -603,31 +766,66 @@ export class TicketsService {
     return this.getTicketById(tenantId, ticketId);
   }
 
+  /**
+   * Staff note on a ticket. INTERNAL (default) stays inside the team; PUBLIC is a reply that is
+   * emailed to the customer and shown in their portal. Notes without an actor (system/email)
+   * are customer-visible.
+   */
   async addNote(tenantId: string, ticketId: string, actorUserId: string | null | undefined, dto: AddTicketNoteDto) {
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id: ticketId, tenantId, deletedAt: null },
+      select: {
+        id: true,
+        ticketNumber: true,
+        title: true,
+        status: true,
+        firstResponseAt: true,
+        raisedForCustomerId: true,
+      },
     });
     if (!ticket) throw new NotFoundException(`Ticket not found`);
     if (['CLOSED', 'CANCELLED'].includes(ticket.status)) {
       throw new BadRequestException(`Cannot add notes to a ${ticket.status} ticket`);
     }
 
-    const event = await this.prisma.ticketTimeline.create({
-      data: {
-        tenantId,
-        ticketId,
-        eventType: TicketEventType.NOTE_ADDED,
-        actorUserId: (actorUserId && actorUserId.length > 0) ? actorUserId : null,
-        note: dto.note,
-        metadata: {},
-      },
-      include: {
-        actor: { select: { id: true, fullName: true, email: true } },
-      },
-    });
+    const actor = actorUserId && actorUserId.length > 0 ? actorUserId : null;
+    const visibility: 'PUBLIC' | 'INTERNAL' = actor ? dto.visibility ?? 'INTERNAL' : 'PUBLIC';
+    const isStaffReply = Boolean(actor) && visibility === 'PUBLIC';
+
+    const event = await this.writeTimeline(tenantId, ticketId, actor, TicketEventType.NOTE_ADDED, dto.note, visibility);
+
+    if (isStaffReply) {
+      if (!ticket.firstResponseAt) {
+        await this.prisma.serviceTicket.updateMany({
+          where: { id: ticketId, tenantId, firstResponseAt: null },
+          data: { firstResponseAt: new Date() },
+        });
+      }
+      const [customer, author] = await Promise.all([
+        ticket.raisedForCustomerId
+          ? this.prisma.customer.findFirst({
+              where: { id: ticket.raisedForCustomerId, tenantId },
+              select: { email: true },
+            })
+          : null,
+        this.prisma.user.findUnique({ where: { id: actor! }, select: { fullName: true } }),
+      ]);
+      if (customer?.email) {
+        await this.notificationsService
+          .dispatchPublicReply({
+            tenantId,
+            ticket,
+            message: dto.note,
+            authorName: author?.fullName,
+            customerEmail: customer.email,
+          })
+          .catch((err) => this.logger.warn(`Reply email for ${ticket.ticketNumber} failed: ${err}`));
+      }
+    }
 
     return event;
   }
+
 
   // ─────────────────────────────────────────────────────────────────────────
   // Update ticket priority

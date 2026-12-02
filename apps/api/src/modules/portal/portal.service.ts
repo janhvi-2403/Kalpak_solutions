@@ -280,6 +280,8 @@ export class PortalService {
           select: { fullName: true },
         },
         timeline: {
+          // Customers never see internal staff notes or assignment history
+          where: { visibility: 'PUBLIC' },
           orderBy: { createdAt: 'asc' },
           include: {
             actor: {

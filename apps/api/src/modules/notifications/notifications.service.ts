@@ -175,7 +175,7 @@ export class NotificationsService {
   }) {
     const { tenantId, ticket, actorUserId, customerEmail, customerPhone } = params;
     const inAppTicketLink = `/dashboard/tickets/${ticket.id}`;
-    const externalTicketLink = `${this.getWebBaseUrl()}/dashboard/tickets/${ticket.id}`;
+    const externalTicketLink = await this.getCustomerTicketLink(tenantId, ticket.id);
 
     // 1. In-App Notification to ticket creator (if registered user)
     if (actorUserId) {
@@ -329,7 +329,7 @@ export class NotificationsService {
   }) {
     const { tenantId, ticket, oldStatus, newStatus, notifyUserIds, customerEmail, customerPhone, note } = params;
     const inAppTicketLink = `/dashboard/tickets/${ticket.id}`;
-    const externalTicketLink = `${this.getWebBaseUrl()}/dashboard/tickets/${ticket.id}`;
+    const externalTicketLink = await this.getCustomerTicketLink(tenantId, ticket.id);
 
     const isResolved = newStatus === 'RESOLVED';
     const isClosed = newStatus === 'CLOSED';
@@ -360,13 +360,20 @@ export class NotificationsService {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
     const notificationChannels = policy?.notificationChannels || 'BOTH';
 
-    // 3. Email dispatch to customer if applicable
+    // 3. Email dispatch to customer if applicable (links to the customer portal, not the staff dashboard)
     if (customerEmail && (notificationChannels === 'EMAIL' || notificationChannels === 'BOTH')) {
+      const customerSubject: Record<string, string> = {
+        AWAITING_CUSTOMER: `[${ticket.ticketNumber}] We need some information from you`,
+        RESOLVED: `[${ticket.ticketNumber}] Your issue has been resolved. Reply if it is not fixed`,
+        CLOSED: `[${ticket.ticketNumber}] Your ticket is closed`,
+        CANCELLED: `[${ticket.ticketNumber}] Your ticket was cancelled`,
+        IN_PROGRESS: `[${ticket.ticketNumber}] We are working on your ticket again`,
+      };
       await this.emailAdapter.send({
         tenantId,
         ticketId: ticket.id,
         to: customerEmail,
-        subject: `Update on [${ticket.ticketNumber}]: Status is now ${newStatus}`,
+        subject: customerSubject[newStatus] || `Update on [${ticket.ticketNumber}]: Status is now ${newStatus}`,
         template: 'STATUS_CHANGED',
         data: {
           ticketNumber: ticket.ticketNumber,
@@ -374,7 +381,7 @@ export class NotificationsService {
           oldStatus,
           newStatus,
           note: note || '',
-          link: externalTicketLink,
+          link: await this.getCustomerTicketLink(tenantId, ticket.id),
         },
       });
     }
@@ -393,6 +400,44 @@ export class NotificationsService {
         },
       });
     }
+  }
+
+  /** Link a customer can open: their portal ticket page. */
+  async getCustomerTicketLink(tenantId: string, ticketId: string): Promise<string> {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } });
+    return tenant?.slug
+      ? `${this.getWebBaseUrl()}/portal/${tenant.slug}/tickets/${ticketId}`
+      : `${this.getWebBaseUrl()}/dashboard/tickets/${ticketId}`;
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Event Dispatcher: Public reply from staff to the customer
+  // ─────────────────────────────────────────────────────────────────────────
+  async dispatchPublicReply(params: {
+    tenantId: string;
+    ticket: { id: string; ticketNumber: string; title: string };
+    message: string;
+    authorName?: string | null;
+    customerEmail: string;
+  }) {
+    const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
+    const channels = policy?.notificationChannels || 'BOTH';
+    if (channels !== 'EMAIL' && channels !== 'BOTH') return;
+
+    await this.emailAdapter.send({
+      tenantId: params.tenantId,
+      ticketId: params.ticket.id,
+      to: params.customerEmail,
+      subject: `Re: [${params.ticket.ticketNumber}] ${params.ticket.title}`,
+      template: 'GENERIC',
+      data: {
+        ticketNumber: params.ticket.ticketNumber,
+        title: params.ticket.title,
+        message: params.message,
+        authorName: params.authorName || undefined,
+        link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
+      },
+    });
   }
 
   // ─────────────────────────────────────────────────────────────────────────

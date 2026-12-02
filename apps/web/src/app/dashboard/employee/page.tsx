@@ -31,7 +31,6 @@ import {
   Play,
   RotateCcw,
   Lock,
-  Paperclip,
   Activity,
 } from 'lucide-react';
 import {
@@ -66,6 +65,7 @@ interface TimelineEntry {
   note?: string | null;
   createdAt: string;
   actorUserId?: string | null;
+  visibility?: 'PUBLIC' | 'INTERNAL';
   metadata?: any;
 }
 
@@ -155,7 +155,8 @@ export default function SupportEmployeeDashboardPage() {
   const [resolutionSummary, setResolutionSummary] = useState('');
   const [workHoursSpent, setWorkHoursSpent] = useState('1.5');
   const [showResolveDialog, setShowResolveDialog] = useState(false);
-  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  // Reply box: also move the ticket to "waiting for customer"
+  const [askCustomer, setAskCustomer] = useState(false);
 
   // Tasks state
   const [tasks, setTasks] = useState<TaskItem[]>([
@@ -428,15 +429,9 @@ export default function SupportEmployeeDashboardPage() {
   const handleStartTicket = async (ticket: TicketItem) => {
     try {
       setIsActionLoading(true);
-      await apiClient(`/tickets/${ticket.id}/status`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: 'IN_PROGRESS',
-          note: 'Technician accepted ticket and initiated on-site diagnostics.',
-        }),
-      });
+      await apiClient(`/tickets/${ticket.id}/accept`, { method: 'POST' });
 
-      showToast(`Started work on ${ticket.ticketNumber}`);
+      showToast(`Accepted ${ticket.ticketNumber}. You are now working on it.`);
       await loadMyTickets();
       if (selectedTicket?.id === ticket.id) {
         setSelectedTicket((prev) => (prev ? { ...prev, status: 'IN_PROGRESS' } : null));
@@ -462,15 +457,8 @@ export default function SupportEmployeeDashboardPage() {
         method: 'PATCH',
         body: JSON.stringify({
           status: 'RESOLVED',
-          note: `${resolutionSummary.trim()} (Logged work time: ${workHoursSpent} hours)`,
-        }),
-      });
-
-      // Post timeline note
-      await apiClient(`/tickets/${selectedTicket.id}/notes`, {
-        method: 'POST',
-        body: JSON.stringify({
-          note: `Resolution Work Completed: ${resolutionSummary.trim()}`,
+          resolutionSummary: resolutionSummary.trim(),
+          note: `Work time logged: ${workHoursSpent} hours`,
         }),
       });
 
@@ -517,14 +505,26 @@ export default function SupportEmployeeDashboardPage() {
 
     try {
       setIsActionLoading(true);
-      await apiClient(`/tickets/${selectedTicket.id}/notes`, {
-        method: 'POST',
-        body: JSON.stringify({
-          note: isInternalNote ? `[INTERNAL NOTE] ${replyText.trim()}` : replyText.trim(),
-        }),
-      });
+      if (!isInternalNote && askCustomer) {
+        // Emails the question and pauses the ticket until the customer answers
+        await apiClient(`/tickets/${selectedTicket.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'AWAITING_CUSTOMER', note: replyText.trim() }),
+        });
+        showToast('Question sent. The ticket waits for the customer and resumes when they reply.');
+      } else {
+        await apiClient(`/tickets/${selectedTicket.id}/notes`, {
+          method: 'POST',
+          body: JSON.stringify({
+            note: replyText.trim(),
+            visibility: isInternalNote ? 'INTERNAL' : 'PUBLIC',
+          }),
+        });
+        showToast(isInternalNote ? 'Internal note saved (not visible to the customer)' : 'Reply emailed to the customer');
+      }
 
       setReplyText('');
+      setAskCustomer(false);
 
       // Reload ticket detail
       const refreshed = await apiClient<TicketItem>(`/tickets/${selectedTicket.id}`);
@@ -1744,14 +1744,14 @@ export default function SupportEmployeeDashboardPage() {
                       <div
                         key={entry.id}
                         className={`p-3 rounded-xl border text-xs leading-relaxed ${
-                          entry.metadata?.isInternal
+                          entry.visibility === 'INTERNAL'
                             ? 'bg-amber-50/70 border-amber-200 text-amber-900'
                             : 'bg-white border-slate-200 text-slate-800'
                         }`}
                       >
                         <div className="flex items-center justify-between mb-1 text-[10px] text-slate-400 font-mono">
                           <span className="font-bold uppercase tracking-wider text-slate-600">
-                            {entry.metadata?.isInternal ? '🔒 Internal Technician Note' : '💬 Customer Communication'}
+                            {entry.visibility === 'INTERNAL' ? '🔒 Internal (staff only)' : '💬 Visible to customer'}
                           </span>
                           <span>{new Date(entry.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
                         </div>
@@ -1759,9 +1759,7 @@ export default function SupportEmployeeDashboardPage() {
                       </div>
                     ))
                   ) : (
-                    <div className="p-3 bg-slate-50 rounded-xl text-slate-500 text-xs">
-                      Acknowledged ticket. Arriving on-site with multimeter, oscilloscope, and spare fuse kit.
-                    </div>
+                    <div className="p-3 bg-slate-50 rounded-xl text-slate-500 text-xs">No activity yet.</div>
                   )}
                 </div>
 
@@ -1771,8 +1769,10 @@ export default function SupportEmployeeDashboardPage() {
                     rows={3}
                     placeholder={
                       isInternalNote
-                        ? 'Write internal note for yourself and Department Head...'
-                        : 'Reply to customer or request on-site access/clarification...'
+                        ? 'Internal note for your team (never shown or emailed to the customer)...'
+                        : askCustomer
+                          ? 'What do you need from the customer? This is emailed to them...'
+                          : 'Reply to the customer (emailed to them)...'
                     }
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
@@ -1790,17 +1790,17 @@ export default function SupportEmployeeDashboardPage() {
                         />
                         <span>Lock as Internal Note (hidden from customer)</span>
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAttachedFiles((prev) => [...prev, `log_${Date.now().toString().slice(-4)}.pdf`]);
-                          showToast('Attachment simulated: diagnostic_log.pdf added');
-                        }}
-                        className="text-slate-500 hover:text-slate-800 font-medium inline-flex items-center gap-1"
-                      >
-                        <Paperclip className="w-3.5 h-3.5" />
-                        <span>Attach File</span>
-                      </button>
+                      {!isInternalNote && selectedTicket.status === 'IN_PROGRESS' && (
+                        <label className="flex items-center gap-1.5 font-medium text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={askCustomer}
+                            onChange={(e) => setAskCustomer(e.target.checked)}
+                            className="rounded w-4 h-4"
+                          />
+                          <span>Wait for the customer&apos;s answer</span>
+                        </label>
+                      )}
                     </div>
 
                     <Button
@@ -1810,19 +1810,10 @@ export default function SupportEmployeeDashboardPage() {
                       className="text-xs font-bold flex items-center gap-1.5"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      Post Comment
+                      {isInternalNote ? 'Save internal note' : askCustomer ? 'Ask customer' : 'Send reply'}
                     </Button>
                   </div>
 
-                  {attachedFiles.length > 0 && (
-                    <div className="flex items-center gap-2 pt-1">
-                      {attachedFiles.map((f, idx) => (
-                        <span key={idx} className="text-[10px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-mono">
-                          📎 {f}
-                        </span>
-                      ))}
-                    </div>
-                  )}
                 </form>
               </div>
             </div>

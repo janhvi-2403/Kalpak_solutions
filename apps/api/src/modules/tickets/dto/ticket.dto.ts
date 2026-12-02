@@ -9,6 +9,7 @@ import {
   ArrayMaxSize,
   IsUUID,
   IsBoolean,
+  IsIn,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -75,11 +76,19 @@ export class UpdateTicketStatusDto {
   @IsEnum(['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_CUSTOMER', 'RESOLVED', 'CLOSED', 'CANCELLED'])
   status!: string;
 
+  /** Required for AWAITING_CUSTOMER (the question, emailed to the customer). */
   @ApiPropertyOptional()
   @IsOptional()
   @IsString()
-  @MaxLength(1000)
+  @MaxLength(4000)
   note?: string;
+
+  /** Required for RESOLVED: what was done. Stored on the ticket and emailed to the customer. */
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  @MaxLength(4000)
+  resolutionSummary?: string;
 }
 
 export class AssignTicketDto {
@@ -103,8 +112,14 @@ export class AddTicketNoteDto {
   @ApiProperty({ example: 'Visited site. Found coolant pump blocked. Ordered replacement part.' })
   @IsString()
   @MinLength(1)
-  @MaxLength(2000)
+  @MaxLength(4000)
   note!: string;
+
+  /** PUBLIC = reply emailed to the customer; INTERNAL = staff-only note (default). */
+  @ApiPropertyOptional({ enum: ['PUBLIC', 'INTERNAL'], default: 'INTERNAL' })
+  @IsOptional()
+  @IsIn(['PUBLIC', 'INTERNAL'])
+  visibility?: 'PUBLIC' | 'INTERNAL';
 }
 
 export class UpdateTicketPriorityDto {

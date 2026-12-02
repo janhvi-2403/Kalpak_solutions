@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   Controller,
   Get,
   Post,
@@ -48,6 +49,21 @@ export class TicketsController {
   /** 404s when the ticket is outside the caller's scope, before any change is made. */
   private async guardTicket(tenantCtx: TenantContext, ticketId: string) {
     await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, ticketId, await this.scopeFor(tenantCtx));
+  }
+
+  /**
+   * For changing a ticket's work state: employees may only work on tickets assigned to them
+   * (queue tickets must be taken first). Heads and admins may act on any ticket in scope.
+   */
+  private async guardWork(tenantCtx: TenantContext, ticketId: string) {
+    const scope = await this.scopeFor(tenantCtx);
+    await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, ticketId, scope);
+    if (scope.kind === 'OWN') {
+      const assignee = await this.ticketsService.getAssigneeId(tenantCtx.tenantId, ticketId);
+      if (assignee !== tenantCtx.userId) {
+        throw new ForbiddenException('Take this ticket from the queue before working on it');
+      }
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -158,7 +174,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: UpdateTicketStatusDto,
   ) {
-    await this.guardTicket(tenantCtx, id);
+    await this.guardWork(tenantCtx, id);
     return this.ticketsService.updateStatus(
       tenantCtx.tenantId,
       id,
@@ -182,6 +198,22 @@ export class TicketsController {
     const scope = await this.scopeFor(tenantCtx);
     await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, id, scope);
     return this.ticketsService.assignTicket(tenantCtx.tenantId, id, user.id, dto, scope);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // POST /api/v1/tickets/:id/accept — Assignee accepts and starts work
+  // ─────────────────────────────────────────────────────────────────────────
+  @Post(':id/accept')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TICKET_UPDATE)
+  @ApiOperation({ summary: 'Accept an assigned ticket (ASSIGNED -> IN_PROGRESS)' })
+  async acceptTicket(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string,
+  ) {
+    await this.guardTicket(tenantCtx, id);
+    return this.ticketsService.acceptTicket(tenantCtx.tenantId, id, user.id);
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -228,7 +260,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: AddTicketNoteDto,
   ) {
-    await this.guardTicket(tenantCtx, id);
+    await this.guardWork(tenantCtx, id);
     return this.ticketsService.addNote(tenantCtx.tenantId, id, user.id, dto);
   }
 
@@ -244,7 +276,7 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: UpdateTicketPriorityDto,
   ) {
-    await this.guardTicket(tenantCtx, id);
+    await this.guardWork(tenantCtx, id);
     return this.ticketsService.updatePriority(tenantCtx.tenantId, id, user.id, dto);
   }
 }

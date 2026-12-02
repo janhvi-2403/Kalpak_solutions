@@ -176,6 +176,14 @@ export class EmailNotificationAdapter {
   }
 
   private generateHtml(payload: EmailDispatchPayload, link: string): string {
+    const esc = (v: unknown) =>
+      String(v ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const message: string = payload.data.message || payload.data.note || '';
+    const fromLine = payload.data.authorName ? `<p style="margin: 0 0 6px; font-size: 12px; color: #64748b;">${esc(payload.data.authorName)} wrote:</p>` : '';
     return `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1e293b; line-height: 1.6;">
         <div style="background-color: #f97316; padding: 18px 24px; border-radius: 8px 8px 0 0;">
@@ -183,17 +191,18 @@ export class EmailNotificationAdapter {
         </div>
         <div style="padding: 24px; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px; background-color: #ffffff;">
           <p style="font-size: 16px; margin-top: 0;">Hello ${payload.recipientName || 'Valued Customer'},</p>
-          <p style="font-size: 15px; color: #334155;">${payload.subject}</p>
+          <p style="font-size: 15px; color: #334155;">${esc(payload.subject)}</p>
+          ${message ? `<div style="margin: 16px 0; padding: 14px 16px; border: 1px solid #e2e8f0; border-radius: 6px;">${fromLine}<div style="font-size: 14px; color: #0f172a; white-space: pre-wrap;">${esc(message)}</div></div>` : ''}
           
           <div style="background-color: #f8fafc; border-left: 4px solid #f97316; padding: 14px 16px; margin: 20px 0; border-radius: 4px;">
-            <p style="margin: 0; font-size: 14px;"><strong>Ticket:</strong> ${payload.data.ticketNumber || 'N/A'}</p>
-            ${payload.data.title ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>Subject:</strong> ${payload.data.title}</p>` : ''}
-            ${payload.data.priority ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>Priority:</strong> ${payload.data.priority}</p>` : ''}
-            ${payload.data.newStatus ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>New Status:</strong> ${payload.data.newStatus}</p>` : ''}
+            <p style="margin: 0; font-size: 14px;"><strong>Ticket:</strong> ${esc(payload.data.ticketNumber || 'N/A')}</p>
+            ${payload.data.title ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>Subject:</strong> ${esc(payload.data.title)}</p>` : ''}
+            ${payload.data.priority ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>Priority:</strong> ${esc(payload.data.priority)}</p>` : ''}
+            ${payload.data.newStatus ? `<p style="margin: 4px 0 0; font-size: 14px;"><strong>New Status:</strong> ${esc(payload.data.newStatus)}</p>` : ''}
           </div>
 
           <p style="margin: 24px 0;">
-            <a href="${link}" style="background-color: #f97316; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">
+            <a href="${esc(link)}" style="background-color: #f97316; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">
               View Ticket in Portal
             </a>
           </p>
