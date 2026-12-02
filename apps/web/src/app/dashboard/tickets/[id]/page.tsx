@@ -751,11 +751,16 @@ export default function TicketDetailPage() {
 
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-              Assignment Note (Optional)
+              {ticket?.assignedTo ? 'Reason for reassigning (required)' : 'Assignment Note (Optional)'}
             </label>
             <textarea
               rows={2}
-              placeholder="Instructions or priority focus for this technician..."
+              required={Boolean(ticket?.assignedTo)}
+              placeholder={
+                ticket?.assignedTo
+                  ? 'Why is this ticket moving to someone else? Kept in the ticket history.'
+                  : 'Instructions or priority focus for this technician...'
+              }
               value={assignNote}
               onChange={(e) => setAssignNote(e.target.value)}
               className="w-full text-xs p-3 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"

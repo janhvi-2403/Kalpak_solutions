@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   BadRequestException,
   ForbiddenException,
@@ -18,6 +19,7 @@ import { AuditEventType } from '@kalpak/types';
 import { TicketStatus, TicketEventType, Prisma } from '@kalpak/database';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TicketAccessScope, ticketScopeWhere } from './ticket-access';
+import { TicketAssignmentService } from './ticket-assignment.service';
 
 // State machine: which transitions are allowed
 const VALID_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
@@ -91,10 +93,13 @@ const TICKET_SELECT = {
 
 @Injectable()
 export class TicketsService {
+  private readonly logger = new Logger(TicketsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly notificationsService: NotificationsService,
+    private readonly assignmentService: TicketAssignmentService,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -192,6 +197,10 @@ export class TicketsService {
         where: { id: dto.customerAssetId, tenantId, deletedAt: null },
       });
       if (!asset) throw new NotFoundException(`Asset not found`);
+    }
+
+    if (dto.assignedToUserId) {
+      await this.assignmentService.validateAssignee(tenantId, dto.assignedToUserId);
     }
 
     // If assignedToUserId provided at creation, status becomes ASSIGNED
@@ -316,6 +325,21 @@ export class TicketsService {
           assignedByUserId: actorUserId || undefined,
         });
       }
+    } else {
+      // Route to an employee (auto mode) or the department queue (manual mode).
+      // A failure here must never lose the ticket: it simply stays unassigned.
+      try {
+        const result = await this.assignmentService.autoAssignTicket(tenantId, ticket.id);
+        if (result.outcome === 'ASSIGNED' || result.departmentId !== (ticket.department?.id ?? null)) {
+          const fresh = await this.prisma.serviceTicket.findUnique({
+            where: { id: ticket.id },
+            select: { status: true, assignedToUserId: true, departmentId: true, assignedAt: true },
+          });
+          if (fresh) return { ...ticket, ...fresh };
+        }
+      } catch (err) {
+        this.logger.warn(`Auto-assignment failed for ticket ${ticket.id}: ${err}`);
+      }
     }
 
     return ticket;
@@ -334,6 +358,7 @@ export class TicketsService {
     assignedToUserId?: string;
     raisedForCustomerId?: string;
     isOverdue?: boolean;
+    unassigned?: boolean;
     search?: string;
     sortBy?: string;
     sortOrder?: 'asc' | 'desc';
@@ -351,6 +376,7 @@ export class TicketsService {
       ...(query.source && { source: query.source as any }),
       ...(query.departmentId && { departmentId: query.departmentId }),
       ...(query.assignedToUserId && { assignedToUserId: query.assignedToUserId }),
+      ...(query.unassigned && { assignedToUserId: null }),
       ...(query.raisedForCustomerId && { raisedForCustomerId: query.raisedForCustomerId }),
       ...(query.isOverdue !== undefined && { isOverdue: query.isOverdue }),
       ...(query.search && {
@@ -560,106 +586,23 @@ export class TicketsService {
   // ─────────────────────────────────────────────────────────────────────────
   // Assign ticket (manual or re-assign)
   // ─────────────────────────────────────────────────────────────────────────
-  async assignTicket(tenantId: string, ticketId: string, actorUserId: string, dto: AssignTicketDto) {
-    const ticket = await this.prisma.serviceTicket.findFirst({
-      where: { id: ticketId, tenantId, deletedAt: null },
-    });
-    if (!ticket) throw new NotFoundException(`Ticket not found`);
-    if (['CLOSED', 'CANCELLED'].includes(ticket.status)) {
-      throw new BadRequestException(`Cannot assign a ${ticket.status} ticket`);
-    }
-
-    const isReassign = Boolean(ticket.assignedToUserId);
-    const eventType = isReassign ? TicketEventType.REASSIGNED : TicketEventType.ASSIGNED;
-
-    await this.prisma.$transaction(async (tx) => {
-      // Deactivate old assignments
-      if (isReassign && ticket.assignedToUserId) {
-        await tx.ticketAssignment.updateMany({
-          where: { ticketId, isActive: true },
-          data: { isActive: false, unassignedAt: new Date() },
-        });
-
-        // Decrement old assignee's count
-        await tx.employeeProfile.updateMany({
-          where: { userId: ticket.assignedToUserId, tenantId },
-          data: { activeTicketsCount: { decrement: 1 } },
-        });
-      }
-
-      // Create new assignment
-      await tx.ticketAssignment.create({
-        data: {
-          tenantId,
-          ticketId,
-          assignedToUserId: dto.assignedToUserId,
-          assignedByUserId: actorUserId,
-          departmentId: dto.departmentId,
-          isActive: true,
-        },
-      });
-
-      // Update ticket
-      await tx.serviceTicket.update({
-        where: { id: ticketId },
-        data: {
-          assignedToUserId: dto.assignedToUserId,
-          departmentId: dto.departmentId ?? ticket.departmentId,
-          status: ticket.status === 'OPEN' ? 'ASSIGNED' : ticket.status,
-        },
-      });
-
-      // Increment new assignee's count
-      await tx.employeeProfile.updateMany({
-        where: { userId: dto.assignedToUserId, tenantId },
-        data: { activeTicketsCount: { increment: 1 } },
-      });
-
-      // Timeline event
-      await tx.ticketTimeline.create({
-        data: {
-          tenantId,
-          ticketId,
-          eventType,
-          actorUserId,
-          previousStatus: ticket.status,
-          newStatus: ticket.status === 'OPEN' ? 'ASSIGNED' : ticket.status,
-          note: dto.note,
-          metadata: {
-            assignedToUserId: dto.assignedToUserId,
-            previousAssigneeId: ticket.assignedToUserId,
-          },
-        },
-      });
-    });
-
-    const updated = await this.getTicketById(tenantId, ticketId);
-
-    const tech = await this.prisma.user.findUnique({
-      where: { id: dto.assignedToUserId },
-      select: { id: true, fullName: true, email: true, phoneNumber: true },
-    });
-
-    if (tech) {
-      await this.notificationsService.dispatchTicketAssigned({
-        tenantId,
-        ticket: updated,
-        technician: {
-          id: tech.id,
-          fullName: tech.fullName,
-          email: tech.email,
-          phone: tech.phoneNumber,
-        },
-        assignedByUserId: actorUserId,
-      });
-    }
-
-    return updated;
+  async assignTicket(
+    tenantId: string,
+    ticketId: string,
+    actorUserId: string,
+    dto: AssignTicketDto,
+    scope?: TicketAccessScope,
+  ) {
+    await this.assignmentService.assignManually(tenantId, ticketId, actorUserId, dto, scope);
+    return this.getTicketById(tenantId, ticketId);
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  // Add a note to ticket timeline
-  // ─────────────────────────────────────────────────────────────────────────
+  /** Employee takes an unassigned ticket from their department queue. */
+  async takeTicket(tenantId: string, ticketId: string, userId: string) {
+    await this.assignmentService.takeTicket(tenantId, ticketId, userId);
+    return this.getTicketById(tenantId, ticketId);
+  }
+
   async addNote(tenantId: string, ticketId: string, actorUserId: string | null | undefined, dto: AddTicketNoteDto) {
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id: ticketId, tenantId, deletedAt: null },
@@ -1239,33 +1182,5 @@ export class TicketsService {
     });
 
     return { removedTickets: ids.length, removedCustomers, blockedSenders };
-  }
-
-  async autoAssign(tenantId: string, ticketId: string, departmentId?: string): Promise<void> {
-    const ticket = await this.prisma.serviceTicket.findFirst({
-      where: { id: ticketId, tenantId, deletedAt: null },
-    });
-    if (!ticket || ticket.status !== 'OPEN') return;
-
-    // Find available employees in the department (if specified) sorted by active ticket count
-    const employees = await this.prisma.employeeProfile.findMany({
-      where: {
-        tenantId,
-        isAvailable: true,
-        ...(departmentId && { departmentId }),
-      },
-      orderBy: { activeTicketsCount: 'asc' },
-      take: 1,
-    });
-
-    if (employees.length === 0) return;
-    const assignee = employees[0];
-    if (!assignee) return;
-
-    await this.assignTicket(tenantId, ticketId, assignee.userId, {
-      assignedToUserId: assignee.userId,
-      departmentId: assignee.departmentId ?? undefined,
-      note: 'Auto-assigned by system (equal distribution)',
-    });
   }
 }

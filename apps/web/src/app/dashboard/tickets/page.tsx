@@ -100,6 +100,7 @@ export default function TicketsPage() {
   const [priorityFilter, setPriorityFilter] = useState('');
   const [sourceFilter, setSourceFilter] = useState('');
   const [overdueOnly, setOverdueOnly] = useState(false);
+  const [unassignedOnly, setUnassignedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
@@ -122,7 +123,7 @@ export default function TicketsPage() {
 
   useEffect(() => {
     setSelectedIds(new Set());
-  }, [page, search, statusFilter, priorityFilter, sourceFilter, overdueOnly]);
+  }, [page, search, statusFilter, priorityFilter, sourceFilter, overdueOnly, unassignedOnly]);
 
   const toggleSelected = (id: string) => {
     setSelectedIds((prev) => {
@@ -184,6 +185,7 @@ export default function TicketsPage() {
         priority: priorityFilter || undefined,
         source: sourceFilter || undefined,
         isOverdue: overdueOnly ? true : undefined,
+        unassigned: unassignedOnly ? true : undefined,
       };
 
       const result = await apiClient<{ data: TicketListItem[]; total: number; totalPages: number }>('/tickets', { params });
@@ -200,7 +202,7 @@ export default function TicketsPage() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [page, search, statusFilter, priorityFilter, sourceFilter, overdueOnly]);
+  }, [page, search, statusFilter, priorityFilter, sourceFilter, overdueOnly, unassignedOnly]);
 
   // Periodic polling for live ticket updates (e.g. newly arrived email queries)
   useEffect(() => {
@@ -557,8 +559,23 @@ export default function TicketsPage() {
             <span>Overdue Only</span>
           </button>
 
+          {/* Queue view: tickets waiting for an assignee */}
+          <button
+            onClick={() => {
+              setUnassignedOnly(!unassignedOnly);
+              setPage(1);
+            }}
+            className={`px-3 py-2 text-xs rounded-lg border font-medium transition-colors ${
+              unassignedOnly
+                ? 'bg-purple-100 text-purple-800 border-purple-300 font-semibold'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            Unassigned Only
+          </button>
+
           {/* Reset Filters */}
-          {(search || statusFilter || priorityFilter || sourceFilter || overdueOnly) && (
+          {(search || statusFilter || priorityFilter || sourceFilter || overdueOnly || unassignedOnly) && (
             <button
               onClick={() => {
                 setSearch('');
@@ -566,6 +583,7 @@ export default function TicketsPage() {
                 setPriorityFilter('');
                 setSourceFilter('');
                 setOverdueOnly(false);
+                setUnassignedOnly(false);
                 setPage(1);
               }}
               className="text-xs text-slate-500 hover:text-slate-800 flex items-center gap-1 px-2 py-1"

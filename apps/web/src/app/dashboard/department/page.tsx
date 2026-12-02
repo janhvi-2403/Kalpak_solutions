@@ -449,13 +449,22 @@ export default function DepartmentDashboardPage() {
   // ─────────────────────────────────────────────────────────────────────────────
 
   const handleAssignTicket = async (ticketId: string, employeeId: string) => {
+    if (!employeeId) return;
+    // Reassigning takes work away from someone: a reason is required and kept in the history
+    const current = tickets.find((t) => t.id === ticketId);
+    let note = 'Assigned by Department Head';
+    if (current?.assignedToUserId && current.assignedToUserId !== employeeId) {
+      const reason = window.prompt('Reason for reassigning this ticket (visible in the ticket history):');
+      if (!reason || !reason.trim()) return;
+      note = reason.trim();
+    }
     try {
       await apiClient(`/tickets/${ticketId}/assign`, {
         method: 'PATCH',
         body: JSON.stringify({
           assignedToUserId: employeeId,
           departmentId: selectedDeptId,
-          note: `Assigned by Department Head to technician`,
+          note,
         }),
       });
 

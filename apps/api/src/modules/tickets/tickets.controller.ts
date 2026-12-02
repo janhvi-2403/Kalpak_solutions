@@ -78,6 +78,7 @@ export class TicketsController {
   @ApiQuery({ name: 'assignedToUserId', required: false, type: String })
   @ApiQuery({ name: 'raisedForCustomerId', required: false, type: String })
   @ApiQuery({ name: 'isOverdue', required: false, type: Boolean })
+  @ApiQuery({ name: 'unassigned', required: false, type: Boolean, description: 'Only tickets waiting in a queue' })
   @ApiQuery({ name: 'search', required: false, type: String })
   @ApiQuery({ name: 'sortBy', required: false, enum: ['createdAt', 'updatedAt', 'priority', 'status', 'ticketNumber'] })
   @ApiQuery({ name: 'sortOrder', required: false, enum: ['asc', 'desc'] })
@@ -92,6 +93,7 @@ export class TicketsController {
     @Query('assignedToUserId') assignedToUserId?: string,
     @Query('raisedForCustomerId') raisedForCustomerId?: string,
     @Query('isOverdue') isOverdue?: string,
+    @Query('unassigned') unassigned?: string,
     @Query('search') search?: string,
     @Query('sortBy') sortBy?: string,
     @Query('sortOrder') sortOrder?: string,
@@ -106,6 +108,7 @@ export class TicketsController {
       assignedToUserId,
       raisedForCustomerId,
       isOverdue: isOverdue !== undefined ? isOverdue === 'true' : undefined,
+      unassigned: unassigned === 'true',
       search,
       sortBy,
       sortOrder: sortOrder as 'asc' | 'desc' | undefined,
@@ -176,13 +179,25 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: AssignTicketDto,
   ) {
+    const scope = await this.scopeFor(tenantCtx);
+    await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, id, scope);
+    return this.ticketsService.assignTicket(tenantCtx.tenantId, id, user.id, dto, scope);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // POST /api/v1/tickets/:id/take — Employee takes a ticket from their dept queue
+  // ─────────────────────────────────────────────────────────────────────────
+  @Post(':id/take')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TICKET_UPDATE)
+  @ApiOperation({ summary: 'Take an unassigned ticket from your department queue' })
+  async takeTicket(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string,
+  ) {
     await this.guardTicket(tenantCtx, id);
-    return this.ticketsService.assignTicket(
-      tenantCtx.tenantId,
-      id,
-      user.id,
-      dto,
-    );
+    return this.ticketsService.takeTicket(tenantCtx.tenantId, id, user.id);
   }
 
   // ─────────────────────────────────────────────────────────────────────────

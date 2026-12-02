@@ -137,10 +137,9 @@ export default function SupportEmployeeDashboardPage() {
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Technician Presence / Availability Status
-  const [availabilityStatus, setAvailabilityStatus] = useState<
-    'AVAILABLE' | 'ON_SITE' | 'BUSY' | 'ON_BREAK'
-  >('AVAILABLE');
+  // Department queue: unassigned tickets this employee may take
+  const [queueTickets, setQueueTickets] = useState<TicketItem[]>([]);
+  const [takingId, setTakingId] = useState<string | null>(null);
 
   // Search & Filter state for "My Tickets"
   const [searchQuery, setSearchQuery] = useState('');
@@ -281,9 +280,35 @@ export default function SupportEmployeeDashboardPage() {
     }
   }, [user?.id]);
 
+  // Unassigned tickets of my department (the server only returns my own department's queue,
+  // and nothing if the company turned off self-assignment)
+  const loadQueue = useCallback(async () => {
+    try {
+      const res = await apiClient<{ data?: TicketItem[] }>('/tickets?unassigned=true&pageSize=50&sortOrder=asc');
+      setQueueTickets(((res as any)?.data || []).filter((t: TicketItem) => !['CLOSED', 'CANCELLED'].includes(t.status)));
+    } catch {
+      setQueueTickets([]);
+    }
+  }, []);
+
   useEffect(() => {
     loadMyTickets();
-  }, [loadMyTickets]);
+    loadQueue();
+  }, [loadMyTickets, loadQueue]);
+
+  const handleTakeTicket = async (ticket: TicketItem) => {
+    try {
+      setTakingId(ticket.id);
+      await apiClient(`/tickets/${ticket.id}/take`, { method: 'POST' });
+      showToast(`${ticket.ticketNumber} is now yours. Open it and click Accept to start.`);
+      await Promise.all([loadMyTickets(), loadQueue()]);
+    } catch (err: any) {
+      showError(err?.message || 'Could not take this ticket');
+      await loadQueue();
+    } finally {
+      setTakingId(null);
+    }
+  };
 
   // ─────────────────────────────────────────────────────────────────────────────
   // Computed Dashboard Metrics (Personal Only)
@@ -640,58 +665,10 @@ export default function SupportEmployeeDashboardPage() {
             </p>
           </div>
 
-          {/* Availability Status Selector */}
-          <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 bg-slate-800/80 p-3 rounded-xl border border-slate-700/80 shrink-0">
-            <div className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
-              Presence Status:
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setAvailabilityStatus('AVAILABLE');
-                  showToast('Availability updated: Ready for calls');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  availabilityStatus === 'AVAILABLE'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'bg-slate-700/50 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full bg-emerald-300" />
-                Available
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAvailabilityStatus('ON_SITE');
-                  showToast('Availability updated: On-Site Field Visit');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  availabilityStatus === 'ON_SITE'
-                    ? 'bg-blue-600 text-white shadow-sm'
-                    : 'bg-slate-700/50 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full bg-blue-300" />
-                On-Site
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAvailabilityStatus('BUSY');
-                  showToast('Availability updated: Busy with repair');
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
-                  availabilityStatus === 'BUSY'
-                    ? 'bg-amber-600 text-white shadow-sm'
-                    : 'bg-slate-700/50 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full bg-amber-300" />
-                Busy
-              </button>
-            </div>
+          {/* Availability is saved on the server and used by auto-assignment */}
+          <div className="bg-slate-800/80 p-3 rounded-xl border border-slate-700/80 shrink-0 text-xs text-slate-300 max-w-xs">
+            Going on leave? Use the <span className="font-bold text-emerald-300">Available / On leave</span> switch in
+            the top bar. New tickets are not auto-assigned to you while you are on leave.
           </div>
         </div>
 
@@ -958,6 +935,41 @@ export default function SupportEmployeeDashboardPage() {
       ───────────────────────────────────────────────────────────────────────────── */}
       {activeTab === 'tickets' && (
         <div className="space-y-6">
+          {queueTickets.length > 0 && (
+            <div className="bg-white p-5 rounded-2xl border border-amber-200 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold text-slate-900">
+                  Department queue
+                  <span className="ml-2 text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                    {queueTickets.length} waiting
+                  </span>
+                </h3>
+                <span className="text-[11px] text-slate-500">Oldest first. Take one to start working on it.</span>
+              </div>
+              <ul className="divide-y divide-slate-100">
+                {queueTickets.map((t) => (
+                  <li key={t.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-mono font-bold text-blue-600">{t.ticketNumber}</div>
+                      <div className="text-sm font-semibold text-slate-900 truncate">{t.title}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {t.priority} · waiting since {new Date(t.createdAt).toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleTakeTicket(t)}
+                      disabled={takingId === t.id}
+                      className="shrink-0 px-3 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-700 disabled:opacity-60 text-white text-xs font-bold"
+                    >
+                      {takingId === t.id ? 'Taking...' : 'Take it'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {/* Filter Bar */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
