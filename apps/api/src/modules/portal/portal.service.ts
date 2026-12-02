@@ -457,4 +457,56 @@ export class PortalService {
     const customer = await this.resolveCustomerForUser(userId, tenantId);
     return this.contractsService.getCustomerPortalContracts(tenantId, customer.id);
   }
+
+  /** Loads a ticket only if it belongs to the signed-in customer. */
+  private async getOwnTicket(userId: string, tenantId: string, ticketId: string) {
+    const customer = await this.resolveCustomerForUser(userId, tenantId);
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, raisedForCustomerId: customer.id, deletedAt: null },
+      select: { id: true, status: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    return { customer, ticket };
+  }
+
+  /**
+   * Customer writes on their ticket from the portal. Same rules as an email reply: resumes a
+   * ticket waiting on them, reopens a resolved one, or opens a follow-up if closed long ago.
+   */
+  async replyToTicket(userId: string, tenantId: string, ticketId: string, message: string) {
+    const { customer, ticket } = await this.getOwnTicket(userId, tenantId, ticketId);
+    return this.ticketsService.handleCustomerReply(tenantId, ticket.id, {
+      fromEmail: customer.email || 'customer portal',
+      body: message,
+      source: 'PORTAL',
+    });
+  }
+
+  /**
+   * Customer confirms a resolved ticket is fixed. Closes it when the company lets customers
+   * close tickets; otherwise records the confirmation for staff (who, or auto-close, closes it).
+   */
+  async confirmResolution(userId: string, tenantId: string, ticketId: string) {
+    const { ticket } = await this.getOwnTicket(userId, tenantId, ticketId);
+    if (ticket.status !== 'RESOLVED') {
+      throw new BadRequestException('Only a resolved ticket can be confirmed as fixed');
+    }
+    const policy = await this.prisma.tenantPolicy.findUnique({
+      where: { tenantId },
+      select: { closureAuthority: true },
+    });
+    const customerMayClose = ['CLIENT', 'ANYONE'].includes(policy?.closureAuthority ?? '');
+    if (customerMayClose) {
+      await this.ticketsService.updateStatus(
+        tenantId,
+        ticket.id,
+        userId,
+        { status: 'CLOSED', note: 'Customer confirmed the issue is fixed' },
+        'CUSTOMER',
+      );
+      return { closed: true, message: 'Thanks for confirming. Your ticket is now closed.' };
+    }
+    await this.ticketsService.recordCustomerConfirmation(tenantId, ticket.id);
+    return { closed: false, message: 'Thanks for confirming. The support team will close your ticket.' };
+  }
 }

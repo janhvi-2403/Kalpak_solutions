@@ -159,87 +159,12 @@ export default function SupportEmployeeDashboardPage() {
   const [askCustomer, setAskCustomer] = useState(false);
 
   // Tasks state
-  const [tasks, setTasks] = useState<TaskItem[]>([
-    {
-      id: 't-1',
-      ticketId: 'tck-1',
-      ticketNumber: 'TCK-1092',
-      title: 'Perform lock-out / tag-out isolation on Siemens PLC Line 3',
-      completed: true,
-      category: 'SAFETY',
-    },
-    {
-      id: 't-2',
-      ticketId: 'tck-1',
-      ticketNumber: 'TCK-1092',
-      title: 'Probe 24V DC auxiliary bus rails with oscilloscope',
-      completed: true,
-      category: 'DIAGNOSTIC',
-    },
-    {
-      id: 't-3',
-      ticketId: 'tck-1',
-      ticketNumber: 'TCK-1092',
-      title: 'Replace burnt fuse F3 and test Profinet communication packet sync',
-      completed: false,
-      category: 'REPAIR',
-    },
-    {
-      id: 't-4',
-      ticketId: 'tck-2',
-      ticketNumber: 'TCK-3688',
-      title: 'Clean VFD heat-sink cooling fan and measure exhaust temperature',
-      completed: false,
-      category: 'REPAIR',
-    },
-    {
-      id: 't-5',
-      ticketId: 'tck-3',
-      ticketNumber: 'TCK-4187',
-      title: 'Record precision pulse count on rotary encoder and calibrate jig',
-      completed: false,
-      category: 'VERIFICATION',
-    },
-  ]);
+  // No task checklist backend yet: start empty instead of showing sample tasks
+  const [tasks, setTasks] = useState<TaskItem[]>([]);
 
   // Notifications State
-  const [notifications, setNotifications] = useState<EmployeeNotification[]>([
-    {
-      id: 'notif-1',
-      type: 'SLA_RISK',
-      title: 'SLA Warning: Under 1 Hour Remaining',
-      message: 'Ticket TCK-1092 (Siemens PLC Bus Fault) resolution deadline is approaching in 42 minutes.',
-      ticketNumber: 'TCK-1092',
-      createdAt: '10 mins ago',
-      read: false,
-    },
-    {
-      id: 'notif-2',
-      type: 'SLA_BREACH',
-      title: 'SLA Breached Alert',
-      message: 'Ticket TCK-3688 (VFD Over-Temperature Alarm) has passed its resolution target by 2 hours.',
-      ticketNumber: 'TCK-3688',
-      createdAt: '45 mins ago',
-      read: false,
-    },
-    {
-      id: 'notif-3',
-      type: 'ASSIGNMENT',
-      title: 'New High Priority Ticket Assigned',
-      message: 'Department Head assigned you to TCK-8276 (Servo Motor Positioning Error).',
-      ticketNumber: 'TCK-8276',
-      createdAt: '2 hours ago',
-      read: true,
-    },
-    {
-      id: 'notif-4',
-      type: 'ADMIN_MSG',
-      title: 'Department Head Note',
-      message: 'Rajesh Mehta: Please prioritize packaging line PLC breakdown before starting conveyor maintenance.',
-      createdAt: '3 hours ago',
-      read: true,
-    },
-  ]);
+  // Real notifications are in the top-bar bell; no sample notifications here
+  const [notifications, setNotifications] = useState<EmployeeNotification[]>([]);
 
   // Profile Form State
   const [profilePhone, setProfilePhone] = useState('+91 98220 98765');
@@ -351,8 +276,32 @@ export default function SupportEmployeeDashboardPage() {
       return false;
     });
 
-    // Personal SLA Compliance %
-    const complianceRate = total > 0 ? Math.round(((total - overdue.length) / total) * 100) : 100;
+    // Personal SLA Compliance % (null = nothing to score yet)
+    const complianceRate = total > 0 ? Math.round(((total - overdue.length) / total) * 100) : null;
+
+    // Today's work from real ticket dates
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const resolvedToday = tickets.filter(
+      (t) => t.resolvedAt && new Date(t.resolvedAt).getTime() >= startOfToday.getTime()
+    ).length;
+
+    // Resolved per day for the last 5 days (My Performance)
+    const recentDays = Array.from({ length: 5 }, (_, i) => {
+      const day = new Date(startOfToday);
+      day.setDate(day.getDate() - (4 - i));
+      const next = new Date(day);
+      next.setDate(next.getDate() + 1);
+      const resolved = tickets.filter((t) => {
+        if (!t.resolvedAt) return false;
+        const at = new Date(t.resolvedAt).getTime();
+        return at >= day.getTime() && at < next.getTime();
+      }).length;
+      return {
+        label: i === 4 ? 'Today' : day.toLocaleDateString(undefined, { weekday: 'long' }),
+        resolved,
+      };
+    });
 
     return {
       total,
@@ -364,6 +313,8 @@ export default function SupportEmployeeDashboardPage() {
       dueSoonCount: dueSoon.length,
       atRiskCount: atRisk.length,
       complianceRate,
+      resolvedToday,
+      recentDays,
       tasksRemaining: tasks.filter((task) => !task.completed).length,
     };
   }, [tickets, tasks]);
@@ -469,6 +420,31 @@ export default function SupportEmployeeDashboardPage() {
       setSelectedTicket((prev) => (prev ? { ...prev, status: 'RESOLVED' } : null));
     } catch (err: any) {
       showError(err?.message || 'Failed to resolve ticket');
+    } finally {
+      setIsActionLoading(false);
+    }
+  };
+
+  // Hand the ticket back to the department queue (e.g. needs a different skill)
+  const handleReleaseTicket = async (ticket: TicketItem) => {
+    const reason = window.prompt(
+      'Why are you returning this ticket to the department queue? (e.g. needs a network specialist)'
+    );
+    if (!reason || reason.trim().length < 5) {
+      if (reason !== null) showError('Please give a reason of at least 5 characters.');
+      return;
+    }
+    try {
+      setIsActionLoading(true);
+      await apiClient(`/tickets/${ticket.id}/release`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      showToast(`${ticket.ticketNumber} returned to the queue. Your department head has been told.`);
+      setSelectedTicket(null);
+      await Promise.all([loadMyTickets(), loadQueue()]);
+    } catch (err: any) {
+      showError(err?.message || 'Could not return the ticket');
     } finally {
       setIsActionLoading(false);
     }
@@ -707,8 +683,6 @@ export default function SupportEmployeeDashboardPage() {
           {[
             { id: 'overview', label: 'Dashboard', icon: LayoutDashboard },
             { id: 'tickets', label: 'My Tickets', icon: LifeBuoy, badge: stats.openCount },
-            { id: 'tasks', label: 'My Tasks', icon: CheckSquare, badge: stats.tasksRemaining },
-            { id: 'notifications', label: 'Notifications', icon: Bell, badge: notifications.filter((n) => !n.read).length },
             { id: 'performance', label: 'My Performance', icon: Award },
             { id: 'profile', label: 'Profile & Settings', icon: Settings },
           ].map((tab) => {
@@ -825,8 +799,12 @@ export default function SupportEmployeeDashboardPage() {
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
               <div>
                 <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Personal SLA Score</div>
-                <div className="text-2xl font-black text-blue-900 mt-1">{stats.complianceRate}%</div>
-                <div className="text-xs text-blue-600 mt-0.5">Target: &ge; 90.0%</div>
+                <div className="text-2xl font-black text-blue-900 mt-1">
+                  {stats.complianceRate === null ? '—' : `${stats.complianceRate}%`}
+                </div>
+                <div className="text-xs text-blue-600 mt-0.5">
+                  {stats.complianceRate === null ? 'No tickets yet' : 'Tickets handled within their due date'}
+                </div>
               </div>
               <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                 <ShieldCheck className="w-6 h-6" />
@@ -835,9 +813,9 @@ export default function SupportEmployeeDashboardPage() {
 
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs flex items-center justify-between">
               <div>
-                <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Today&apos;s Workload</div>
-                <div className="text-2xl font-black text-orange-900 mt-1">4 Service Calls</div>
-                <div className="text-xs text-orange-600 mt-0.5">Approx. 6.5 hours logged</div>
+                <div className="text-xs font-bold text-slate-400 uppercase tracking-wider">Today&apos;s Work</div>
+                <div className="text-2xl font-black text-orange-900 mt-1">{stats.resolvedToday} resolved</div>
+                <div className="text-xs text-orange-600 mt-0.5">{stats.openCount} still open</div>
               </div>
               <div className="w-12 h-12 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center">
                 <Clock className="w-6 h-6" />
@@ -1352,19 +1330,11 @@ export default function SupportEmployeeDashboardPage() {
               </p>
 
               <div className="space-y-3 pt-2">
-                {[
-                  { label: 'Monday', tickets: 3, hours: 5.5, rate: '100%' },
-                  { label: 'Tuesday', tickets: 4, hours: 7.0, rate: '100%' },
-                  { label: 'Wednesday', tickets: 2, hours: 4.0, rate: '100%' },
-                  { label: 'Thursday', tickets: 3, hours: 6.2, rate: '92%' },
-                  { label: 'Friday (Today)', tickets: 4, hours: 6.5, rate: '94%' },
-                ].map((row) => (
+                {stats.recentDays.map((row) => (
                   <div key={row.label} className="flex items-center justify-between text-xs py-2 border-b border-slate-100">
                     <span className="font-semibold text-slate-700">{row.label}</span>
                     <div className="flex items-center gap-4 text-slate-500 font-mono">
-                      <span>{row.tickets} resolved</span>
-                      <span>{row.hours} hrs</span>
-                      <span className="text-emerald-700 font-bold">{row.rate} SLA</span>
+                      <span>{row.resolved} resolved</span>
                     </div>
                   </div>
                 ))}
@@ -1701,6 +1671,18 @@ export default function SupportEmployeeDashboardPage() {
                     >
                       <Play className="w-3.5 h-3.5" />
                       Accept & Start Repair
+                    </Button>
+                  )}
+
+                  {(selectedTicket.status === 'ASSIGNED' || selectedTicket.status === 'IN_PROGRESS') && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleReleaseTicket(selectedTicket)}
+                      disabled={isActionLoading}
+                      className="text-xs font-bold"
+                    >
+                      Return to queue
                     </Button>
                   )}
 

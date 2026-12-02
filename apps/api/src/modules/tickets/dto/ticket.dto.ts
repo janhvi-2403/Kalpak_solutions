@@ -25,6 +25,12 @@ export class CreateTicketDto {
   @MinLength(10)
   description!: string;
 
+  @ApiPropertyOptional({ example: 'printer', description: 'What kind of issue; matched against employee skills' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  category?: string;
+
   @ApiPropertyOptional({ enum: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'], default: 'MEDIUM' })
   @IsOptional()
   @IsEnum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
@@ -188,4 +194,33 @@ export class MarkTicketsSpamDto {
   @IsOptional()
   @IsBoolean()
   blockSenders?: boolean;
+}
+
+/** Admin / department head fixes where a ticket belongs and what kind of issue it is. */
+export class TriageTicketDto {
+  @ApiPropertyOptional({ description: 'Move the ticket to this department' })
+  @IsOptional()
+  @IsUUID()
+  departmentId?: string;
+
+  @ApiPropertyOptional({ example: 'printer' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  category?: string;
+
+  @ApiPropertyOptional({ description: 'Why it is being moved (kept in the ticket history)' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+/** Assignee hands a ticket back to the department queue. */
+export class ReleaseTicketDto {
+  @ApiProperty({ example: 'Needs a network specialist, not a hardware issue' })
+  @IsString()
+  @MinLength(5)
+  @MaxLength(500)
+  reason!: string;
 }

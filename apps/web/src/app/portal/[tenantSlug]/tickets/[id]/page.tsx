@@ -28,6 +28,54 @@ export default function PortalTicketDetailPage() {
   const [ticket, setTicket] = useState<PortalTicketDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
+  const [replyText, setReplyText] = useState('');
+  const [isSending, setIsSending] = useState(false);
+  const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const sendReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!replyText.trim()) return;
+    try {
+      setIsSending(true);
+      setActionMsg(null);
+      const res = await apiClient<{ action: string }>(`/portal/tickets/${ticketId}/reply`, {
+        method: 'POST',
+        body: JSON.stringify({ message: replyText.trim() }),
+      });
+      setReplyText('');
+      setActionMsg({
+        ok: true,
+        text:
+          res.action === 'REOPENED'
+            ? 'Sorry it is not fixed. We have reopened your ticket and the engineer has been told.'
+            : res.action === 'FOLLOW_UP_CREATED'
+              ? 'This ticket was closed a while ago, so we opened a new follow-up ticket for you.'
+              : 'Message sent to the support team.',
+      });
+      setReloadKey((k) => k + 1);
+    } catch (err: any) {
+      setActionMsg({ ok: false, text: err?.message || 'Could not send your message' });
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const confirmFixed = async () => {
+    try {
+      setIsSending(true);
+      setActionMsg(null);
+      const res = await apiClient<{ message: string }>(`/portal/tickets/${ticketId}/confirm-resolution`, {
+        method: 'POST',
+      });
+      setActionMsg({ ok: true, text: res.message });
+      setReloadKey((k) => k + 1);
+    } catch (err: any) {
+      setActionMsg({ ok: false, text: err?.message || 'Could not confirm' });
+    } finally {
+      setIsSending(false);
+    }
+  };
 
   useEffect(() => {
     async function loadTicket() {
@@ -44,7 +92,7 @@ export default function PortalTicketDetailPage() {
     if (ticketId) {
       loadTicket();
     }
-  }, [ticketId]);
+  }, [ticketId, reloadKey]);
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -355,7 +403,7 @@ export default function PortalTicketDetailPage() {
                     <span>By: {event.actorName}</span>
                   </div>
                   {event.note && (
-                    <div className="mt-2 text-xs text-slate-300 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/80">
+                    <div className="mt-2 text-xs text-slate-300 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/80 whitespace-pre-wrap">
                       {event.note}
                     </div>
                   )}
@@ -363,6 +411,68 @@ export default function PortalTicketDetailPage() {
               ))}
             </div>
           </div>
+
+          {/* Customer actions: confirm the fix, or write to the support team */}
+          {ticket.status !== 'CANCELLED' && (
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm space-y-4">
+              {ticket.status === 'RESOLVED' && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 space-y-3">
+                  <div className="text-sm font-semibold text-emerald-300">Is your issue fixed?</div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={confirmFixed}
+                      disabled={isSending}
+                      className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold"
+                    >
+                      Yes, it&apos;s fixed
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReplyText('It is still not working: ');
+                        document.getElementById('portal-reply')?.focus();
+                      }}
+                      disabled={isSending}
+                      className="px-4 py-2 rounded-lg border border-slate-600 text-slate-200 hover:bg-slate-800 text-xs font-bold"
+                    >
+                      No, still a problem
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {actionMsg && (
+                <p role="status" className={`text-xs ${actionMsg.ok ? 'text-emerald-300' : 'text-rose-300'}`}>
+                  {actionMsg.text}
+                </p>
+              )}
+
+              <form onSubmit={sendReply} className="space-y-2">
+                <label htmlFor="portal-reply" className="text-xs font-bold text-slate-400 uppercase tracking-wider">
+                  {ticket.status === 'AWAITING_CUSTOMER' ? 'The support team is waiting for your answer' : 'Message the support team'}
+                </label>
+                <textarea
+                  id="portal-reply"
+                  rows={3}
+                  maxLength={4000}
+                  value={replyText}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder="Add details, answer a question, or tell us if the problem came back..."
+                  className="w-full rounded-xl bg-slate-950/60 border border-slate-800 p-3 text-sm text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={isSending || !replyText.trim()}
+                    className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold"
+                  >
+                    {isSending ? 'Sending...' : 'Send'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
 
         {/* Right Column: Machinery & Ticket Meta Card */}

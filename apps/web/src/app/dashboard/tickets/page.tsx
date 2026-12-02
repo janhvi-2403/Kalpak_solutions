@@ -116,6 +116,7 @@ export default function TicketsPage() {
   // Form Fields
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [category, setCategory] = useState('');
   const [priority, setPriority] = useState('MEDIUM');
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
@@ -249,6 +250,7 @@ export default function TicketsPage() {
         title: title.trim(),
         description: description.trim(),
         priority,
+        ...(category.trim() ? { category: category.trim() } : {}),
         raisedBy: 'EMPLOYEE',
         ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
         ...(selectedCustomerId ? { raisedForCustomerId: selectedCustomerId } : {}),
@@ -268,6 +270,7 @@ export default function TicketsPage() {
       // Reset form
       setIsModalOpen(false);
       setTitle('');
+      setCategory('');
       setDescription('');
       setPriority('MEDIUM');
       setSelectedDeptId('');
@@ -875,6 +878,20 @@ export default function TicketsPage() {
               placeholder="e.g. Hydraulic pressure drop during stamping cycle"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              className="text-xs"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="new-ticket-category" className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+              Category (optional)
+            </label>
+            <Input
+              id="new-ticket-category"
+              maxLength={100}
+              placeholder="e.g. printer, network, plc (matched to employee skills)"
+              value={category}
+              onChange={(e) => setCategory(e.target.value)}
               className="text-xs"
             />
           </div>

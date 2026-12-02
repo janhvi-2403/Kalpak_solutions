@@ -33,3 +33,10 @@ export class PortalTicketQueryDto {
   @Length(0, 100)
   search?: string;
 }
+
+export class PortalReplyDto {
+  @IsString()
+  @IsNotEmpty()
+  @Length(1, 4000)
+  message!: string;
+}

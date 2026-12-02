@@ -411,6 +411,60 @@ export class NotificationsService {
   }
 
   // ─────────────────────────────────────────────────────────────────────────
+  // Staff alert by email (queue waiting, unrouted ticket, ticket returned to queue)
+  // ─────────────────────────────────────────────────────────────────────────
+  async emailStaff(params: { tenantId: string; userId: string; subject: string; message: string; ticketId?: string }) {
+    const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
+    const channels = policy?.notificationChannels || 'BOTH';
+    if (channels !== 'EMAIL' && channels !== 'BOTH') return;
+    const user = await this.prisma.user.findUnique({
+      where: { id: params.userId },
+      select: { email: true, fullName: true },
+    });
+    if (!user?.email) return;
+    await this.emailAdapter.send({
+      tenantId: params.tenantId,
+      to: user.email,
+      recipientName: user.fullName,
+      subject: params.subject,
+      template: 'GENERIC',
+      data: {
+        message: params.message,
+        link: params.ticketId
+          ? `${this.getWebBaseUrl()}/dashboard/tickets/${params.ticketId}`
+          : `${this.getWebBaseUrl()}/dashboard`,
+      },
+    });
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Event Dispatcher: tell the customer who is handling their ticket
+  // ─────────────────────────────────────────────────────────────────────────
+  async dispatchCustomerAssigned(params: {
+    tenantId: string;
+    ticket: { id: string; ticketNumber: string; title: string };
+    engineerName: string;
+    customerEmail: string;
+  }) {
+    const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
+    const channels = policy?.notificationChannels || 'BOTH';
+    if (channels !== 'EMAIL' && channels !== 'BOTH') return;
+    await this.emailAdapter.send({
+      tenantId: params.tenantId,
+      ticketId: params.ticket.id,
+      to: params.customerEmail,
+      subject: `[${params.ticket.ticketNumber}] ${params.engineerName} is handling your request`,
+      template: 'GENERIC',
+      data: {
+        ticketNumber: params.ticket.ticketNumber,
+        title: params.ticket.title,
+        message: `${params.engineerName} from our support team has been assigned to your ticket and will contact you shortly. You can reply to this email to add details.`,
+        link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
+      },
+    });
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
   // Event Dispatcher: Public reply from staff to the customer
   // ─────────────────────────────────────────────────────────────────────────
   async dispatchPublicReply(params: {

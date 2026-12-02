@@ -21,6 +21,8 @@ import {
   UpdateTicketPriorityDto,
   TicketStatsQueryDto,
   MarkTicketsSpamDto,
+  TriageTicketDto,
+  ReleaseTicketDto,
 } from './dto/ticket.dto';
 import { CurrentUser } from '../../core/auth/current-user.decorator';
 import { CurrentTenant } from '../../core/tenant/current-tenant.decorator';
@@ -198,6 +200,39 @@ export class TicketsController {
     const scope = await this.scopeFor(tenantCtx);
     await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, id, scope);
     return this.ticketsService.assignTicket(tenantCtx.tenantId, id, user.id, dto, scope);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // PATCH /api/v1/tickets/:id/triage — Department / category (admin, department head)
+  // ─────────────────────────────────────────────────────────────────────────
+  @Patch(':id/triage')
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Set ticket category and/or move it to another department' })
+  async triageTicket(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string,
+    @Body() dto: TriageTicketDto,
+  ) {
+    await this.guardTicket(tenantCtx, id);
+    return this.ticketsService.triageTicket(tenantCtx.tenantId, id, user.id, dto);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // POST /api/v1/tickets/:id/release — Assignee returns the ticket to the queue
+  // ─────────────────────────────────────────────────────────────────────────
+  @Post(':id/release')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TICKET_UPDATE)
+  @ApiOperation({ summary: 'Return an assigned ticket to the department queue (reason required)' })
+  async releaseTicket(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string,
+    @Body() dto: ReleaseTicketDto,
+  ) {
+    await this.guardTicket(tenantCtx, id);
+    return this.ticketsService.releaseTicket(tenantCtx.tenantId, id, user.id, dto.reason);
   }
 
   // ─────────────────────────────────────────────────────────────────────────

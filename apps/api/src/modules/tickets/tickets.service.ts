@@ -223,6 +223,7 @@ export class TicketsService {
           customerContactId: dto.customerContactId,
           departmentId: dto.departmentId,
           customerAssetId: dto.customerAssetId,
+          category: dto.category?.trim().toLowerCase() || undefined,
           assignedToUserId: dto.assignedToUserId,
           tolerableOpenDays,
           dueAt,
@@ -621,6 +622,72 @@ export class TicketsService {
     });
 
     return updated;
+  }
+
+  /**
+   * Triage: set the issue category and/or move the ticket to the right department.
+   * Department heads may move tickets out of their department (e.g. to Network) but only
+   * tickets they can see; the receiving department's queue takes over.
+   */
+  async triageTicket(
+    tenantId: string,
+    ticketId: string,
+    actorUserId: string,
+    dto: { departmentId?: string; category?: string; reason?: string },
+  ) {
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { status: true, category: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (['CLOSED', 'CANCELLED'].includes(ticket.status)) {
+      throw new BadRequestException(`Cannot change a ${ticket.status} ticket`);
+    }
+
+    if (dto.category !== undefined) {
+      const category = dto.category.trim().toLowerCase() || null;
+      if (category !== ticket.category) {
+        await this.prisma.serviceTicket.updateMany({ where: { id: ticketId, tenantId }, data: { category } });
+        await this.writeTimeline(tenantId, ticketId, actorUserId, TicketEventType.NOTE_ADDED,
+          `Category set to "${category ?? 'none'}"`, 'INTERNAL');
+      }
+    }
+
+    if (dto.departmentId) {
+      await this.assignmentService.moveToDepartment(tenantId, ticketId, actorUserId, dto.departmentId, dto.reason);
+    }
+
+    return this.getTicketById(tenantId, ticketId);
+  }
+
+  /** Customer said "fixed" but may not close tickets themselves: record it and tell the assignee. */
+  async recordCustomerConfirmation(tenantId: string, ticketId: string) {
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { ticketNumber: true, assignedToUserId: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    await this.writeTimeline(tenantId, ticketId, null, TicketEventType.NOTE_ADDED,
+      'Customer confirmed the issue is fixed', 'PUBLIC');
+    if (ticket.assignedToUserId) {
+      await this.notificationsService
+        .createNotification({
+          tenantId,
+          userId: ticket.assignedToUserId,
+          type: 'NOTE_ADDED' as any,
+          title: `Customer confirmed ${ticket.ticketNumber} is fixed`,
+          message: 'You can close the ticket now.',
+          link: `/dashboard/tickets/${ticketId}`,
+          metadata: { ticketId },
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  /** Assignee returns a ticket to the department queue with a reason. */
+  async releaseTicket(tenantId: string, ticketId: string, userId: string, reason: string) {
+    await this.assignmentService.releaseTicket(tenantId, ticketId, userId, reason);
+    return this.getTicketById(tenantId, ticketId);
   }
 
   /** The assignee accepts a ticket: ASSIGNED -> IN_PROGRESS, acceptance time recorded. */

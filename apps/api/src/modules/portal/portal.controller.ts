@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PortalService } from './portal.service';
-import { RaisePortalTicketDto, PortalTicketQueryDto } from './dto/portal.dto';
+import { RaisePortalTicketDto, PortalTicketQueryDto, PortalReplyDto } from './dto/portal.dto';
 import { CurrentUser } from '../../core/auth/current-user.decorator';
 import { CurrentTenant } from '../../core/tenant/current-tenant.decorator';
 import { UserPrincipal, TenantContext } from '@kalpak/types';
@@ -89,6 +89,39 @@ export class PortalController {
     @Param('id') id: string
   ) {
     return this.portalService.getCustomerTicketById(user.id, tenantCtx.tenantId, id);
+  }
+
+  /**
+   * Customer replies on their ticket (also how they say "not fixed" on a resolved ticket)
+   */
+  @Post('tickets/:id/reply')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Customer adds a reply to their ticket' })
+  async replyToTicket(
+    @CurrentUser() user: UserPrincipal,
+    @CurrentTenant() tenantCtx: TenantContext,
+    @Param('id') id: string,
+    @Body() dto: PortalReplyDto
+  ) {
+    return this.portalService.replyToTicket(user.id, tenantCtx.tenantId, id, dto.message);
+  }
+
+  /**
+   * Customer confirms a resolved ticket is fixed
+   */
+  @Post('tickets/:id/confirm-resolution')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(TenantGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Customer confirms the resolution (closes it if the company allows)' })
+  async confirmResolution(
+    @CurrentUser() user: UserPrincipal,
+    @CurrentTenant() tenantCtx: TenantContext,
+    @Param('id') id: string
+  ) {
+    return this.portalService.confirmResolution(user.id, tenantCtx.tenantId, id);
   }
 
   /**

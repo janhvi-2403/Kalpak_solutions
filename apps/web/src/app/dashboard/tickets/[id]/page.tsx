@@ -27,6 +27,8 @@ import {
 } from '@/components/ui';
 import { WorkOrdersSection } from '@/features/tickets/components/work-orders-section';
 import { TicketPartsSection } from '@/features/tickets/components/ticket-parts-section';
+import { TicketTriagePanel } from '@/features/tickets/components/ticket-triage-panel';
+import { useAuth } from '@/lib/auth-context';
 
 interface TimelineEvent {
   id: string;
@@ -64,6 +66,8 @@ interface TicketDetail {
   raisedForCustomer?: { id: string; companyName: string } | null;
   assignedTo?: { id: string; fullName: string; email: string } | null;
   department?: { id: string; name: string; code: string } | null;
+  category?: string | null;
+  resolutionSummary?: string | null;
   customerAsset?: {
     id: string;
     serialNumber: string;
@@ -136,6 +140,8 @@ export default function TicketDetailPage() {
 
   // Assign Modal
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
+  const { permissions } = useAuth();
+  const canTriage = permissions.includes('*') || permissions.includes('ticket:assign');
   const [assigneeUserId, setAssigneeUserId] = useState('');
   const [assignNote, setAssignNote] = useState('');
   const [employees, setEmployees] = useState<Employee[]>([]);
@@ -559,8 +565,31 @@ export default function TicketDetailPage() {
                     <span className="font-semibold text-slate-800">{ticket.department.name}</span>
                   </div>
                 )}
+                {ticket.category && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Category:</span>
+                    <span className="font-semibold text-slate-800">{ticket.category}</span>
+                  </div>
+                )}
               </div>
             </div>
+
+            {canTriage && (
+              <TicketTriagePanel
+                ticketId={ticket.id}
+                departmentId={ticket.department?.id}
+                category={ticket.category}
+                disabled={['CLOSED', 'CANCELLED'].includes(ticket.status)}
+                onChanged={fetchTicket}
+              />
+            )}
+
+            {ticket.resolutionSummary && (
+              <div className="bg-emerald-50 p-4 rounded-2xl border border-emerald-200 text-xs text-emerald-900">
+                <div className="font-bold uppercase tracking-wider text-[10px] mb-1">Resolution summary</div>
+                <p className="whitespace-pre-wrap">{ticket.resolutionSummary}</p>
+              </div>
+            )}
           </div>
 
           {/* Phase D: Field Service & Work Orders Section */}

@@ -45,7 +45,7 @@ export class TicketAssignmentService {
   async autoAssignTicket(
     tenantId: string,
     ticketId: string,
-    opts: { excludeUserIds?: string[] } = {},
+    opts: { excludeUserIds?: string[]; queueReason?: string } = {},
   ): Promise<AutoAssignResult> {
     const [ticket, policy] = await Promise.all([
       this.prisma.serviceTicket.findFirst({
@@ -84,7 +84,7 @@ export class TicketAssignmentService {
     // 2. Manual mode: the ticket waits in the department queue for the head
     const strategy = policy?.assignmentStrategy ?? 'MANUAL_DEPT_HEAD';
     if (strategy === 'MANUAL_DEPT_HEAD') {
-      await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, 'Manual assignment mode');
+      await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, opts.queueReason || 'Manual assignment mode');
       return { outcome: 'QUEUED', departmentId, reason: 'Manual assignment mode' };
     }
 
@@ -137,7 +137,7 @@ export class TicketAssignmentService {
         profiles.length === 0
           ? 'No available employees in this department'
           : 'Every available employee is at their open-ticket limit';
-      await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, reason);
+      await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, opts.queueReason ? `${opts.queueReason}. ${reason}` : reason);
       return { outcome: 'QUEUED', departmentId, reason };
     }
 
@@ -308,6 +308,7 @@ export class TicketAssignmentService {
     mode: AssignmentMode;
   }): Promise<boolean> {
     const now = new Date();
+    let wasUnassigned = false;
 
     const changed = await this.prisma.$transaction(async (tx) => {
       const ticket = await tx.serviceTicket.findFirst({
@@ -315,6 +316,7 @@ export class TicketAssignmentService {
         select: { status: true, departmentId: true, assignedToUserId: true },
       });
       if (!ticket) return false;
+      wasUnassigned = !ticket.assignedToUserId;
 
       // A newly assigned person must accept the ticket again
       const newStatus: TicketStatus = ['OPEN', 'ASSIGNED', 'IN_PROGRESS'].includes(ticket.status)
@@ -388,8 +390,205 @@ export class TicketAssignmentService {
       await this.notifyAssignee(p.tenantId, p.ticketId, p.assigneeId, p.actorUserId).catch((err) =>
         this.logger.warn(`Assignment notification failed for ticket ${p.ticketId}: ${err}`),
       );
+      // Customers hear who is handling their ticket the first time it gets an owner
+      if (wasUnassigned) {
+        await this.notifyCustomerAssigned(p.tenantId, p.ticketId, p.assigneeId).catch((err) =>
+          this.logger.warn(`Customer assignment email failed for ticket ${p.ticketId}: ${err}`),
+        );
+      }
     }
     return changed;
+  }
+
+  private async notifyCustomerAssigned(tenantId: string, ticketId: string, assigneeId: string) {
+    const [ticket, engineer] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId },
+        select: { id: true, ticketNumber: true, title: true, raisedForCustomer: { select: { email: true } } },
+      }),
+      this.prisma.user.findUnique({ where: { id: assigneeId }, select: { fullName: true } }),
+    ]);
+    const customerEmail = ticket?.raisedForCustomer?.email;
+    if (!ticket || !customerEmail || !engineer) return;
+    await this.notificationsService.dispatchCustomerAssigned({
+      tenantId,
+      ticket,
+      engineerName: engineer.fullName,
+      customerEmail,
+    });
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Unassigning: employee returns a ticket, or a ticket moves to another department
+  // ─────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Removes the current owner (race-safe) and puts the ticket back in its department queue
+   * as OPEN. Returns false if the owner changed meanwhile.
+   */
+  private async clearAssignment(p: {
+    tenantId: string;
+    ticketId: string;
+    actorUserId: string;
+    expectedAssigneeId: string;
+    note: string;
+    departmentId?: string;
+  }): Promise<boolean> {
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      const ticket = await tx.serviceTicket.findFirst({
+        where: { id: p.ticketId, tenantId: p.tenantId, deletedAt: null },
+        select: { status: true },
+      });
+      if (!ticket) return false;
+      const newStatus: TicketStatus = ['ASSIGNED', 'IN_PROGRESS'].includes(ticket.status)
+        ? TicketStatus.OPEN
+        : ticket.status;
+
+      const res = await tx.serviceTicket.updateMany({
+        where: {
+          id: p.ticketId,
+          tenantId: p.tenantId,
+          assignedToUserId: p.expectedAssigneeId,
+          status: { notIn: FINAL_STATUSES },
+        },
+        data: {
+          assignedToUserId: null,
+          status: newStatus,
+          acceptedAt: null,
+          assignedAt: null,
+          ...(p.departmentId && { departmentId: p.departmentId }),
+        },
+      });
+      if (res.count === 0) return false;
+
+      await tx.ticketAssignment.updateMany({
+        where: { ticketId: p.ticketId, isActive: true },
+        data: { isActive: false, unassignedAt: now },
+      });
+      await tx.employeeProfile.updateMany({
+        where: { userId: p.expectedAssigneeId, tenantId: p.tenantId, activeTicketsCount: { gt: 0 } },
+        data: { activeTicketsCount: { decrement: 1 } },
+      });
+      await tx.ticketTimeline.create({
+        data: {
+          tenantId: p.tenantId,
+          ticketId: p.ticketId,
+          eventType: TicketEventType.REASSIGNED,
+          actorUserId: p.actorUserId,
+          previousStatus: ticket.status,
+          newStatus,
+          note: p.note,
+          visibility: 'INTERNAL',
+          metadata: { unassigned: p.expectedAssigneeId, ...(p.departmentId && { movedToDepartmentId: p.departmentId }) },
+        },
+      });
+      return true;
+    });
+  }
+
+  /**
+   * The assignee hands a ticket back (e.g. needs a different skill). It returns to the department
+   * queue: auto mode immediately offers it to someone else, manual mode alerts the head.
+   */
+  async releaseTicket(tenantId: string, ticketId: string, userId: string, reason: string): Promise<AutoAssignResult> {
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { assignedToUserId: true, status: true, departmentId: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (ticket.assignedToUserId !== userId) {
+      throw new ForbiddenException('Only the person this ticket is assigned to can return it');
+    }
+    if (!['ASSIGNED', 'IN_PROGRESS'].includes(ticket.status)) {
+      throw new BadRequestException(`A ${ticket.status} ticket cannot be returned to the queue`);
+    }
+    if (!reason?.trim()) throw new BadRequestException('Say why you are returning this ticket');
+
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { fullName: true } });
+    const ok = await this.clearAssignment({
+      tenantId,
+      ticketId,
+      actorUserId: userId,
+      expectedAssigneeId: userId,
+      note: `Returned to the queue: ${reason.trim()}`,
+    });
+    if (!ok) throw new ConflictException('This ticket changed meanwhile. Refresh and try again.');
+
+    // Offer it to someone else (never straight back to the person who returned it)
+    return this.autoAssignTicket(tenantId, ticketId, {
+      excludeUserIds: [userId],
+      queueReason: `Returned by ${user?.fullName || 'the assignee'}: ${reason.trim()}`,
+    });
+  }
+
+  /**
+   * Moves a ticket to another department (triage). If its current owner does not belong to the
+   * new department, the ticket goes back to that department's queue.
+   */
+  async moveToDepartment(
+    tenantId: string,
+    ticketId: string,
+    actorUserId: string,
+    departmentId: string,
+    reason?: string,
+  ): Promise<{ moved: boolean; requeued: boolean }> {
+    const [ticket, dept] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId, deletedAt: null },
+        select: { departmentId: true, assignedToUserId: true, status: true },
+      }),
+      this.prisma.department.findFirst({ where: { id: departmentId, tenantId, deletedAt: null }, select: { id: true, name: true } }),
+    ]);
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (!dept) throw new NotFoundException('Department not found in this organization');
+    if (FINAL_STATUSES.includes(ticket.status)) throw new BadRequestException(`Cannot move a ${ticket.status} ticket`);
+    if (ticket.departmentId === departmentId) return { moved: false, requeued: false };
+
+    const note = `Moved to ${dept.name}${reason?.trim() ? `: ${reason.trim()}` : ''}`;
+    let ownerStays = false;
+    if (ticket.assignedToUserId) {
+      const owner = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: ticket.assignedToUserId },
+        select: { departmentId: true },
+      });
+      ownerStays = owner?.departmentId === departmentId;
+    }
+
+    if (ticket.assignedToUserId && !ownerStays) {
+      const ok = await this.clearAssignment({
+        tenantId,
+        ticketId,
+        actorUserId,
+        expectedAssigneeId: ticket.assignedToUserId,
+        note,
+        departmentId,
+      });
+      if (!ok) throw new ConflictException('This ticket changed meanwhile. Refresh and try again.');
+    } else {
+      await this.prisma.$transaction([
+        this.prisma.serviceTicket.updateMany({ where: { id: ticketId, tenantId }, data: { departmentId } }),
+        this.prisma.ticketTimeline.create({
+          data: {
+            tenantId,
+            ticketId,
+            eventType: TicketEventType.NOTE_ADDED,
+            actorUserId,
+            note,
+            visibility: 'INTERNAL',
+            metadata: { movedFromDepartmentId: ticket.departmentId, movedToDepartmentId: departmentId },
+          },
+        }),
+      ]);
+    }
+
+    const requeued = !ticket.assignedToUserId || !ownerStays;
+    if (requeued) {
+      await this.autoAssignTicket(tenantId, ticketId, { queueReason: note }).catch((err) =>
+        this.logger.warn(`Routing after department move failed for ${ticketId}: ${err}`),
+      );
+    }
+    return { moved: true, requeued };
   }
 
   private async notifyAssignee(tenantId: string, ticketId: string, userId: string, actorUserId: string | null) {
@@ -432,15 +631,20 @@ export class TicketAssignmentService {
         await this.notifyAdminsUnrouted(tenantId, ticketId);
         return;
       }
+      const title = `${ticket.ticketNumber} waiting in ${dept.name} queue`;
+      const message = `"${ticket.title}" needs an assignee. ${reason}.`;
       await this.notificationsService.createNotification({
         tenantId,
         userId: dept.headUserId,
         type: 'TICKET_CREATED' as any,
-        title: `${ticket.ticketNumber} waiting in ${dept.name} queue`,
-        message: `"${ticket.title}" needs an assignee. ${reason}.`,
+        title,
+        message,
         link: `/dashboard/tickets/${ticketId}`,
         metadata: { ticketId, departmentId, reason },
       });
+      await this.notificationsService
+        .emailStaff({ tenantId, userId: dept.headUserId, subject: title, message, ticketId })
+        .catch((err) => this.logger.warn(`Queue email failed for ticket ${ticketId}: ${err}`));
     } catch (err) {
       this.logger.warn(`Queue notification failed for ticket ${ticketId}: ${err}`);
     }
@@ -458,15 +662,20 @@ export class TicketAssignmentService {
       ]);
       if (!ticket) return;
       for (const admin of admins) {
+        const title = `${ticket.ticketNumber} needs a department`;
+        const message = `"${ticket.title}" could not be routed. Pick a department on the ticket, or set a default department in Settings.`;
         await this.notificationsService.createNotification({
           tenantId,
           userId: admin.userId,
           type: 'TICKET_CREATED' as any,
-          title: `${ticket.ticketNumber} needs a department`,
-          message: `"${ticket.title}" could not be routed. Pick a department or set a default department in Settings.`,
+          title,
+          message,
           link: `/dashboard/tickets/${ticketId}`,
           metadata: { ticketId },
         });
+        await this.notificationsService
+          .emailStaff({ tenantId, userId: admin.userId, subject: title, message, ticketId })
+          .catch((err) => this.logger.warn(`Unrouted email failed for ticket ${ticketId}: ${err}`));
       }
     } catch (err) {
       this.logger.warn(`Unrouted notification failed for ticket ${ticketId}: ${err}`);
