@@ -17,11 +17,13 @@ import {
   Activity,
   ShieldCheck,
   LifeBuoy,
+  KeyRound,
 } from 'lucide-react';
 import { KalpakLogo } from '@/components/KalpakLogo';
 import { useAuth } from '@/lib/auth-context';
 import { apiClient } from '@/lib/api-client';
 import { SupportInbox } from '@/features/platform-support/support-inbox';
+import { AccountSecurity } from '@/features/account/account-security';
 import { SubscriptionPlansManagement, ClientTenant } from '@/features/super-admin/subscription-plans-management';
 import { ClientsTenantsManagement } from '@/features/super-admin/clients-tenants-management';
 
@@ -30,7 +32,8 @@ type ActiveTab =
   | 'clients'
   | 'plans'
   | 'billing'
-  | 'support';
+  | 'support'
+  | 'account';
 
 interface PlatformOverviewData {
   overview: {
@@ -74,6 +77,7 @@ export default function SuperAdminDashboardPage() {
   const [linkedRequestId, setLinkedRequestId] = useState<string | null>(null);
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
+    if (q.get('tab') === 'account') setActiveTab('account');
     if (q.get('tab') === 'support') {
       setActiveTab('support');
       setLinkedRequestId(q.get('request'));
@@ -194,6 +198,7 @@ export default function SuperAdminDashboardPage() {
             { id: 'plans', label: 'Subscription Plans', icon: Layers, desc: 'Tier catalog & limits' },
             { id: 'billing', label: 'Billing & Payments', icon: Receipt, desc: 'Invoices & gateway' },
             { id: 'support', label: 'Support Inbox', icon: LifeBuoy, desc: 'Requests from companies' },
+            { id: 'account', label: 'My Account', icon: KeyRound, desc: 'Password & 2FA' },
           ].map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -241,6 +246,7 @@ export default function SuperAdminDashboardPage() {
               {activeTab === 'plans' && 'Subscription Plan Catalogue & Entitlements'}
               {activeTab === 'billing' && 'Billing, Invoices & Payment Gateway'}
               {activeTab === 'support' && 'Support Inbox'}
+              {activeTab === 'account' && 'My Account · Password & Two-Factor Authentication'}
             </h1>
           </div>
 
@@ -500,6 +506,8 @@ export default function SuperAdminDashboardPage() {
 
 
           {activeTab === 'support' && <SupportInbox initialRequestId={linkedRequestId} />}
+
+          {activeTab === 'account' && <AccountSecurity />}
 
           {/* ───────────────────────────────────────────────────────────── */}
           {/* MODULE 5: BILLING & PAYMENTS */}

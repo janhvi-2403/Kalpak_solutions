@@ -6,6 +6,7 @@ import { apiClient, ApiClientError } from '@/lib/api-client';
 import { UpgradeBadge, useEntitlements } from '@/lib/entitlements';
 import { AutomationRunPanel } from '@/features/tickets/components/automation-run-panel';
 import { WhatsAppSettings } from '@/features/whatsapp/whatsapp-settings';
+import { ChangePasswordCard } from '@/features/account/account-security';
 import {
   ShieldCheck,
   Settings,
@@ -842,6 +843,8 @@ export default function SettingsPage() {
     ) : (
       /* Security & Two-Factor Authentication (2FA / MFA) Tab */
         <div className="space-y-6 animate-in fade-in-50">
+          <ChangePasswordCard />
+
           {/* MFA Feedback Alert */}
           {mfaFeedback && (
             <div

@@ -29,6 +29,7 @@ import { UserPrincipal } from '@kalpak/types';
 import { getConfig } from '@kalpak/config';
 import { generateCsrfToken } from '@kalpak/auth';
 import { SubdomainResolverService } from '../../core/tenant/subdomain-resolver.service';
+import { ChangePasswordDto, DisableMfaDto } from './dto/change-password.dto';
 import { RateLimiterGuard, RateLimit } from '../../core/auth/rate-limiter.guard';
 
 @ApiTags('Authentication')
@@ -339,12 +340,27 @@ export class AuthController {
   @ApiOperation({ summary: 'Disable Two-Factor Authentication for current user' })
   async disableMfa(
     @CurrentUser() user: UserPrincipal,
-    @Body() body: { password?: string },
+    @Body() body: DisableMfaDto,
     @Req() req: Request
   ) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.get('user-agent');
     return this.authService.disableUserMfa(user.id, body.password, ipAddress, userAgent);
+  }
+
+  @Post('change-password')
+  @RateLimit({ points: 5, durationSeconds: 900 })
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Change my password (other devices are signed out)' })
+  async changePassword(
+    @CurrentUser() user: UserPrincipal,
+    @Body() dto: ChangePasswordDto,
+    @Req() req: Request & { session?: { id: string } }
+  ) {
+    const ipAddress = req.ip || req.socket.remoteAddress;
+    const userAgent = req.get('user-agent');
+    return this.authService.changePassword(user.id, dto.currentPassword, dto.newPassword, req.session?.id, ipAddress, userAgent);
   }
 
   @Post('logout')

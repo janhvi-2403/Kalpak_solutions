@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { TicketCustomerChat } from '@/features/tickets/components/ticket-customer-chat';
+import { ChangePasswordCard, TwoFactorCard } from '@/features/account/account-security';
 import { apiClient } from '@/lib/api-client';
 import {
   LayoutDashboard,
@@ -31,7 +32,6 @@ import {
   X,
   Play,
   RotateCcw,
-  Lock,
   Activity,
 } from 'lucide-react';
 import {
@@ -172,9 +172,6 @@ export default function SupportEmployeeDashboardPage() {
 
   // Profile Form State
   const [profilePhone, setProfilePhone] = useState('+91 98220 98765');
-  const [oldPassword, setOldPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [smsAlerts, setSmsAlerts] = useState(true);
   const [urgentPushAlerts, setUrgentPushAlerts] = useState(true);
@@ -1482,71 +1479,8 @@ export default function SupportEmployeeDashboardPage() {
 
             {/* Change Password & Notification Preferences Card */}
             <div className="space-y-6">
-              <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-blue-600" />
-                  <span>Security & Password</span>
-                </h3>
-
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!oldPassword || !newPassword) {
-                      showError('Please fill in password fields');
-                      return;
-                    }
-                    if (newPassword !== confirmPassword) {
-                      showError('New passwords do not match');
-                      return;
-                    }
-                    showToast('Password updated securely!');
-                    setOldPassword('');
-                    setNewPassword('');
-                    setConfirmPassword('');
-                  }}
-                  className="space-y-3"
-                >
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                      Current Password
-                    </label>
-                    <input
-                      type="password"
-                      value={oldPassword}
-                      onChange={(e) => setOldPassword(e.target.value)}
-                      placeholder="••••••••••••"
-                      className="w-full text-xs border border-slate-200 rounded-lg p-2.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                      New Password
-                    </label>
-                    <input
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="••••••••••••"
-                      className="w-full text-xs border border-slate-200 rounded-lg p-2.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block mb-1">
-                      Confirm New Password
-                    </label>
-                    <input
-                      type="password"
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="••••••••••••"
-                      className="w-full text-xs border border-slate-200 rounded-lg p-2.5"
-                    />
-                  </div>
-                  <Button type="submit" size="sm" className="w-full text-xs font-bold">
-                    Update Password
-                  </Button>
-                </form>
-              </div>
+              <ChangePasswordCard />
+              <TwoFactorCard />
 
               {/* Notification Toggles */}
               <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">

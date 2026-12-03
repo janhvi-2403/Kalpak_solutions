@@ -1730,6 +1730,49 @@ export class AuthService {
     };
   }
 
+  /**
+   * Signed-in user changes their own password. Other devices are signed out; this one stays in.
+   */
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    currentSessionId?: string,
+    ipAddress?: string,
+    userAgent?: string,
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user || !user.isActive) throw new NotFoundException('User not found');
+    if (!(await verifyPassword(currentPassword, user.passwordHash))) {
+      throw new UnauthorizedException('Your current password is not correct.');
+    }
+    const problem = passwordProblem(newPassword, user.email);
+    if (problem) throw new BadRequestException(problem);
+    if (await verifyPassword(newPassword, user.passwordHash)) {
+      throw new BadRequestException('The new password must be different from the current one.');
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: user.id }, data: { passwordHash: await hashPassword(newPassword) } }),
+      this.prisma.session.updateMany({
+        where: { userId: user.id, revokedAt: null, ...(currentSessionId && { id: { not: currentSessionId } }) },
+        data: { revokedAt: new Date() },
+      }),
+    ]);
+
+    await this.auditService.record({
+      actorId: user.id,
+      eventType: AuditEventType.AUTH_PASSWORD_RESET_COMPLETED,
+      resourceType: 'USER',
+      resourceId: user.id,
+      action: 'PASSWORD_CHANGED',
+      ipAddress,
+      userAgent,
+    });
+
+    return { success: true, message: 'Password changed. You have been signed out on your other devices.' };
+  }
+
   async disableUserMfa(
     userId: string,
     password?: string,
@@ -1741,11 +1784,9 @@ export class AuthService {
     });
     if (!user) throw new NotFoundException('User not found');
 
-    if (password) {
-      const isPasswordValid = await verifyPassword(password, user.passwordHash);
-      if (!isPasswordValid) {
-        throw new UnauthorizedException('Incorrect password provided.');
-      }
+    // Always ask for the password: a stolen session alone must not be able to switch 2FA off
+    if (!password || !(await verifyPassword(password, user.passwordHash))) {
+      throw new UnauthorizedException('Enter your correct password to turn off 2FA.');
     }
 
     await this.prisma.user.update({
@@ -1774,3 +1815,17 @@ export class AuthService {
   }
 }
 
+const COMMON_PASSWORDS = new Set(['password', 'password123', 'kalpak@123', 'kalpaksolutions123', 'admin@123', 'welcome@123', 'qwerty123', '12345678', '123456789', '1234567890']);
+
+/** Why a new password is too weak, or null when it is fine. */
+export function passwordProblem(password: string, email?: string | null): string | null {
+  const p = String(password ?? '');
+  if (p.length < 10) return 'Use at least 10 characters.';
+  if (p.length > 128) return 'Use at most 128 characters.';
+  if (COMMON_PASSWORDS.has(p.toLowerCase())) return 'This password is too common. Choose another.';
+  const local = (email ?? '').split('@')[0]?.toLowerCase() ?? '';
+  if (local.length >= 4 && p.toLowerCase().includes(local)) return 'Do not use your email name in the password.';
+  const kinds = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(p)).length;
+  if (kinds < 3 && p.length < 16) return 'Mix upper and lower case letters, numbers and symbols (or use a longer passphrase of 16+ characters).';
+  return null;
+}
