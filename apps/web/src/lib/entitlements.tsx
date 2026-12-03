@@ -1,0 +1,81 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { apiClient } from '@/lib/api-client';
+
+export type FeatureKey =
+  | 'autoAssignment'
+  | 'workloadBalancing'
+  | 'employeeOnBehalf'
+  | 'ticketAgingAlerts'
+  | 'whatsappNotifications'
+  | 'advancedReports'
+  | 'customSla'
+  | 'bulkImportExport'
+  | 'chatbot'
+  | 'aiChatbot';
+
+export interface FeatureCatalogItem {
+  key: FeatureKey;
+  label: string;
+  minPlan: string;
+  minPlanName: string;
+  enabled: boolean;
+  overridden: boolean;
+}
+
+export interface Entitlements {
+  plan: string;
+  planName: string;
+  source: 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
+  features: Record<FeatureKey, boolean>;
+  overrides: Partial<Record<FeatureKey, boolean>>;
+  catalog: FeatureCatalogItem[];
+}
+
+let cached: Promise<Entitlements> | null = null;
+
+/** The current company's plan features (fetched once per page load). */
+export function loadEntitlements(force = false): Promise<Entitlements> {
+  if (!cached || force) {
+    cached = apiClient<Entitlements>('/tenants/entitlements');
+    cached.catch(() => {
+      cached = null;
+    });
+  }
+  return cached;
+}
+
+/**
+ * Plan features for the current company. While loading (or if it fails) everything counts as
+ * allowed: the server is the real gatekeeper, the UI only explains.
+ */
+export function useEntitlements() {
+  const [data, setData] = useState<Entitlements | null>(null);
+  useEffect(() => {
+    let alive = true;
+    loadEntitlements()
+      .then((d) => alive && setData(d))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const can = (feature: FeatureKey) => (data ? data.features[feature] !== false : true);
+  const planFor = (feature: FeatureKey) => data?.catalog.find((c) => c.key === feature)?.minPlanName ?? 'a higher';
+  return { entitlements: data, can, planFor };
+}
+
+/** Small "Professional plan" badge with a link to upgrade. */
+export function UpgradeBadge({ plan }: { plan: string }) {
+  return (
+    <Link
+      href="/dashboard/subscription"
+      className="ml-2 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800 hover:bg-amber-200"
+      title={`Available on the ${plan} plan. Click to upgrade.`}
+    >
+      🔒 {plan}
+    </Link>
+  );
+}

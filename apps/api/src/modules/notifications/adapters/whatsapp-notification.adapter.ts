@@ -11,6 +11,14 @@ export interface WhatsAppDispatchPayload {
 
 @Injectable()
 export class WhatsAppNotificationAdapter {
+  /**
+   * WhatsApp is not connected yet (only logs). Until it is, every message goes by email instead,
+   * so customers never miss an update.
+   */
+  isConfigured(): boolean {
+    return false;
+  }
+
   async send(payload: WhatsAppDispatchPayload): Promise<{ success: boolean; messageId: string; status: string }> {
     const messageId = `wamid_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 

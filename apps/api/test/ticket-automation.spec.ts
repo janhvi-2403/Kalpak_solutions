@@ -40,6 +40,7 @@ function build(d: Data = {}) {
   const assignment: any = {
     reassignAfterAcceptTimeout: jest.fn().mockResolvedValue({ reassigned: false }),
     autoAssignTicket: jest.fn().mockResolvedValue({ outcome: 'QUEUED' }),
+    effectiveStrategy: jest.fn().mockImplementation((_t: string, s?: string) => Promise.resolve(s ?? 'MANUAL_DEPT_HEAD')),
   };
   const notifications: any = {
     createNotification: jest.fn().mockResolvedValue({}),

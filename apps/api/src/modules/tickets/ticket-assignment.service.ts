@@ -5,9 +5,11 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { TicketEventType, TicketStatus } from '@kalpak/database';
 import { SystemRole } from '@kalpak/types';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { pickAssignee } from './assignment-engine';
@@ -37,7 +39,15 @@ export class TicketAssignmentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly notificationsService: NotificationsService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
+
+  /** Automatic modes only when the plan includes automatic assignment; otherwise manual (queue). */
+  async effectiveStrategy(tenantId: string, configured: string | null | undefined): Promise<string> {
+    const strategy = configured ?? 'MANUAL_DEPT_HEAD';
+    if (strategy === 'MANUAL_DEPT_HEAD' || !this.entitlements) return strategy;
+    return (await this.entitlements.has(tenantId, 'autoAssignment')) ? strategy : 'MANUAL_DEPT_HEAD';
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // Automatic assignment (called when a ticket is created, and by timers later)
@@ -82,7 +92,7 @@ export class TicketAssignmentService {
     }
 
     // 2. Manual mode: the ticket waits in the department queue for the head
-    const strategy = policy?.assignmentStrategy ?? 'MANUAL_DEPT_HEAD';
+    const strategy = await this.effectiveStrategy(tenantId, policy?.assignmentStrategy);
     if (strategy === 'MANUAL_DEPT_HEAD') {
       await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, opts.queueReason || 'Manual assignment mode');
       return { outcome: 'QUEUED', departmentId, reason: 'Manual assignment mode' };
@@ -199,7 +209,7 @@ export class TicketAssignmentService {
       }),
       this.prisma.tenantPolicy.findUnique({ where: { tenantId } }),
     ]);
-    const strategy = policy?.assignmentStrategy ?? 'MANUAL_DEPT_HEAD';
+    const strategy = await this.effectiveStrategy(tenantId, policy?.assignmentStrategy);
     if (
       !ticket ||
       strategy === 'MANUAL_DEPT_HEAD' ||

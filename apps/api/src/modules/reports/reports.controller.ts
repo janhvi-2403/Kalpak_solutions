@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { Response } from 'express';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { ReportsService } from './reports.service';
 import { CurrentTenant } from '../../core/tenant/current-tenant.decorator';
 import { TenantContext, PermissionCode } from '@kalpak/types';
@@ -20,7 +21,10 @@ import { RequirePermissions } from '../../core/rbac/require-permissions.decorato
 @Controller('reports')
 @UseGuards(TenantGuard, PermissionsGuard)
 export class ReportsController {
-  constructor(private readonly reportsService: ReportsService) {}
+  constructor(
+    private readonly reportsService: ReportsService,
+    private readonly entitlements: EntitlementsService,
+  ) {}
 
   @Get('tickets')
   @RequirePermissions(PermissionCode.TENANT_READ)
@@ -76,6 +80,7 @@ export class ReportsController {
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
   ) {
+    await this.entitlements.require(tenantCtx.tenantId, 'advancedReports');
     const csv = await this.reportsService.exportEngineerPerformanceCsv(tenantCtx.tenantId, { startDate, endDate });
     return res.send(csv);
   }

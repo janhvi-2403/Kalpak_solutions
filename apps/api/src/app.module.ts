@@ -9,6 +9,7 @@ import { LoggingInterceptor } from './core/interceptors/logging.interceptor';
 import { TransformResponseInterceptor } from './core/interceptors/transform-response.interceptor';
 import { GlobalExceptionFilter } from './core/filters/global-exception.filter';
 import { MailModule } from './core/mail/mail.module';
+import { EntitlementsModule } from './core/entitlements/entitlements.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -35,6 +36,7 @@ import { EmailIntegrationModule } from './modules/email-integration/email-integr
     DatabaseModule,
     TenantModule,
     MailModule,
+    EntitlementsModule,
     AuditModule,
     HealthModule,
     AuthModule,

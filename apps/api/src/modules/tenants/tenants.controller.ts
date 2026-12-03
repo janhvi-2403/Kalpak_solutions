@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  ParseUUIDPipe,
   Query,
   Req,
   UseGuards,
@@ -19,6 +20,15 @@ import { SwitchTenantDto } from './dto/switch-tenant.dto';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
 import { UpdateTenantPolicyDto } from './dto/update-tenant-policy.dto';
+import { IsObject } from 'class-validator';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
+import { FEATURE_KEYS, FEATURES, PLAN_NAMES } from '../../core/entitlements/features';
+
+class FeatureOverridesDto {
+  /** e.g. { "whatsappNotifications": true, "chatbot": null } */
+  @IsObject()
+  overrides!: Record<string, boolean | null>;
+}
 import { UpdateCompanyProfileDto } from './dto/update-company-profile.dto';
 import { CurrentUser } from '../../core/auth/current-user.decorator';
 import { CurrentTenant } from '../../core/tenant/current-tenant.decorator';
@@ -33,7 +43,10 @@ import { Public } from '../../core/auth/public.decorator';
 @ApiBearerAuth()
 @Controller('tenants')
 export class TenantsController {
-  constructor(private readonly tenantsService: TenantsService) {}
+  constructor(
+    private readonly tenantsService: TenantsService,
+    private readonly entitlements: EntitlementsService,
+  ) {}
 
   @Public()
   @Get('by-subdomain/:subdomain')
@@ -265,6 +278,45 @@ export class TenantsController {
     @Body() dto: UpdateTenantPolicyDto
   ) {
     return this.tenantsService.updateTenantPolicy(tenantCtx.tenantId, user.id, dto);
+  }
+
+  @Get('entitlements')
+  @UseGuards(TenantGuard)
+  @ApiOperation({ summary: "Current company's plan and which features it includes" })
+  async getEntitlements(@CurrentTenant() tenantCtx: TenantContext) {
+    return this.entitlementsView(tenantCtx.tenantId);
+  }
+
+  @Get(':id/features')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: "Super Admin: a company's plan features and overrides" })
+  async getFeatures(@Param('id', ParseUUIDPipe) tenantId: string) {
+    return this.entitlementsView(tenantId);
+  }
+
+  @Patch(':id/features')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: switch features on/off for one company (null = follow the plan)' })
+  async setFeatures(@Param('id', ParseUUIDPipe) tenantId: string, @Body() body: FeatureOverridesDto) {
+    await this.entitlements.setOverrides(tenantId, body.overrides);
+    return this.entitlementsView(tenantId);
+  }
+
+  private async entitlementsView(tenantId: string) {
+    const e = await this.entitlements.get(tenantId);
+    return {
+      ...e,
+      catalog: FEATURE_KEYS.map((key) => ({
+        key,
+        label: FEATURES[key].label,
+        minPlan: FEATURES[key].minPlan,
+        minPlanName: PLAN_NAMES[FEATURES[key].minPlan],
+        enabled: e.features[key],
+        overridden: e.overrides[key] !== undefined,
+      })),
+    };
   }
 
   @Get(':id/policy')

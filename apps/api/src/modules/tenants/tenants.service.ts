@@ -4,7 +4,10 @@ import {
   ForbiddenException,
   ConflictException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
+import { FeatureKey } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../../core/mail/mail.service';
@@ -20,8 +23,35 @@ export class TenantsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
-    private readonly mailService: MailService
+    private readonly mailService: MailService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
+
+  /**
+   * Refuses switching ON settings the company's plan does not include. Unchanged values always
+   * pass, so a company that already has a setting can keep saving the page.
+   */
+  private async assertPlanAllowsPolicy(tenantId: string, dto: any) {
+    if (!this.entitlements) return;
+    const current = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
+    if (!current) return;
+    const changed = (key: string) => dto[key] !== undefined && dto[key] !== (current as any)[key];
+    const checks: Array<[boolean, FeatureKey]> = [
+      [changed('assignmentStrategy') && dto.assignmentStrategy !== 'MANUAL_DEPT_HEAD', 'autoAssignment'],
+      [changed('notificationChannels') && ['WHATSAPP', 'BOTH'].includes(dto.notificationChannels), 'whatsappNotifications'],
+      [changed('allowEmployeeOnBehalf') && dto.allowEmployeeOnBehalf === true, 'employeeOnBehalf'],
+      [
+        ['slaHoursCritical', 'slaHoursHigh', 'slaHoursMedium', 'slaHoursLow', 'escalateHeadAfterHours', 'escalateAdminsAfterHours'].some(
+          (k) => dto[k] !== undefined && (dto[k] ?? null) !== ((current as any)[k] ?? null),
+        ),
+        'customSla',
+      ],
+      [changed('escalationEnabled') && dto.escalationEnabled === true, 'ticketAgingAlerts'],
+    ];
+    for (const [needed, feature] of checks) {
+      if (needed) await this.entitlements.require(tenantId, feature);
+    }
+  }
 
   async getTenantDetails(tenantId: string) {
     const tenant = await this.prisma.tenant.findUnique({
@@ -949,6 +979,12 @@ export class TenantsService {
       delete dto.maxUsersQuota;
     }
 
+    if (!options.allowPlatformFields) {
+      await this.assertPlanAllowsPolicy(tenantId, dto);
+    }
+    // Features are managed by the platform only
+    delete dto.featureOverrides;
+
     if (dto.escalateHeadAfterHours && dto.escalateAdminsAfterHours && dto.escalateAdminsAfterHours < dto.escalateHeadAfterHours) {
       throw new BadRequestException('Admins should be alerted after the department head, not before');
     }
@@ -1311,6 +1347,7 @@ export class TenantsService {
       endsAt?: string;
     }
   ) {
+    this.entitlements?.invalidate(tenantId);
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       include: {
@@ -1421,6 +1458,7 @@ export class TenantsService {
       category?: string;
     }
   ) {
+    this.entitlements?.invalidate(tenantId);
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
     });

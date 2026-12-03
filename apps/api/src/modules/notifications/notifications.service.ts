@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { EmailNotificationAdapter } from './adapters/email-notification.adapter';
 import { WhatsAppNotificationAdapter } from './adapters/whatsapp-notification.adapter';
@@ -7,6 +7,7 @@ import { NotificationListQueryDto, TestNotificationDispatchDto } from './dto/not
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 import { createChatToken, CHAT_LINK_TTL_MS } from '../tickets/ticket-chat-token';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { historyTokenFor } from '../tickets/ticket-history-token';
 
 @Injectable()
@@ -25,7 +26,24 @@ export class NotificationsService {
     private readonly prisma: PrismaService,
     private readonly emailAdapter: EmailNotificationAdapter,
     private readonly whatsappAdapter: WhatsAppNotificationAdapter,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
+
+  /**
+   * Which channels to use for a company. WhatsApp only when the plan includes it AND WhatsApp is
+   * actually connected; otherwise email is used, so a "WhatsApp only" company never goes silent.
+   */
+  private async channelsFor(tenantId: string, setting: string | null | undefined): Promise<{ email: boolean; whatsapp: boolean }> {
+    const wanted = setting || 'BOTH';
+    if (wanted === 'NONE') return { email: false, whatsapp: false }; // in-app (bell) only
+    const wantsWhatsapp = wanted === 'WHATSAPP' || wanted === 'BOTH';
+    const whatsapp =
+      wantsWhatsapp &&
+      this.whatsappAdapter.isConfigured() &&
+      (this.entitlements ? await this.entitlements.has(tenantId, 'whatsappNotifications') : true);
+    const email = wanted === 'EMAIL' || wanted === 'BOTH' || !whatsapp;
+    return { email, whatsapp };
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // Query User Notifications (Paginated)
@@ -195,10 +213,10 @@ export class NotificationsService {
 
     // 2. Tenant Policy check for outbound channels
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
-    const notificationChannels = policy?.notificationChannels || 'BOTH';
+    const ch = await this.channelsFor(tenantId, policy?.notificationChannels);
 
     // 3. Outbound Email
-    if (customerEmail && (notificationChannels === 'EMAIL' || notificationChannels === 'BOTH')) {
+    if (customerEmail && ch.email) {
       await this.emailAdapter.send({
         tenantId,
         ticketId: ticket.id,
@@ -217,7 +235,7 @@ export class NotificationsService {
     }
 
     // 4. Outbound WhatsApp
-    if (customerPhone && (notificationChannels === 'WHATSAPP' || notificationChannels === 'BOTH')) {
+    if (customerPhone && ch.whatsapp) {
       await this.whatsappAdapter.send({
         toPhone: customerPhone,
         template: 'ticket_alert',
@@ -271,10 +289,10 @@ export class NotificationsService {
 
     // 2. Tenant Policy check
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
-    const notificationChannels = policy?.notificationChannels || 'BOTH';
+    const ch = await this.channelsFor(tenantId, policy?.notificationChannels);
 
     // 3. Outbound Email to Technician
-    if (technician.email && (notificationChannels === 'EMAIL' || notificationChannels === 'BOTH')) {
+    if (technician.email && ch.email) {
       await this.emailAdapter.send({
         tenantId,
         ticketId: ticket.id,
@@ -294,7 +312,7 @@ export class NotificationsService {
     }
 
     // 4. Outbound WhatsApp to Technician
-    if (technician.phone && (notificationChannels === 'WHATSAPP' || notificationChannels === 'BOTH')) {
+    if (technician.phone && ch.whatsapp) {
       await this.whatsappAdapter.send({
         toPhone: technician.phone,
         recipientName: technician.fullName,
@@ -365,10 +383,10 @@ export class NotificationsService {
 
     // 2. Policy check
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
-    const notificationChannels = policy?.notificationChannels || 'BOTH';
+    const ch = await this.channelsFor(tenantId, policy?.notificationChannels);
 
     // 3. Email dispatch to customer if applicable (links to the customer portal, not the staff dashboard)
-    if (customerEmail && (notificationChannels === 'EMAIL' || notificationChannels === 'BOTH')) {
+    if (customerEmail && ch.email) {
       const customerSubject: Record<string, string> = {
         AWAITING_CUSTOMER: `[${ticket.ticketNumber}] We need some information from you`,
         RESOLVED: `[${ticket.ticketNumber}] Your issue has been resolved. Reply if it is not fixed`,
@@ -397,7 +415,7 @@ export class NotificationsService {
     }
 
     // 4. WhatsApp dispatch to customer
-    if (customerPhone && (notificationChannels === 'WHATSAPP' || notificationChannels === 'BOTH')) {
+    if (customerPhone && ch.whatsapp) {
       await this.whatsappAdapter.send({
         toPhone: customerPhone,
         template: 'status_update',
@@ -475,8 +493,7 @@ export class NotificationsService {
   // ─────────────────────────────────────────────────────────────────────────
   async emailStaff(params: { tenantId: string; userId: string; subject: string; message: string; ticketId?: string }) {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
-    const channels = policy?.notificationChannels || 'BOTH';
-    if (channels !== 'EMAIL' && channels !== 'BOTH') return;
+    if (!(await this.channelsFor(params.tenantId, policy?.notificationChannels)).email) return;
     const user = await this.prisma.user.findUnique({
       where: { id: params.userId },
       select: { email: true, fullName: true },
@@ -507,8 +524,7 @@ export class NotificationsService {
     customerEmail: string;
   }) {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
-    const channels = policy?.notificationChannels || 'BOTH';
-    if (channels !== 'EMAIL' && channels !== 'BOTH') return;
+    if (!(await this.channelsFor(params.tenantId, policy?.notificationChannels)).email) return;
     await this.emailAdapter.send({
       tenantId: params.tenantId,
       ticketId: params.ticket.id,
@@ -536,8 +552,7 @@ export class NotificationsService {
     customerEmail: string;
   }) {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
-    const channels = policy?.notificationChannels || 'BOTH';
-    if (channels !== 'EMAIL' && channels !== 'BOTH') return;
+    if (!(await this.channelsFor(params.tenantId, policy?.notificationChannels)).email) return;
 
     await this.emailAdapter.send({
       tenantId: params.tenantId,
@@ -596,9 +611,9 @@ export class NotificationsService {
 
     // Email dispatch to admins / technician
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
-    const notificationChannels = policy?.notificationChannels || 'BOTH';
+    const ch = await this.channelsFor(tenantId, policy?.notificationChannels);
 
-    if (ticket.assignedTo?.email && (notificationChannels === 'EMAIL' || notificationChannels === 'BOTH')) {
+    if (ticket.assignedTo?.email && ch.email) {
       await this.emailAdapter.send({
         tenantId,
         ticketId: ticket.id,

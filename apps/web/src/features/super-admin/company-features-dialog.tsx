@@ -1,0 +1,120 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { Dialog } from '@/components/ui/dialog';
+import { apiClient, ApiClientError } from '@/lib/api-client';
+import type { Entitlements, FeatureKey } from '@/lib/entitlements';
+
+const SOURCE_TEXT: Record<Entitlements['source'], string> = {
+  SUBSCRIPTION: 'from their paid subscription',
+  TRIAL: 'trial: every feature is on',
+  EXPIRED: 'subscription expired: Starter features',
+  NONE: 'no subscription: Starter features',
+};
+
+/**
+ * Super admin: what one company can use, and switches to turn single features on or off for
+ * that company only (e.g. give WhatsApp to a Professional customer as a trial).
+ */
+export function CompanyFeaturesDialog({
+  tenant,
+  onClose,
+}: {
+  tenant: { id: string; name: string } | null;
+  onClose: () => void;
+}) {
+  const [data, setData] = useState<Entitlements | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<FeatureKey | null>(null);
+
+  useEffect(() => {
+    if (!tenant) return;
+    setData(null);
+    setError(null);
+    apiClient<Entitlements>(`/tenants/${tenant.id}/features`)
+      .then(setData)
+      .catch(() => setError('Could not load this company’s features.'));
+  }, [tenant]);
+
+  const setOverride = async (key: FeatureKey, value: boolean | null) => {
+    if (!tenant) return;
+    setBusyKey(key);
+    setError(null);
+    try {
+      setData(
+        await apiClient<Entitlements>(`/tenants/${tenant.id}/features`, {
+          method: 'PATCH',
+          body: JSON.stringify({ overrides: { [key]: value } }),
+        }),
+      );
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.errorResponse.message : 'Could not save.');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  return (
+    <Dialog
+      open={Boolean(tenant)}
+      onClose={onClose}
+      title={tenant ? `Features for ${tenant.name}` : ''}
+      description="Follow the plan, or switch a feature on or off for this company only."
+    >
+      {error && <p className="mb-3 text-sm text-rose-700">{error}</p>}
+      {!data && !error && <p className="text-sm text-slate-500">Loading...</p>}
+      {data && (
+        <div className="space-y-3">
+          <p className="text-xs text-slate-600">
+            Plan: <strong>{data.planName}</strong> ({SOURCE_TEXT[data.source]})
+          </p>
+          <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+            {data.catalog.map((f) => {
+              const mode = data.overrides[f.key] === undefined ? 'PLAN' : data.overrides[f.key] ? 'ON' : 'OFF';
+              return (
+                <li key={f.key} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold text-slate-800">{f.label}</p>
+                    <p className="text-[11px] text-slate-500">
+                      {f.minPlanName}+ · now {f.enabled ? 'on' : 'off'}
+                      {f.overridden && ' (override)'}
+                    </p>
+                  </div>
+                  <div className="inline-flex shrink-0 rounded-lg border border-slate-200 p-0.5 text-[11px] font-semibold" role="group" aria-label={f.label}>
+                    {(
+                      [
+                        ['PLAN', 'Plan', null],
+                        ['ON', 'On', true],
+                        ['OFF', 'Off', false],
+                      ] as const
+                    ).map(([m, label, value]) => (
+                      <button
+                        key={m}
+                        type="button"
+                        disabled={busyKey === f.key}
+                        aria-pressed={mode === m}
+                        onClick={() => mode !== m && setOverride(f.key, value)}
+                        className={`rounded-md px-2.5 py-1 ${
+                          mode === m
+                            ? m === 'ON'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : m === 'OFF'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-slate-200 text-slate-800'
+                            : 'text-slate-500 hover:bg-slate-50'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <p className="text-[11px] text-slate-500">Changes apply immediately.</p>
+        </div>
+      )}
+    </Dialog>
+  );
+}

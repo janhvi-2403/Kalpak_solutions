@@ -1,8 +1,10 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { randomBytes } from 'crypto';
 import { hostname } from 'os';
 import { TicketEventType, TicketStatus } from '@kalpak/database';
 import { SystemRole } from '@kalpak/types';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
+import { FeatureKey } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TicketsService } from './tickets.service';
@@ -149,7 +151,12 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
     private readonly ticketsService: TicketsService,
     private readonly assignmentService: TicketAssignmentService,
     private readonly notificationsService: NotificationsService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
+
+  private async planAllows(tenantId: string, feature: FeatureKey): Promise<boolean> {
+    return this.entitlements ? this.entitlements.has(tenantId, feature) : true;
+  }
 
   onModuleInit() {
     if (process.env.NODE_ENV === 'test' || process.env.DISABLE_TICKET_AUTOMATION === 'true') {
@@ -227,14 +234,15 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
     for (const tenant of tenants) {
       summary.companies++;
       const policy: PolicyView = {
-        assignmentStrategy: tenant.policy?.assignmentStrategy ?? 'MANUAL_DEPT_HEAD',
+        assignmentStrategy: await this.assignmentService.effectiveStrategy(tenant.id, tenant.policy?.assignmentStrategy),
         acceptTimeoutMinutes: tenant.policy?.acceptTimeoutMinutes ?? 120,
         autoCloseResolvedDays: tenant.policy?.autoCloseResolvedDays ?? 3,
         slaHoursCritical: tenant.policy?.slaHoursCritical,
         slaHoursHigh: tenant.policy?.slaHoursHigh,
         slaHoursMedium: tenant.policy?.slaHoursMedium,
         slaHoursLow: tenant.policy?.slaHoursLow,
-        escalationEnabled: tenant.policy?.escalationEnabled ?? true,
+        // Head/admin escalation is a plan feature; without it only the assignee is reminded
+        escalationEnabled: (tenant.policy?.escalationEnabled ?? true) && (await this.planAllows(tenant.id, 'ticketAgingAlerts')),
         escalateHeadAfterHours: tenant.policy?.escalateHeadAfterHours ?? null,
         escalateAdminsAfterHours: tenant.policy?.escalateAdminsAfterHours ?? null,
       };

@@ -4,6 +4,8 @@ import { cn } from '@kalpak/ui';
 export interface SelectOption {
   value: string;
   label: string;
+  /** Shown but not selectable (e.g. not included in the company's plan) */
+  disabled?: boolean;
 }
 
 export interface SelectProps extends React.SelectHTMLAttributes<HTMLSelectElement> {
@@ -37,7 +39,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
           {...props}
         >
           {options.map((opt) => (
-            <option key={opt.value} value={opt.value}>
+            <option key={opt.value} value={opt.value} disabled={opt.disabled}>
               {opt.label}
             </option>
           ))}

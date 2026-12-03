@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { Button, Input, Dialog } from '@/components/ui';
 import { apiClient } from '@/lib/api-client';
+import { CompanyFeaturesDialog } from './company-features-dialog';
 import { FeaturesEntitlementsManagement } from './entitlements-management';
 
 // ── Types & Interfaces ─────────────────────────────────────────────────────────
@@ -342,6 +343,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
   const [newFeatureStatus, setNewFeatureStatus] = useState<boolean>(true);
 
   // Plan Change / Upgrade / Downgrade Preview modal
+  const [featuresTenant, setFeaturesTenant] = useState<{ id: string; name: string } | null>(null);
   const [planChangeTarget, setPlanChangeTarget] = useState<{
     tenant: ClientTenant;
     targetPlanId: string;
@@ -1373,8 +1375,15 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                         {t.endsAt ? new Date(t.endsAt).toLocaleDateString('en-IN') : 'Ongoing SLA'}
                       </div>
 
-                      {/* Action: Change Plan */}
-                      <div className="col-span-1 text-right">
+                      {/* Action: Change Plan / per-company features */}
+                      <div className="col-span-1 flex flex-col items-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setFeaturesTenant({ id: t.id, name: t.name })}
+                          className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800"
+                        >
+                          Features
+                        </button>
                         <Button
                           onClick={() => handleOpenPlanChange(t)}
                           variant="outline"
@@ -1392,6 +1401,8 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
           </div>
         </div>
       )}
+
+      <CompanyFeaturesDialog tenant={featuresTenant} onClose={() => setFeaturesTenant(null)} />
 
       {/* ───────────────────────────────────────────────────────────────────────── */}
       {/* MODAL 1: CREATE & EDIT PLAN (Features 1, 2, 3)                           */}

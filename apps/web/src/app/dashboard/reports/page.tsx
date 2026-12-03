@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { apiClient, apiFileUrl } from '@/lib/api-client';
+import { UpgradeBadge, useEntitlements } from '@/lib/entitlements';
 import {
   FileText,
   Download,
@@ -96,6 +97,7 @@ export default function ReportsPage() {
   }, [fetchReport]);
 
   /** Downloads a CSV (opens in Excel) for the selected dates; sent with the login token. */
+  const { can, planFor } = useEntitlements();
   const handleExportCsv = async (kind: 'tickets' | 'engineers') => {
     try {
       setIsExporting(true);
@@ -172,13 +174,14 @@ export default function ReportsPage() {
           <Button
             variant="outline"
             onClick={() => handleExportCsv('engineers')}
-            disabled={isExporting}
+            disabled={isExporting || !can('advancedReports')}
             title="One row per engineer: workload, average resolution time, on-time %, average rating"
             className="font-semibold gap-2 border-emerald-600 text-emerald-700"
           >
             <Download className="w-4 h-4" />
             <span>Engineer performance</span>
           </Button>
+          {!can('advancedReports') && <UpgradeBadge plan={planFor('advancedReports')} />}
         </div>
       </div>
 

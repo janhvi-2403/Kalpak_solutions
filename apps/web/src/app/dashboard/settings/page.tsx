@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { apiClient, ApiClientError } from '@/lib/api-client';
+import { UpgradeBadge, useEntitlements } from '@/lib/entitlements';
 import { AutomationRunPanel } from '@/features/tickets/components/automation-run-panel';
 import {
   ShieldCheck,
@@ -82,6 +83,9 @@ export default function SettingsPage() {
   const [assignmentStrategy, setAssignmentStrategy] = useState('MANUAL_DEPT_HEAD');
   const [closureAuthority, setClosureAuthority] = useState('SUPPORT_EMPLOYEE');
   const [slaHours, setSlaHours] = useState({ critical: 4, high: 24, medium: 72, low: 120 });
+  const { can, planFor } = useEntitlements();
+  // Locked by the plan, unless the company already uses it (so saving the page keeps working)
+  const lockedUnlessCurrent = (allowed: boolean, isCurrent: boolean) => !allowed && !isCurrent;
   // Overdue escalation: '' = automatic (based on each priority's deadline)
   const [escalationEnabled, setEscalationEnabled] = useState(true);
   const [escHeadHours, setEscHeadHours] = useState('');
@@ -449,8 +453,10 @@ export default function SettingsPage() {
                   id="allow-emp-on-behalf"
                   label="Allow support employees to log tickets on behalf of customers"
                   checked={allowEmployeeOnBehalf}
+                  disabled={lockedUnlessCurrent(can('employeeOnBehalf'), policy?.allowEmployeeOnBehalf === true)}
                   onChange={(e) => setAllowEmployeeOnBehalf(e.target.checked)}
                 />
+                {!can('employeeOnBehalf') && <UpgradeBadge plan={planFor('employeeOnBehalf')} />}
               </div>
             </CardContent>
           </Card>
@@ -479,14 +485,22 @@ export default function SettingsPage() {
                   },
                   {
                     value: 'AUTO_SKILLS',
-                    label: 'Auto-Assign (Role, Department & Skill Competency matching)',
+                    label: `Auto-Assign (Role, Department & Skill Competency matching)${can('autoAssignment') ? '' : ` · ${planFor('autoAssignment')} plan`}`,
+                    disabled: lockedUnlessCurrent(can('autoAssignment'), policy?.assignmentStrategy === 'AUTO_SKILLS'),
                   },
                   {
                     value: 'AUTO_ROUND_ROBIN',
-                    label: 'Equal Distribution (Round-Robin to least busy technician)',
+                    label: `Equal Distribution (Round-Robin to least busy technician)${can('autoAssignment') ? '' : ` · ${planFor('autoAssignment')} plan`}`,
+                    disabled: lockedUnlessCurrent(can('autoAssignment'), policy?.assignmentStrategy === 'AUTO_ROUND_ROBIN'),
                   },
                 ]}
               />
+              {!can('autoAssignment') && (
+                <p className="text-xs text-slate-600">
+                  Automatic assignment is not in your plan: new tickets wait in the department queue for the head.
+                  <UpgradeBadge plan={planFor('autoAssignment')} />
+                </p>
+              )}
 
               <div className="p-3 bg-slate-50 rounded-lg text-xs text-slate-600 border border-slate-200/80 leading-relaxed">
                 {assignmentStrategy === 'MANUAL_DEPT_HEAD' && (
@@ -595,6 +609,12 @@ export default function SettingsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {!can('customSla') && (
+                <p className="text-xs text-slate-600">
+                  Your plan uses the standard deadlines and escalation steps.
+                  <UpgradeBadge plan={planFor('customSla')} />
+                </p>
+              )}
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 {(
                   [
@@ -613,6 +633,7 @@ export default function SettingsPage() {
                     min={1}
                     max={2160}
                     value={slaHours[key]}
+                    disabled={!can('customSla')}
                     onChange={(e) => setSlaHours((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
                     helperText={slaHours[key] >= 48 ? `= ${Math.round((slaHours[key] / 24) * 10) / 10} days` : undefined}
                   />
@@ -623,7 +644,8 @@ export default function SettingsPage() {
                 <label className="flex items-start gap-2 text-sm text-slate-800">
                   <input
                     type="checkbox"
-                    checked={escalationEnabled}
+                    checked={escalationEnabled && can('ticketAgingAlerts')}
+                    disabled={!can('ticketAgingAlerts')}
                     onChange={(e) => setEscalationEnabled(e.target.checked)}
                     className="mt-0.5 accent-indigo-600"
                   />
@@ -635,10 +657,12 @@ export default function SettingsPage() {
                     </span>
                   </span>
                 </label>
-                {escalationEnabled && (
+                {!can('ticketAgingAlerts') && <UpgradeBadge plan={planFor('ticketAgingAlerts')} />}
+                {escalationEnabled && can('ticketAgingAlerts') && (
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Input
                       id="esc-head"
+                      disabled={!can('customSla')}
                       type="number"
                       min={1}
                       max={720}
@@ -650,6 +674,7 @@ export default function SettingsPage() {
                     />
                     <Input
                       id="esc-admins"
+                      disabled={!can('customSla')}
                       type="number"
                       min={1}
                       max={1440}
@@ -702,12 +727,23 @@ export default function SettingsPage() {
                   onChange={(e) => setNotificationChannels(e.target.value)}
                   options={[
                     { value: 'EMAIL', label: 'Email Only' },
-                    { value: 'WHATSAPP', label: 'WhatsApp Only' },
-                    { value: 'BOTH', label: 'Both (Email + WhatsApp)' },
+                    {
+                      value: 'WHATSAPP',
+                      label: `WhatsApp Only${can('whatsappNotifications') ? '' : ` · ${planFor('whatsappNotifications')} plan`}`,
+                      disabled: lockedUnlessCurrent(can('whatsappNotifications'), policy?.notificationChannels === 'WHATSAPP'),
+                    },
+                    {
+                      value: 'BOTH',
+                      label: `Both (Email + WhatsApp)${can('whatsappNotifications') ? '' : ` · ${planFor('whatsappNotifications')} plan`}`,
+                      disabled: lockedUnlessCurrent(can('whatsappNotifications'), policy?.notificationChannels === 'BOTH'),
+                    },
                     { value: 'NONE', label: 'None (In-App Only)' },
                   ]}
                 />
 
+                <p className="md:col-span-2 -mt-2 text-[11px] text-slate-500 order-last">
+                  Until WhatsApp is connected for your company, every message is sent by email, so customers never miss an update.
+                </p>
                 <Select
                   id="platform-access"
                   label="Supported Device Access"
