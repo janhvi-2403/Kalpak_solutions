@@ -23,6 +23,7 @@ import { TicketAssignmentService } from './ticket-assignment.service';
 import { createFeedbackToken } from './ticket-feedback-token';
 import { isChatOnline } from './ticket-chat-token';
 import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
+import { classifyTicket, loadRoutingData } from './ticket-classifier';
 import { createRatingToken, RATING_LINK_TTL_MS } from './ticket-rating-token';
 
 export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT';
@@ -158,7 +159,13 @@ export class TicketsService {
   // ─────────────────────────────────────────────────────────────────────────
   // Create ticket with policy-aware intake validation
   // ─────────────────────────────────────────────────────────────────────────
-  async createTicket(tenantId: string, actorUserId: string | null | undefined, dto: CreateTicketDto) {
+  async createTicket(
+    tenantId: string,
+    actorUserId: string | null | undefined,
+    dto: CreateTicketDto,
+    /** routingReason: why the caller already picked dto.departmentId (e.g. email routing), noted on the ticket */
+    opts: { routingReason?: string } = {},
+  ) {
     // Load policy for intake permission checks
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
 
@@ -172,10 +179,6 @@ export class TicketsService {
     }
 
     const ticketNumber = await this.generateTicketNumber(tenantId);
-    // Deadline depends on priority (company SLA settings), e.g. Critical 4h, Low 5 days
-    const priority = dto.priority ?? 'MEDIUM';
-    const tolerableOpenDays = slaDays(slaHoursFor(policy, priority));
-    const dueAt = computeDueAt(new Date(), policy, priority);
 
     // Validate foreign keys exist in this tenant
     if (dto.raisedForCustomerId) {
@@ -206,12 +209,42 @@ export class TicketsService {
       if (!dept) throw new NotFoundException(`Department not found`);
     }
 
+    let assetProductId: string | null = null;
     if (dto.customerAssetId) {
       const asset = await this.prisma.customerAsset.findFirst({
         where: { id: dto.customerAssetId, tenantId, deletedAt: null },
       });
       if (!asset) throw new NotFoundException(`Asset not found`);
+      assetProductId = (asset as any).productId ?? null;
     }
+
+    // Automatic ticket flow: pick the department (and priority, unless someone chose it) from
+    // what was written. Every automatic decision is explained to staff in an internal note.
+    let departmentId = dto.departmentId;
+    let priority = dto.priority;
+    const autoNotes: string[] = [];
+    if (dto.departmentId && opts.routingReason) autoNotes.push(`Auto-routed ${opts.routingReason}.`);
+    if ((policy?.autoRouting ?? true) && (!departmentId || !priority)) {
+      try {
+        const { departments, products } = await loadRoutingData(this.prisma as any, tenantId);
+        const c = classifyTicket({ title: dto.title, description: dto.description, productId: assetProductId }, departments, products);
+        if (!departmentId && c.departmentId) {
+          departmentId = c.departmentId;
+          autoNotes.push(`Auto-routed to ${c.departmentName}: ${c.reason}.`);
+        }
+        if (!priority && c.priorityReason) {
+          priority = c.priority;
+          autoNotes.push(`Priority set to ${c.priority} (customer wrote ${c.priorityReason}).`);
+        }
+      } catch (err) {
+        this.logger.warn(`Ticket classification failed for tenant ${tenantId}: ${err}`);
+      }
+    }
+    priority = priority ?? 'MEDIUM';
+
+    // Deadline depends on priority (company SLA settings), e.g. Critical 4h, Low 5 days
+    const tolerableOpenDays = slaDays(slaHoursFor(policy, priority));
+    const dueAt = computeDueAt(new Date(), policy, priority);
 
     if (dto.assignedToUserId) {
       await this.assignmentService.validateAssignee(tenantId, dto.assignedToUserId);
@@ -228,14 +261,14 @@ export class TicketsService {
           title: dto.title,
           description: dto.description,
           status: initialStatus,
-          priority: (dto.priority ?? 'MEDIUM') as any,
+          priority: priority as any,
           raisedBy: (dto.raisedBy ?? 'EMPLOYEE') as any,
           source: dto.source || 'PORTAL',
           raisedByUserId: (actorUserId && actorUserId.length > 0) ? actorUserId : null,
           raisedForCustomerId: dto.raisedForCustomerId,
           customerBranchId: dto.customerBranchId,
           customerContactId: dto.customerContactId,
-          departmentId: dto.departmentId,
+          departmentId,
           customerAssetId: dto.customerAssetId,
           category: dto.category?.trim().toLowerCase() || undefined,
           assignedToUserId: dto.assignedToUserId,
@@ -253,9 +286,22 @@ export class TicketsService {
           eventType: TicketEventType.CREATED,
           actorUserId: (actorUserId && actorUserId.length > 0) ? actorUserId : null,
           newStatus: 'OPEN',
-          metadata: { ticketNumber, title: dto.title, priority: dto.priority ?? 'MEDIUM', source: dto.source || 'PORTAL' },
+          metadata: { ticketNumber, title: dto.title, priority, source: dto.source || 'PORTAL' },
         },
       });
+
+      if (autoNotes.length > 0) {
+        await tx.ticketTimeline.create({
+          data: {
+            tenantId,
+            ticketId: created.id,
+            eventType: TicketEventType.NOTE_ADDED,
+            note: autoNotes.join(' '),
+            visibility: 'INTERNAL',
+            metadata: { automated: true, autoRouting: true },
+          },
+        });
+      }
 
       // If pre-assigned, create assignment record and ASSIGNED event
       if (dto.assignedToUserId) {
@@ -265,7 +311,7 @@ export class TicketsService {
             ticketId: created.id,
             assignedToUserId: dto.assignedToUserId,
             assignedByUserId: actorUserId,
-            departmentId: dto.departmentId,
+            departmentId,
             isActive: true,
           },
         });

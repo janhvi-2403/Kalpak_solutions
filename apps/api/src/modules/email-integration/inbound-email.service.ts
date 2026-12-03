@@ -374,6 +374,7 @@ export class InboundEmailService {
       // ───────────────────────────────────────────────────────────────────────
       let routedDepartmentId: string | undefined;
       let ticketPriority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' = 'MEDIUM';
+      let routingReason: string | undefined;
 
       if (emailConfig.autoRoute) {
         const routing = await this.routingService.routeInboundEmail(
@@ -383,6 +384,7 @@ export class InboundEmailService {
         );
         routedDepartmentId = routing.departmentId;
         ticketPriority = routing.priority;
+        if (routing.departmentId) routingReason = `to ${routing.departmentName}: ${routing.reason}`;
       }
 
       // ───────────────────────────────────────────────────────────────────────
@@ -396,7 +398,7 @@ export class InboundEmailService {
         raisedForCustomerId: customer.id,
         departmentId: routedDepartmentId,
         source: 'EMAIL',
-      });
+      }, { routingReason });
 
       this.logger.log(
         `[InboundEmail] Created ticket #${createdTicket.ticketNumber} (${createdTicket.id}) for tenant '${tenant.name}' [Source: EMAIL, Priority: ${ticketPriority}]`

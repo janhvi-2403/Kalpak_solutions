@@ -34,7 +34,7 @@ export class CreateTicketDto {
   @ApiPropertyOptional({ enum: ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'], default: 'MEDIUM' })
   @IsOptional()
   @IsEnum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
-  priority?: string = 'MEDIUM';
+  priority?: string;
 
   @ApiPropertyOptional({ enum: ['CUSTOMER', 'EMPLOYEE'], default: 'EMPLOYEE' })
   @IsOptional()

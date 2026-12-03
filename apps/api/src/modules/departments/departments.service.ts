@@ -13,6 +13,16 @@ import {
 import { AuditEventType } from '@kalpak/types';
 import { Prisma } from '@prisma/client';
 
+/** Trimmed, lower-case, de-duplicated routing keywords (max 50). */
+function cleanKeywords(list: string[] | undefined): string[] {
+  const seen = new Set<string>();
+  for (const k of list ?? []) {
+    const v = String(k).trim().toLowerCase().replace(/\s+/g, ' ');
+    if (v.length >= 2 && v.length <= 60) seen.add(v);
+  }
+  return [...seen].slice(0, 50);
+}
+
 @Injectable()
 export class DepartmentsService {
   constructor(
@@ -82,6 +92,7 @@ export class DepartmentsService {
       isActive: d.isActive,
       headUserId: d.headUserId,
       headUser: d.headUser,
+      routingKeywords: d.routingKeywords ?? [],
       pocUserId: d.pocUserId,
       poc: {
         name: d.pocName || d.pocUser?.fullName || null,
@@ -367,6 +378,7 @@ export class DepartmentsService {
         pocEmail: dto.pocEmail?.trim().toLowerCase() || null,
         pocPhone: dto.pocPhone?.trim() || null,
         pocUserId: dto.pocUserId || null,
+        routingKeywords: cleanKeywords(dto.routingKeywords),
         isActive: dto.isActive !== undefined ? dto.isActive : true,
       },
       include: {
@@ -445,6 +457,7 @@ export class DepartmentsService {
         pocEmail: dto.pocEmail !== undefined ? (dto.pocEmail ? dto.pocEmail.trim().toLowerCase() : null) : undefined,
         pocPhone: dto.pocPhone !== undefined ? (dto.pocPhone ? dto.pocPhone.trim() : null) : undefined,
         pocUserId: dto.pocUserId !== undefined ? dto.pocUserId : undefined,
+        routingKeywords: dto.routingKeywords !== undefined ? cleanKeywords(dto.routingKeywords) : undefined,
         isActive: dto.isActive !== undefined ? dto.isActive : undefined,
       },
       include: {

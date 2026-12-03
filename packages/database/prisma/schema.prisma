@@ -298,6 +298,8 @@ model TenantPolicy {
   escalateAdminsAfterHours Int?             @map("escalate_admins_after_hours")
   /// Super admin per-company feature switches, e.g. {"whatsappNotifications": true}; override the plan
   featureOverrides         Json             @default("{}") @map("feature_overrides")
+  /// Automatic ticket flow: sort new tickets into a department and set priority from what was written
+  autoRouting              Boolean          @default(true) @map("auto_routing")
   defaultDepartmentId   String?             @map("default_department_id") @db.Uuid
   subscriptionStartsAt  DateTime            @default(now()) @map("subscription_starts_at") @db.Timestamptz(6)
   subscriptionEndsAt    DateTime?           @map("subscription_ends_at") @db.Timestamptz(6)
@@ -323,6 +325,8 @@ model Department {
   pocEmail          String?                         @map("poc_email") @db.VarChar(255)
   pocPhone          String?                         @map("poc_phone") @db.VarChar(30)
   pocUserId         String?                         @map("poc_user_id") @db.Uuid
+  /// Words that send a new ticket here automatically, e.g. ["vfd", "tripping"]
+  routingKeywords   String[]                        @default([]) @map("routing_keywords")
   headUser          User?                           @relation("DepartmentHead", fields: [headUserId], references: [id])
   pocUser           User?                           @relation("DepartmentPoc", fields: [pocUserId], references: [id])
   tenant            Tenant                          @relation(fields: [tenantId], references: [id], onDelete: Cascade)

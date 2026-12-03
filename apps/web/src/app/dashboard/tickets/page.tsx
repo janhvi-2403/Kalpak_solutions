@@ -117,7 +117,7 @@ export default function TicketsPage() {
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('');
-  const [priority, setPriority] = useState('MEDIUM');
+  const [priority, setPriority] = useState('');
   const [selectedDeptId, setSelectedDeptId] = useState('');
   const [selectedCustomerId, setSelectedCustomerId] = useState('');
   const [selectedAssetId, setSelectedAssetId] = useState('');
@@ -249,7 +249,7 @@ export default function TicketsPage() {
       const payload = {
         title: title.trim(),
         description: description.trim(),
-        priority,
+        ...(priority ? { priority } : {}),
         ...(category.trim() ? { category: category.trim() } : {}),
         raisedBy: 'EMPLOYEE',
         ...(selectedDeptId ? { departmentId: selectedDeptId } : {}),
@@ -272,7 +272,7 @@ export default function TicketsPage() {
       setTitle('');
       setCategory('');
       setDescription('');
-      setPriority('MEDIUM');
+      setPriority('');
       setSelectedDeptId('');
       setSelectedCustomerId('');
       setSelectedAssetId('');
@@ -920,6 +920,7 @@ export default function TicketsPage() {
                 onChange={(e) => setPriority(e.target.value)}
                 className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
               >
+                <option value="">Auto (from the description)</option>
                 <option value="LOW">Low</option>
                 <option value="MEDIUM">Medium (Standard SLA)</option>
                 <option value="HIGH">High (Urgent Attention)</option>

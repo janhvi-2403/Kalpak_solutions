@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsUUID, Length, Matches, IsBoolean, IsIn, IsEmail } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsUUID, Length, Matches, IsBoolean, IsIn, IsEmail, IsArray, ArrayMaxSize, MaxLength } from 'class-validator';
 
 export class CreateDepartmentDto {
   @IsString()
@@ -40,6 +40,14 @@ export class CreateDepartmentDto {
   @IsUUID()
   @IsOptional()
   pocUserId?: string | null;
+
+  /** Words that send new tickets here automatically, e.g. "vfd", "tripping" */
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  routingKeywords?: string[];
 
   @IsBoolean()
   @IsOptional()
@@ -86,6 +94,14 @@ export class UpdateDepartmentDto {
   @IsUUID()
   @IsOptional()
   pocUserId?: string | null;
+
+  /** Words that send new tickets here automatically, e.g. "vfd", "tripping" */
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  routingKeywords?: string[];
 
   @IsBoolean()
   @IsOptional()

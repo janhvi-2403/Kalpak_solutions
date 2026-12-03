@@ -423,7 +423,8 @@ describe('Real Inbound Email Integration & Tenant Isolation Test Suite', () => {
           departmentId: itDept.id,
           priority: 'HIGH',
           raisedBy: 'CUSTOMER',
-        })
+        }),
+        { routingReason: expect.stringContaining('wifi') }
       );
     });
   });

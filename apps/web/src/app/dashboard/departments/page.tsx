@@ -39,6 +39,10 @@ import {
 
 // ==================== Interfaces ====================
 
+/** "VFD, tripping ,plc" → ["vfd", "tripping", "plc"] */
+const parseKeywords = (text: string) =>
+  [...new Set(text.split(',').map((k) => k.trim().toLowerCase()).filter((k) => k.length >= 2))].slice(0, 50);
+
 interface DepartmentListItem {
   id: string;
   name: string;
@@ -58,6 +62,7 @@ interface DepartmentListItem {
     phone?: string | null;
     userId?: string | null;
   };
+  routingKeywords?: string[];
   totalTickets: number;
   createdAt: string;
   updatedAt: string;
@@ -152,6 +157,7 @@ export default function DepartmentsPage() {
   const [formName, setFormName] = useState('');
   const [formCode, setFormCode] = useState('');
   const [formDescription, setFormDescription] = useState('');
+  const [formKeywords, setFormKeywords] = useState('');
   const [formHeadUserId, setFormHeadUserId] = useState('');
   const [formPocName, setFormPocName] = useState('');
   const [formPocEmail, setFormPocEmail] = useState('');
@@ -327,6 +333,7 @@ export default function DepartmentsPage() {
     setFormName('');
     setFormCode('');
     setFormDescription('');
+    setFormKeywords('');
     setFormHeadUserId('');
     setFormPocName('');
     setFormPocEmail('');
@@ -342,6 +349,7 @@ export default function DepartmentsPage() {
     setFormName(dept.name);
     setFormCode(dept.code);
     setFormDescription(dept.description || '');
+    setFormKeywords((dept.routingKeywords ?? []).join(', '));
     setFormHeadUserId(dept.headUserId || '');
     setFormPocName(dept.poc.name || '');
     setFormPocEmail(dept.poc.email || '');
@@ -369,6 +377,7 @@ export default function DepartmentsPage() {
           name: formName.trim(),
           code: formCode.trim().toUpperCase(),
           description: formDescription.trim() || undefined,
+          routingKeywords: parseKeywords(formKeywords),
           headUserId: formHeadUserId || null,
           pocName: formPocName.trim() || undefined,
           pocEmail: formPocEmail.trim() || undefined,
@@ -409,6 +418,7 @@ export default function DepartmentsPage() {
           name: formName.trim(),
           code: formCode.trim().toUpperCase(),
           description: formDescription.trim() || undefined,
+          routingKeywords: parseKeywords(formKeywords),
           headUserId: formHeadUserId || null,
           pocName: formPocName.trim() || null,
           pocEmail: formPocEmail.trim() || null,
@@ -1342,6 +1352,22 @@ export default function DepartmentsPage() {
             />
           </div>
 
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Auto-routing keywords
+            </label>
+            <input
+              value={formKeywords}
+              onChange={(e) => setFormKeywords(e.target.value)}
+              placeholder="e.g. vfd, tripping, plc, short circuit"
+              className="w-full text-xs rounded-lg border border-slate-200 p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Comma-separated. New tickets mentioning these words come to this department automatically
+              (when automatic ticket flow is on in Settings).
+            </p>
+          </div>
+
           {/* Department Head Selector */}
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -1477,6 +1503,22 @@ export default function DepartmentsPage() {
               rows={2}
               className="w-full text-xs rounded-lg border border-slate-200 p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Auto-routing keywords
+            </label>
+            <input
+              value={formKeywords}
+              onChange={(e) => setFormKeywords(e.target.value)}
+              placeholder="e.g. vfd, tripping, plc, short circuit"
+              className="w-full text-xs rounded-lg border border-slate-200 p-2.5 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Comma-separated. New tickets mentioning these words come to this department automatically
+              (when automatic ticket flow is on in Settings).
+            </p>
           </div>
 
           {/* Department Head Selector */}

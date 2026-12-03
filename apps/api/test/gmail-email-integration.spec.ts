@@ -297,7 +297,8 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
           source: 'EMAIL',
           raisedBy: 'CUSTOMER',
           raisedForCustomerId: 'cust-rahul-uuid',
-        })
+        }),
+        expect.anything()
       );
 
       // Verify real acknowledgement email was sent via Gmail API
@@ -682,6 +683,7 @@ describe('Gmail API & Google OAuth 2.0 Email-to-Ticket Test Suite', () => {
       expect(mockTicketsService.createTicket).toHaveBeenCalledWith(
         TENANT_A_ID,
         null,
+        expect.anything(),
         expect.anything()
       );
       expect(mockTicketsService.createTicket).not.toHaveBeenCalledWith(

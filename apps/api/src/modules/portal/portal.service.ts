@@ -15,7 +15,6 @@ import {
   PortalTicketDetail,
   PortalAsset,
   TicketRaisedByEnum,
-  TicketPriorityEnum,
 } from '@kalpak/types';
 
 @Injectable()
@@ -402,7 +401,7 @@ export class PortalService {
     return this.ticketsService.createTicket(tenantId, userId, {
       title: dto.title,
       description: dto.description,
-      priority: dto.priority || TicketPriorityEnum.MEDIUM,
+      priority: dto.priority || undefined,
       raisedBy: TicketRaisedByEnum.CUSTOMER,
       raisedForCustomerId: customer.id,
       customerAssetId: dto.customerAssetId,

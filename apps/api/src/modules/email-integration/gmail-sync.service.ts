@@ -545,6 +545,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
             // Determine Department and Priority
             let departmentId = emailConfig?.defaultDepartmentId || undefined;
             let priority: TicketPriority = emailConfig?.defaultPriority || TicketPriority.MEDIUM;
+            let routingReason: string | undefined;
 
             if (emailConfig?.autoRoute) {
               try {
@@ -553,7 +554,10 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
                   msg.subject,
                   msg.bodyText
                 );
-                if (routing.departmentId) departmentId = routing.departmentId;
+                if (routing.departmentId) {
+                  departmentId = routing.departmentId;
+                  routingReason = `to ${routing.departmentName}: ${routing.reason}`;
+                }
                 if (routing.priority) priority = routing.priority as TicketPriority;
               } catch (routeErr) {
                 this.logger.warn(`Auto-route error, using default: ${routeErr}`);
@@ -569,7 +573,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
               raisedForCustomerId: customer.id,
               departmentId,
               source: 'EMAIL',
-            });
+            }, { routingReason });
 
             this.logger.log(
               `[GmailSync] Created ticket #${createdTicket.ticketNumber} for customer ${customer.email} from email '${msg.subject}'`

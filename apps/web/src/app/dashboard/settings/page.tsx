@@ -52,6 +52,7 @@ interface TenantPolicy {
   slaHoursMedium?: number;
   slaHoursLow?: number;
   escalationEnabled?: boolean;
+  autoRouting?: boolean;
   escalateHeadAfterHours?: number | null;
   escalateAdminsAfterHours?: number | null;
   notificationChannels: string;
@@ -88,6 +89,7 @@ export default function SettingsPage() {
   const lockedUnlessCurrent = (allowed: boolean, isCurrent: boolean) => !allowed && !isCurrent;
   // Overdue escalation: '' = automatic (based on each priority's deadline)
   const [escalationEnabled, setEscalationEnabled] = useState(true);
+  const [autoRouting, setAutoRouting] = useState(true);
   const [escHeadHours, setEscHeadHours] = useState('');
   const [escAdminHours, setEscAdminHours] = useState('');
   const [notificationChannels, setNotificationChannels] = useState('BOTH');
@@ -134,6 +136,7 @@ export default function SettingsPage() {
         low: data.slaHoursLow ?? 120,
       });
       setEscalationEnabled(data.escalationEnabled ?? true);
+      setAutoRouting(data.autoRouting ?? true);
       setEscHeadHours(data.escalateHeadAfterHours ? String(data.escalateHeadAfterHours) : '');
       setEscAdminHours(data.escalateAdminsAfterHours ? String(data.escalateAdminsAfterHours) : '');
       setNotificationChannels(data.notificationChannels);
@@ -285,6 +288,7 @@ export default function SettingsPage() {
           slaHoursMedium: Number(slaHours.medium),
           slaHoursLow: Number(slaHours.low),
           escalationEnabled,
+          autoRouting,
           escalateHeadAfterHours: escHeadHours ? Number(escHeadHours) : null,
           escalateAdminsAfterHours: escAdminHours ? Number(escAdminHours) : null,
           // Legacy whole-day threshold used by aging reports: follows the Medium deadline
@@ -473,6 +477,58 @@ export default function SettingsPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900">Ticket flow</p>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoRouting(false);
+                        setAssignmentStrategy('MANUAL_DEPT_HEAD');
+                      }}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                        !autoRouting && assignmentStrategy === 'MANUAL_DEPT_HEAD' ? 'bg-slate-900 text-white' : 'bg-white text-slate-700 border border-slate-300'
+                      }`}
+                    >
+                      Manual
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoRouting(true);
+                        if (can('autoAssignment')) setAssignmentStrategy('AUTO_SKILLS');
+                      }}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                        autoRouting && assignmentStrategy !== 'MANUAL_DEPT_HEAD' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-700 border border-slate-300'
+                      }`}
+                    >
+                      Fully automatic
+                    </button>
+                  </div>
+                </div>
+                <label className="flex items-start gap-2 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={autoRouting}
+                    onChange={(e) => setAutoRouting(e.target.checked)}
+                    className="mt-0.5 accent-indigo-600"
+                  />
+                  <span>
+                    <span className="font-medium">Sort new tickets automatically</span>
+                    <span className="block text-xs text-slate-500">
+                      Every new ticket (email, portal, chat, staff) goes to the right department based on its product,
+                      product names, your department keywords (set on the Departments page) and common words. Urgent
+                      words such as &ldquo;production stopped&rdquo; raise the priority unless someone chose it. Each
+                      decision is explained to staff in an internal note on the ticket.
+                    </span>
+                  </span>
+                </label>
+                <p className="text-xs text-slate-500">
+                  Fully automatic = sort automatically + assign to the best engineer (choose the method below).
+                </p>
+              </div>
+
               <Select
                 id="assign-strategy"
                 label="Dispatch / Allocation Strategy"

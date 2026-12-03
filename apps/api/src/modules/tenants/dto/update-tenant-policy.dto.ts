@@ -67,6 +67,11 @@ export class UpdateTenantPolicyDto {
   @Max(2160)
   slaHoursLow?: number;
 
+  /** Automatic ticket flow: sort new tickets into a department and set priority from their text */
+  @IsOptional()
+  @IsBoolean()
+  autoRouting?: boolean;
+
   /** Off = overdue tickets only remind the assignee (no department head / admin escalation) */
   @IsOptional()
   @IsBoolean()
