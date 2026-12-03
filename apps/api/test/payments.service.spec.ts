@@ -48,6 +48,10 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
       },
       tenantPolicy: {
         upsert: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      tenantMembership: {
+        count: jest.fn().mockResolvedValue(1),
       },
       auditEvent: {
         create: jest.fn(),
@@ -415,7 +419,7 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     // Tenant plan/status is NOT updated to ACTIVE during createOrder
     expect(prismaMock.tenant.update).not.toHaveBeenCalled();
   });
-  it('10. unlocks the new plan immediately after payment (clears the feature cache)', async () => {
+  it('10. upgrade starts now, ends the old plan and clears the feature cache', async () => {
     const entitlements = { invalidate: jest.fn() };
     const svc = new PaymentsService(prismaMock as unknown as PrismaService, entitlements as any);
     const orderId = 'order_upgrade_1';
@@ -424,17 +428,111 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     prismaMock.paymentTransaction.findUnique.mockResolvedValue({
       id: 'tx-up', tenantId: 'tenant-100', orderId, status: 'CREATED', plan: 'ENTERPRISE', billingCycle: 'ANNUAL', amount: 100, createdAt: new Date(),
     });
-    prismaMock.paymentTransaction.update.mockResolvedValue({ id: 'tx-up' });
     prismaMock.subscription.findFirst
-      .mockResolvedValueOnce({ id: 'sub-pro', plan: 'PROFESSIONAL', endsAt: new Date(Date.now() + 86400000 * 100) })
-      .mockResolvedValueOnce({ id: 'sub-pending', metadata: {} });
-    prismaMock.subscription.update.mockResolvedValue({ id: 'sub-pending', status: 'ACTIVE', startsAt: new Date(), endsAt: new Date() });
+      .mockResolvedValueOnce({ id: 'sub-pro', plan: 'PROFESSIONAL', startsAt: new Date(Date.now() - 86400000), endsAt: new Date(Date.now() + 86400000 * 100) }) // current
+      .mockResolvedValueOnce(null) // nothing scheduled
+      .mockResolvedValueOnce({ id: 'sub-pending', metadata: {} }); // this order
+    prismaMock.subscription.update.mockImplementation(async ({ data }: any) => ({ id: 'sub-pending', ...data }));
 
     const r = await svc.verifyPayment('admin-user-1', 'tenant-100', { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: sig });
 
+    expect(r).toMatchObject({ scheduled: false, status: 'ACTIVE' });
     expect(r.message).toContain('Enterprise plan is now active');
-    expect(prismaMock.subscription.updateMany).toHaveBeenCalledWith({ where: { tenantId: 'tenant-100', status: 'ACTIVE' }, data: { status: 'EXPIRED' } });
+    expect(prismaMock.subscription.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ tenantId: 'tenant-100', status: 'ACTIVE' }), data: { status: 'EXPIRED' } }),
+    );
+    expect(prismaMock.tenantPolicy.upsert).toHaveBeenCalledWith(expect.objectContaining({ update: expect.objectContaining({ maxUsersQuota: 9999 }) }));
     expect(entitlements.invalidate).toHaveBeenCalledWith('tenant-100');
+  });
+
+  it('10b. a lower plan is paid now but starts when the current plan ends', async () => {
+    const orderId = 'order_down_1';
+    const paymentId = 'pay_down_1';
+    const sig = crypto.createHmac('sha256', TEST_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex');
+    const currentEnd = new Date(Date.now() + 86400000 * 20);
+    prismaMock.paymentTransaction.findUnique.mockResolvedValue({
+      id: 'tx-down', tenantId: 'tenant-100', orderId, status: 'CREATED', plan: 'STARTER', billingCycle: 'MONTHLY', amount: 3539, createdAt: new Date(),
+    });
+    prismaMock.subscription.findFirst
+      .mockResolvedValueOnce({ id: 'sub-pro', plan: 'PROFESSIONAL', startsAt: new Date(), endsAt: currentEnd })
+      .mockResolvedValueOnce({ id: 'sub-pending', metadata: {} });
+    prismaMock.subscription.update.mockImplementation(async ({ data }: any) => ({ id: 'sub-pending', ...data }));
+
+    const r = await service.verifyPayment('admin-user-1', 'tenant-100', { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: sig });
+
+    expect(r).toMatchObject({ scheduled: true, status: 'SCHEDULED', startsAt: currentEnd.toISOString() });
+    expect(r.message).toContain('Starter plan starts on');
+    expect(prismaMock.subscription.updateMany).not.toHaveBeenCalled(); // current plan keeps running
+    expect(prismaMock.tenantPolicy.upsert).not.toHaveBeenCalled();
+  });
+
+  describe('quote (price of a plan change)', () => {
+    const now = new Date('2027-01-01T00:00:00Z');
+    const pro = {
+      id: 'sub-pro',
+      plan: 'PROFESSIONAL',
+      amount: 67188 + 12094,
+      taxAmount: 12094,
+      startsAt: new Date('2026-07-01T00:00:00Z'),
+      endsAt: new Date('2027-07-01T00:00:00Z'),
+      billingCycle: 'ANNUAL',
+    };
+
+    it('credits the unused part of the current plan on upgrade', async () => {
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(null);
+      const q = await service.quote('tenant-100', 'ENTERPRISE', 'ANNUAL', now);
+      expect(q.type).toBe('UPGRADE');
+      expect(q.startsNow).toBe(true);
+      // 181 of 365 days left of ₹67,188
+      expect(q.credit).toBe(Math.floor((67188 * 181) / 365));
+      expect(q.baseAmount).toBe(143988 - q.credit);
+      expect(q.totalAmount).toBe(q.baseAmount + Math.round(q.baseAmount * 0.18));
+      expect(q.blockedReason).toBeNull();
+    });
+
+    it('asks for yearly billing when the credit is more than a monthly upgrade', async () => {
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(null);
+      const q = await service.quote('tenant-100', 'ENTERPRISE', 'MONTHLY', now);
+      expect(q.blockedReason).toMatch(/Choose yearly billing/);
+    });
+
+    it('a lower plan or the same plan starts when the current plan ends, at full price', async () => {
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(null);
+      const q = await service.quote('tenant-100', 'STARTER', 'MONTHLY', now);
+      expect(q).toMatchObject({ type: 'DOWNGRADE', startsNow: false, startsAt: pro.endsAt.toISOString(), credit: 0, baseAmount: 2999 });
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(null);
+      expect((await service.quote('tenant-100', 'PROFESSIONAL', 'MONTHLY', now)).type).toBe('RENEWAL');
+    });
+
+    it('employees must fit the lower plan', async () => {
+      prismaMock.tenantMembership.count.mockResolvedValue(12);
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(null);
+      const q = await service.quote('tenant-100', 'STARTER', 'ANNUAL', now);
+      expect(q.blockedReason).toBe('Starter allows 5 employees and you have 12. Deactivate 7 employees first.');
+    });
+
+    it('only one future plan at a time', async () => {
+      const later = { plan: 'STARTER', billingCycle: 'MONTHLY', startsAt: pro.endsAt };
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(later);
+      const q = await service.quote('tenant-100', 'PROFESSIONAL', 'ANNUAL', now);
+      expect(q.blockedReason).toMatch(/already paid and starts on/);
+    });
+
+    it('a company with no paid plan pays full price and starts now', async () => {
+      prismaMock.subscription.findFirst.mockResolvedValue(null);
+      const q = await service.quote('tenant-100', 'PROFESSIONAL', 'MONTHLY', now);
+      expect(q).toMatchObject({ type: 'NEW', startsNow: true, credit: 0, baseAmount: 6999, totalAmount: 6999 + 1260 });
+    });
+  });
+
+  it('a paid future plan switches on once the current plan has ended', async () => {
+    const { activateDueSubscriptions } = await import('../src/core/billing/plan-schedule');
+    prismaMock.subscription.findFirst.mockResolvedValueOnce({ id: 'sub-next', plan: 'STARTER', startsAt: new Date(Date.now() - 1000), endsAt: new Date(Date.now() + 86400000) });
+    expect(await activateDueSubscriptions(prismaMock, 'tenant-100')).toBe(true);
+    expect(prismaMock.subscription.update).toHaveBeenCalledWith({ where: { id: 'sub-next' }, data: { status: 'ACTIVE' } });
+    expect(prismaMock.tenantPolicy.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ maxUsersQuota: 5 }) }));
+    prismaMock.subscription.findFirst.mockResolvedValueOnce(null);
+    expect(await activateDueSubscriptions(prismaMock, 'tenant-100')).toBe(false);
   });
 
   it('11. a late webhook for an already verified payment does not activate it again', async () => {

@@ -1,5 +1,6 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
+import { activateDueSubscriptions } from '../billing/plan-schedule';
 import { defaultFeatureFor, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
 
 export type PlanSource = 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
@@ -37,6 +38,8 @@ export class EntitlementsService {
     if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
 
     const now = new Date();
+    // A plan paid in advance starts once the previous one has ended.
+    await activateDueSubscriptions(this.prisma, tenantId, now).catch(() => false);
     const [tenant, subscription, policy] = await Promise.all([
       this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { status: true } }),
       this.prisma.subscription.findFirst({

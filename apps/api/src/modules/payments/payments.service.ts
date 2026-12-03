@@ -10,6 +10,7 @@ import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import { PrismaService } from '../../core/database/prisma.service';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
+import { activateDueSubscriptions, PLAN_RANK, PLAN_USER_LIMIT, planLabel } from '../../core/billing/plan-schedule';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 import { CreatePaymentOrderDto } from './dto/create-order.dto';
@@ -89,6 +90,186 @@ export class PaymentsService {
     return { keyId, keySecret, webhookSecret, isConfigured };
   }
 
+  /** Price of a plan: the super admin's plan record, or the built-in prices. */
+  private async priceFor(plan: string): Promise<PlanPricing> {
+    const code = String(plan).toUpperCase();
+    if (!(code in PLAN_RANK)) {
+      throw new BadRequestException(`Invalid subscription plan: '${plan}'`);
+    }
+    let pricing: any = (PLAN_PRICING as any)[code];
+    try {
+      const dbPlan = await (this.prisma as any).subscriptionPlan.findFirst({ where: { code, status: 'ACTIVE' } });
+      if (dbPlan) {
+        const limits = (dbPlan.limits as any) || {};
+        pricing = {
+          plan: dbPlan.code,
+          monthlyPrice: Number(dbPlan.monthlyPrice),
+          annualMonthlyPrice: Number(dbPlan.annualMonthlyPrice),
+          annualTotalPrice: Number(dbPlan.annualTotalPrice),
+          discountPercent: dbPlan.discountPercent,
+          maxTechnicians: limits.maxUsers === 'Unlimited' ? 9999 : Number(limits.maxUsers || PLAN_USER_LIMIT[code] || 5),
+          features: dbPlan.highlights || [],
+        };
+      }
+    } catch {}
+    if (!pricing) throw new BadRequestException(`Unsupported plan: ${plan}`);
+    return pricing;
+  }
+
+  /**
+   * What a plan change costs and when it starts. The same numbers are shown to the company
+   * before paying and charged by createOrder.
+   *
+   * - No paid plan running → NEW, starts now.
+   * - Higher plan → UPGRADE, starts now; the unused part of the current plan is credited.
+   * - Same plan (monthly or yearly) → RENEWAL, starts when the current plan ends.
+   * - Lower plan → DOWNGRADE, starts when the current plan ends; employees must fit the new limit.
+   */
+  async quote(tenantId: string, plan: string, billingCycle: 'MONTHLY' | 'ANNUAL', now = new Date()) {
+    const code = String(plan).toUpperCase();
+    const cycle = billingCycle === 'MONTHLY' ? 'MONTHLY' : 'ANNUAL';
+    const pricing = await this.priceFor(code);
+    await activateDueSubscriptions(this.prisma, tenantId, now).catch(() => false);
+
+    const [current, scheduled, employees] = await Promise.all([
+      this.prisma.subscription.findFirst({
+        where: { tenantId, status: 'ACTIVE', endsAt: { gt: now } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.subscription.findFirst({ where: { tenantId, status: 'SCHEDULED' as any }, orderBy: { startsAt: 'asc' } }),
+      this.prisma.tenantMembership.count({ where: { tenantId, user: { isActive: true } } }),
+    ]);
+
+    const price = cycle === 'ANNUAL' ? pricing.annualTotalPrice : pricing.monthlyPrice;
+    const months = cycle === 'ANNUAL' ? 12 : 1;
+    let type: 'NEW' | 'UPGRADE' | 'RENEWAL' | 'DOWNGRADE' = 'NEW';
+    if (current) {
+      const diff = (PLAN_RANK[code] ?? 0) - (PLAN_RANK[current.plan] ?? 0);
+      type = diff > 0 ? 'UPGRADE' : diff === 0 ? 'RENEWAL' : 'DOWNGRADE';
+    }
+
+    let credit = 0;
+    let startsAt = now;
+    let blockedReason: string | null = null;
+
+    if (type === 'UPGRADE' && current) {
+      const total = current.endsAt.getTime() - current.startsAt.getTime();
+      const left = current.endsAt.getTime() - now.getTime();
+      const paidBase = Math.max(0, Number(current.amount) - Number(current.taxAmount ?? 0));
+      credit = total > 0 ? Math.max(0, Math.floor((paidBase * Math.min(left, total)) / total)) : 0;
+      if (credit >= price) {
+        blockedReason = `The unused part of your current plan (₹${credit.toLocaleString('en-IN')}) is more than this price. Choose yearly billing for this upgrade.`;
+      }
+    } else if (current && (type === 'RENEWAL' || type === 'DOWNGRADE')) {
+      startsAt = current.endsAt;
+      if (scheduled) {
+        blockedReason = `${planLabel(scheduled.plan)} (${scheduled.billingCycle === 'ANNUAL' ? 'yearly' : 'monthly'}) is already paid and starts on ${scheduled.startsAt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}. You can change again after it starts.`;
+      }
+    }
+
+    const limit = pricing.maxTechnicians || PLAN_USER_LIMIT[code] || 5;
+    if (!blockedReason && limit < 9999 && employees > limit) {
+      blockedReason = `${planLabel(code)} allows ${limit} employees and you have ${employees}. Deactivate ${employees - limit} employee${employees - limit === 1 ? '' : 's'} first.`;
+    }
+
+    const endsAt = new Date(startsAt);
+    endsAt.setMonth(endsAt.getMonth() + months);
+    const payableBase = Math.max(0, price - credit);
+    const gstAmount = Math.round(payableBase * GST_RATE);
+
+    return {
+      plan: code,
+      planName: planLabel(code),
+      billingCycle: cycle,
+      type,
+      currentPlan: current?.plan ?? null,
+      price,
+      credit,
+      baseAmount: payableBase,
+      gstAmount,
+      totalAmount: payableBase + gstAmount,
+      startsNow: startsAt.getTime() === now.getTime(),
+      startsAt: startsAt.toISOString(),
+      endsAt: endsAt.toISOString(),
+      employees,
+      employeeLimit: limit >= 9999 ? null : limit,
+      blockedReason,
+    };
+  }
+
+  /**
+   * After a confirmed payment: switch the plan on now (new / upgrade) or schedule it to start
+   * when the current plan ends (renewal / other plan). Used by verify and by the webhook.
+   */
+  private async applyPaidOrder(tx: any, transaction: any, paymentId: string | null, actorId: string | null, now: Date) {
+    const months = transaction.billingCycle === 'ANNUAL' ? 12 : 1;
+    const current = await tx.subscription.findFirst({
+      where: { tenantId: transaction.tenantId, status: 'ACTIVE', endsAt: { gt: now } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const startsNow = !current || (PLAN_RANK[transaction.plan] ?? 0) > (PLAN_RANK[current.plan] ?? 0);
+    const startsAt = startsNow ? now : new Date(current.endsAt);
+    const endsAt = new Date(startsAt);
+    endsAt.setMonth(endsAt.getMonth() + months);
+    const kind = !current ? 'NEW' : startsNow ? 'UPGRADE' : transaction.plan === current.plan ? 'RENEWAL' : 'DOWNGRADE';
+
+    if (startsNow) {
+      await tx.subscription.updateMany({
+        where: { tenantId: transaction.tenantId, status: 'ACTIVE', NOT: { gatewayOrderId: transaction.orderId } },
+        data: { status: 'EXPIRED' },
+      });
+      // A plan already paid for later now starts after the new period instead.
+      const later = await tx.subscription.findFirst({ where: { tenantId: transaction.tenantId, status: 'SCHEDULED' } });
+      if (later) {
+        const laterEnd = new Date(endsAt);
+        laterEnd.setMonth(laterEnd.getMonth() + (later.billingCycle === 'ANNUAL' ? 12 : 1));
+        await tx.subscription.update({ where: { id: later.id }, data: { startsAt: endsAt, endsAt: laterEnd } });
+      }
+    }
+
+    const data = {
+      status: startsNow ? 'ACTIVE' : 'SCHEDULED',
+      startsAt,
+      endsAt,
+      gatewayPaymentId: paymentId,
+    };
+    const existing = await tx.subscription.findFirst({
+      where: { tenantId: transaction.tenantId, gatewayOrderId: transaction.orderId },
+      orderBy: { createdAt: 'desc' },
+    });
+    const meta = { paidAt: now.toISOString(), paidByUserId: actorId, type: kind };
+    const sub = existing
+      ? await tx.subscription.update({
+          where: { id: existing.id },
+          data: { ...data, metadata: { ...((existing.metadata as any) || {}), ...meta } },
+        })
+      : await tx.subscription.create({
+          data: {
+            ...data,
+            tenantId: transaction.tenantId,
+            plan: transaction.plan,
+            billingCycle: transaction.billingCycle,
+            amount: transaction.amount,
+            taxAmount: Math.round((Number(transaction.amount) * 0.18) / 1.18),
+            currency: 'INR',
+            gatewayOrderId: transaction.orderId,
+            metadata: meta,
+          },
+        });
+
+    await tx.tenant.update({ where: { id: transaction.tenantId }, data: { status: 'ACTIVE' } });
+    if (startsNow) {
+      const limit = PLAN_USER_LIMIT[transaction.plan] ?? 5;
+      await tx.tenantPolicy.upsert({
+        where: { tenantId: transaction.tenantId },
+        create: { tenantId: transaction.tenantId, subscriptionStartsAt: startsAt, subscriptionEndsAt: endsAt, maxUsersQuota: limit },
+        update: { subscriptionStartsAt: startsAt, subscriptionEndsAt: endsAt, maxUsersQuota: limit },
+      });
+    }
+    return { sub, startsNow, startsAt, endsAt, kind };
+  }
+
+
   /**
    * 1. Validate security, calculate price + GST, create REAL Razorpay Order & Pending Subscription
    */
@@ -129,38 +310,12 @@ export class PaymentsService {
       throw new ForbiddenException('Only a Client Administrator or Owner can manage subscriptions.');
     }
 
-    // B. Server-side price calculation (ground truth from Database or canonical fallback)
-    const planUpper = String(dto.plan).toUpperCase();
-    if (!['STARTER', 'PROFESSIONAL', 'ENTERPRISE'].includes(planUpper)) {
-      throw new BadRequestException(`Invalid subscription plan: '${dto.plan}'`);
-    }
-    const fallbackTier: PlanTier = planUpper as PlanTier;
-    let pricing: any = (PLAN_PRICING as any)[fallbackTier];
-    try {
-      const dbPlan = await (this.prisma as any).subscriptionPlan.findFirst({
-        where: { code: String(dto.plan).toUpperCase(), status: 'ACTIVE' },
-      });
-      if (dbPlan) {
-        const limits = (dbPlan.limits as any) || {};
-        pricing = {
-          plan: dbPlan.code,
-          monthlyPrice: Number(dbPlan.monthlyPrice),
-          annualMonthlyPrice: Number(dbPlan.annualMonthlyPrice),
-          annualTotalPrice: Number(dbPlan.annualTotalPrice),
-          discountPercent: dbPlan.discountPercent,
-          maxTechnicians: limits.maxUsers === 'Unlimited' ? 9999 : Number(limits.maxUsers || 5),
-          features: dbPlan.highlights || [],
-        };
-      }
-    } catch {}
-
-    if (!pricing) {
-      throw new BadRequestException(`Unsupported plan: ${dto.plan}`);
-    }
-
-    const baseAmount = dto.billingCycle === 'ANNUAL' ? pricing.annualTotalPrice : pricing.monthlyPrice;
-    const gstAmount = Math.round(baseAmount * GST_RATE);
-    const totalAmount = baseAmount + gstAmount; // in INR
+    // B. Server-side price (same calculation the company saw before paying)
+    const quote = await this.quote(tenantId, dto.plan, dto.billingCycle);
+    if (quote.blockedReason) throw new BadRequestException(quote.blockedReason);
+    const baseAmount = quote.baseAmount;
+    const gstAmount = quote.gstAmount;
+    const totalAmount = quote.totalAmount; // in INR
     const totalAmountInPaise = totalAmount * 100; // Razorpay requires paise
 
     // C. Fetch user details for Razorpay prefill
@@ -241,6 +396,7 @@ export class PaymentsService {
             baseAmount,
             gstAmount,
             gstin: dto.gstin || null,
+            change: { type: quote.type, credit: quote.credit, price: quote.price },
           },
         },
       });
@@ -262,6 +418,7 @@ export class PaymentsService {
             baseAmount,
             gstAmount,
             gstin: dto.gstin || null,
+            change: { type: quote.type, credit: quote.credit, price: quote.price },
             billingAddress: dto.billingAddress ? { ...dto.billingAddress } : null,
             ip: userIp || null,
           } as any,
@@ -282,8 +439,9 @@ export class PaymentsService {
       gstAmount,
       currency: 'INR',
       keyId,
-      plan: dto.plan,
+      plan: quote.plan,
       billingCycle: dto.billingCycle,
+      change: quote,
       companyName: tenant.name,
       customerEmail: user?.email || '',
       customerPhone: user?.phoneNumber || tenant.policy?.notificationChannels || '',
@@ -365,31 +523,10 @@ export class PaymentsService {
       throw new BadRequestException('Payment verification failed: Invalid transaction signature.');
     }
 
-    // D. Calculate subscription timeframe
+    // D. Switch the plan on (or schedule it) atomically
     const now = new Date();
-    const durationMonths = transaction.billingCycle === 'ANNUAL' ? 12 : 1;
-
-    // Check if there is an existing active subscription that hasn't expired yet for renewal extension
-    const existingActiveSub = await this.prisma.subscription.findFirst({
-      where: {
-        tenantId,
-        status: 'ACTIVE',
-        endsAt: { gt: now },
-      },
-      orderBy: { endsAt: 'desc' },
-    });
-
-    const isRenewal = !!existingActiveSub && existingActiveSub.plan === transaction.plan;
-    const baseStartDate = isRenewal ? new Date(existingActiveSub.endsAt) : new Date(now);
-    const endsAt = new Date(baseStartDate);
-    endsAt.setMonth(endsAt.getMonth() + durationMonths);
-
-    const planLimits = PLAN_PRICING[transaction.plan];
-
-    // D. Perform atomic activation in database transaction
-    const [, subscription] = await this.prisma.$transaction(async (tx) => {
-      // 1. Update Payment Transaction to CAPTURED
-      const uTx = await tx.paymentTransaction.update({
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.paymentTransaction.update({
         where: { id: transaction.id },
         data: {
           status: 'CAPTURED',
@@ -397,125 +534,50 @@ export class PaymentsService {
           signature: dto.razorpay_signature,
         },
       });
-
-      // If upgrading to a different tier, expire earlier active subscriptions
-      if (!isRenewal) {
-        await tx.subscription.updateMany({
-          where: { tenantId, status: 'ACTIVE' },
-          data: { status: 'EXPIRED' },
-        });
-      }
-
-      // 2. Find latest pending subscription or create new active subscription
-      const existingSub = await tx.subscription.findFirst({
-        where: { tenantId, gatewayOrderId: dto.razorpay_order_id },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      let sub;
-      if (existingSub) {
-        sub = await tx.subscription.update({
-          where: { id: existingSub.id },
-          data: {
-            status: 'ACTIVE',
-            startsAt: isRenewal ? baseStartDate : now,
-            endsAt,
-            gatewayPaymentId: dto.razorpay_payment_id,
-            metadata: {
-              ...(typeof existingSub.metadata === 'object' && existingSub.metadata !== null
-                ? existingSub.metadata
-                : {}),
-              verifiedByUserId: userId,
-              verifiedAt: now.toISOString(),
-              type: isRenewal ? 'RENEWAL' : 'PURCHASE_OR_UPGRADE',
-            },
-          },
-        });
-      } else {
-        sub = await tx.subscription.create({
-          data: {
-            tenantId,
-            plan: transaction.plan,
-            billingCycle: transaction.billingCycle,
-            status: 'ACTIVE',
-            amount: transaction.amount,
-            taxAmount: Math.round(Number(transaction.amount) * 0.18 / 1.18),
-            currency: 'INR',
-            startsAt: isRenewal ? baseStartDate : now,
-            endsAt,
-            gatewayOrderId: dto.razorpay_order_id,
-            gatewayPaymentId: dto.razorpay_payment_id,
-            metadata: {
-              purchasedByUserId: userId,
-              verifiedAt: now.toISOString(),
-              type: isRenewal ? 'RENEWAL' : 'PURCHASE_OR_UPGRADE',
-            },
-          },
-        });
-      }
-
-      // 3. Activate Tenant Status
-      await tx.tenant.update({
-        where: { id: tenantId },
-        data: {
-          status: 'ACTIVE',
-        },
-      });
-
-      // 4. Update Tenant Policy subscription dates and limits
-      await tx.tenantPolicy.upsert({
-        where: { tenantId },
-        create: {
-          tenantId,
-          subscriptionStartsAt: now,
-          subscriptionEndsAt: endsAt,
-          maxUsersQuota: planLimits.maxTechnicians,
-        },
-        update: {
-          subscriptionStartsAt: now,
-          subscriptionEndsAt: endsAt,
-          maxUsersQuota: planLimits.maxTechnicians,
-        },
-      });
-
-      // 5. Create immutable audit event
+      const applied = await this.applyPaidOrder(tx, transaction, dto.razorpay_payment_id, userId, now);
       await tx.auditEvent.create({
         data: {
           tenantId,
           actorId: userId,
           eventType: 'SUBSCRIPTION_PURCHASED',
           resourceType: 'Subscription',
-          resourceId: sub.id,
+          resourceId: applied.sub.id,
           action: 'PURCHASE',
           metadata: {
             plan: transaction.plan,
             billingCycle: transaction.billingCycle,
+            change: applied.kind,
+            startsAt: applied.startsAt.toISOString(),
             amount: (transaction.amount ?? 0).toString(),
             orderId: dto.razorpay_order_id,
             paymentId: dto.razorpay_payment_id,
           },
         },
       });
-
-      return [uTx, sub];
+      return applied;
     });
 
     logger.info(
-      { tenantId, subscriptionId: subscription.id, plan: transaction.plan, endsAt },
-      'Subscription successfully activated for tenant'
+      { tenantId, subscriptionId: result.sub.id, plan: transaction.plan, change: result.kind, startsAt: result.startsAt },
+      'Subscription payment applied'
     );
     // New plan features apply immediately (not after the cache expires).
     this.entitlements?.invalidate(tenantId);
 
+    const name = planLabel(transaction.plan);
+    const fmt = (d: Date) => d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
     return {
       success: true,
-      message: `Payment verified. ${transaction.plan.charAt(0) + transaction.plan.slice(1).toLowerCase()} plan is now active.`,
-      subscriptionId: subscription.id,
+      message: result.startsNow
+        ? `Payment verified. ${name} plan is now active.`
+        : `Payment verified. ${name} plan starts on ${fmt(result.startsAt)}, when your current plan ends.`,
+      subscriptionId: result.sub.id,
       plan: transaction.plan,
       billingCycle: transaction.billingCycle,
-      status: subscription.status,
-      startsAt: now.toISOString(),
-      endsAt: endsAt.toISOString(),
+      status: result.sub.status,
+      scheduled: !result.startsNow,
+      startsAt: result.startsAt.toISOString(),
+      endsAt: result.endsAt.toISOString(),
       redirectUrl: '/dashboard',
     };
   }
@@ -676,10 +738,6 @@ export class PaymentsService {
       }
 
       const now = new Date();
-      const durationMonths = transaction.billingCycle === 'ANNUAL' ? 12 : 1;
-      const endsAt = new Date(now);
-      endsAt.setMonth(endsAt.getMonth() + durationMonths);
-      const planLimits = PLAN_PRICING[transaction.plan] || PLAN_PRICING.STARTER;
 
       await this.prisma.$transaction(async (tx) => {
         // 1. Record Webhook Event for idempotency
@@ -709,84 +767,9 @@ export class PaymentsService {
           },
         });
 
-        // 3. The paid plan replaces any other active plan (upgrade)
-        await tx.subscription.updateMany({
-          where: { tenantId, status: 'ACTIVE', NOT: { gatewayOrderId: transaction.orderId } },
-          data: { status: 'EXPIRED' },
-        });
-
-        // Update existing Subscription or create new active one
-        const existingSub = await tx.subscription.findFirst({
-          where: { tenantId, gatewayOrderId: transaction.orderId },
-          orderBy: { createdAt: 'desc' },
-        });
-
-        let subId = existingSub?.id;
-        if (existingSub) {
-          const updatedSub = await tx.subscription.update({
-            where: { id: existingSub.id },
-            data: {
-              status: 'ACTIVE',
-              startsAt: now,
-              endsAt,
-              gatewayPaymentId: paymentId || existingSub.gatewayPaymentId,
-              metadata: {
-                ...(typeof existingSub.metadata === 'object' && existingSub.metadata !== null
-                  ? existingSub.metadata
-                  : {}),
-                activatedByWebhook: true,
-                webhookEventId: eventId,
-                activatedAt: now.toISOString(),
-              },
-            },
-          });
-          subId = updatedSub.id;
-        } else {
-          const newSub = await tx.subscription.create({
-            data: {
-              tenantId,
-              plan: transaction.plan,
-              billingCycle: transaction.billingCycle,
-              status: 'ACTIVE',
-              amount: transaction.amount,
-              currency: 'INR',
-              startsAt: now,
-              endsAt,
-              gatewayOrderId: transaction.orderId,
-              gatewayPaymentId: paymentId,
-              metadata: {
-                activatedByWebhook: true,
-                webhookEventId: eventId,
-                activatedAt: now.toISOString(),
-              },
-            },
-          });
-          subId = newSub.id;
-        }
-
-        // 4. Activate Tenant
-        await tx.tenant.update({
-          where: { id: tenantId },
-          data: {
-            status: 'ACTIVE',
-          },
-        });
-
-        // 5. Update Tenant Policy subscription dates and 5 technician quota
-        await tx.tenantPolicy.upsert({
-          where: { tenantId },
-          create: {
-            tenantId,
-            subscriptionStartsAt: now,
-            subscriptionEndsAt: endsAt,
-            maxUsersQuota: planLimits.maxTechnicians,
-          },
-          update: {
-            subscriptionStartsAt: now,
-            subscriptionEndsAt: endsAt,
-            maxUsersQuota: planLimits.maxTechnicians,
-          },
-        });
+        // 3. Switch the plan on now, or schedule it after the current plan
+        const applied = await this.applyPaidOrder(tx, transaction, paymentId || transaction.paymentId || null, transaction.userId || null, now);
+        const subId = applied.sub.id;
 
         // 6. Create immutable Audit Event
         await tx.auditEvent.create({
@@ -925,6 +908,7 @@ export class PaymentsService {
    * 4. Fetch current active subscription, limits, history, and expiry alerts for tenant
    */
   async getCurrentSubscription(tenantId: string) {
+    await activateDueSubscriptions(this.prisma, tenantId).catch(() => false);
     const tenant = await this.prisma.tenant.findUnique({
       where: { id: tenantId },
       include: {
@@ -941,6 +925,11 @@ export class PaymentsService {
         status: 'ACTIVE',
       },
       orderBy: { createdAt: 'desc' },
+    });
+    // Plan already paid for that starts when the current one ends
+    const scheduledSubscription = await this.prisma.subscription.findFirst({
+      where: { tenantId, status: 'SCHEDULED' as any },
+      orderBy: { startsAt: 'asc' },
     });
 
     // Check expiry
@@ -1153,6 +1142,16 @@ export class PaymentsService {
         taxAmount,
         currency: activeSubscription?.currency || 'INR',
       },
+      scheduledChange: scheduledSubscription
+        ? {
+            plan: scheduledSubscription.plan,
+            planName: planLabel(scheduledSubscription.plan),
+            billingCycle: scheduledSubscription.billingCycle,
+            startsAt: scheduledSubscription.startsAt.toISOString(),
+            endsAt: scheduledSubscription.endsAt.toISOString(),
+            amount: Number(scheduledSubscription.amount),
+          }
+        : null,
       renewalInfo: {
         plan: currentPlanTier,
         annual: {

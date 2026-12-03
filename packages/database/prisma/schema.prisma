@@ -1433,6 +1433,8 @@ enum SubscriptionStatus {
   PAST_DUE
   PENDING_PAYMENT
   FAILED
+  /// Paid for, starts when the current plan ends (renewal or switch to another plan)
+  SCHEDULED
 }
 
 enum PaymentStatus {

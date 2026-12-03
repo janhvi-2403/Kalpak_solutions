@@ -5,6 +5,8 @@ import {
   Body,
   Req,
   Param,
+  Query,
+  BadRequestException,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
@@ -28,6 +30,22 @@ export class PaymentsController {
   @ApiResponse({ status: 200, description: 'Plan pricing retrieved successfully' })
   getPricing() {
     return PLAN_PRICING;
+  }
+
+  @Get('quote')
+  @ApiCookieAuth('kalpak_session')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Price and start date of a plan change, before paying' })
+  async quote(
+    @CurrentTenant('id') tenantId: any,
+    @Query('plan') plan: string,
+    @Query('billingCycle') billingCycle: string,
+  ) {
+    const resolvedTenantId = typeof tenantId === 'object' && tenantId !== null ? tenantId.tenantId || tenantId.id : String(tenantId || '');
+    if (!plan || !['MONTHLY', 'ANNUAL'].includes(billingCycle)) {
+      throw new BadRequestException('plan and billingCycle (MONTHLY or ANNUAL) are required');
+    }
+    return this.paymentsService.quote(resolvedTenantId, plan, billingCycle as 'MONTHLY' | 'ANNUAL');
   }
 
   @Post('create-order')
