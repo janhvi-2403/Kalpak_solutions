@@ -326,6 +326,7 @@ export class WhatsAppService {
   }
 
   async sendTest(tenantId: string, phone: string) {
+    const conn = await this.getConnection(tenantId);
     if (!normalizePhone(phone)) throw new BadRequestException('Enter a mobile number with country code, e.g. +91 98765 43210.');
     const result = await this.send(tenantId, {
       to: phone,
@@ -338,7 +339,7 @@ export class WhatsAppService {
       hint: result.ok
         ? 'Sent. It should arrive within a minute.'
         : /template/i.test(result.error ?? '')
-          ? `Meta rejected the template. Create the "${TEMPLATE_GUIDE.name}" template in WhatsApp Manager and wait for approval.`
+          ? `Meta has no approved template "${conn?.templateName || TEMPLATE_GUIDE.name}" in language "${conn?.templateLanguage || 'en'}". In WhatsApp Manager check the template's exact name, that it is Approved, and its language (English = en, English (US) = en_US); then fix it under "Change number or keys".`
           : /recipient|allowed list|not in allowed/i.test(result.error ?? '')
             ? 'With a Meta test number you can only message numbers added to the allowed list in Meta.'
             : undefined,
