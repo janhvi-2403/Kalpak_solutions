@@ -271,11 +271,13 @@ export function TwoFactorCard() {
   };
 
   const copy = (text: string, what: 'codes' | 'key') => {
-    navigator.clipboard?.writeText(text).then(() => {
+    const done = () => {
       setCopied(what);
       if (what === 'codes') setSavedCodes(true);
       setTimeout(() => setCopied(null), 1500);
-    });
+    };
+    // Some browsers block the clipboard; the user can still tick the box below.
+    if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, () => undefined);
   };
 
   const download = (codes: string[]) => {
@@ -410,6 +412,19 @@ export function TwoFactorCard() {
                   <Download className="h-3.5 w-3.5" /> Download
                 </button>
               </div>
+              <label
+                className={`flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm transition ${
+                  savedCodes ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-300 bg-amber-50 text-amber-900'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={savedCodes}
+                  onChange={(e) => setSavedCodes(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                I have saved my backup codes somewhere safe
+              </label>
             </div>
 
             <div className="space-y-3">
@@ -424,7 +439,9 @@ export function TwoFactorCard() {
                 aria-label="6-digit code"
                 className="w-44 rounded-xl border border-slate-300 px-3 py-2.5 text-center font-mono text-xl tracking-[0.5em] text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-4 focus:ring-blue-100"
               />
-              {!savedCodes && <p className="text-xs text-amber-700">Copy or download your backup codes before you continue.</p>}
+              {code.length === 6 && !savedCodes && (
+                <p className="text-xs font-medium text-amber-700">Tick “I have saved my backup codes” in step 2 to continue.</p>
+              )}
             </div>
 
             <NoticeBar notice={notice} />
