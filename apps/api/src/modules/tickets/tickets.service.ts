@@ -22,6 +22,7 @@ import { TicketAccessScope, ticketScopeWhere } from './ticket-access';
 import { TicketAssignmentService } from './ticket-assignment.service';
 import { createFeedbackToken } from './ticket-feedback-token';
 import { isChatOnline } from './ticket-chat-token';
+import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
 
 export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT';
 
@@ -167,8 +168,10 @@ export class TicketsService {
     }
 
     const ticketNumber = await this.generateTicketNumber(tenantId);
-    const tolerableOpenDays = policy?.tolerableOpenDays ?? 3;
-    const dueAt = new Date(Date.now() + tolerableOpenDays * 24 * 60 * 60 * 1000);
+    // Deadline depends on priority (company SLA settings), e.g. Critical 4h, Low 5 days
+    const priority = dto.priority ?? 'MEDIUM';
+    const tolerableOpenDays = slaDays(slaHoursFor(policy, priority));
+    const dueAt = computeDueAt(new Date(), policy, priority);
 
     // Validate foreign keys exist in this tenant
     if (dto.raisedForCustomerId) {
@@ -526,6 +529,8 @@ export class TicketsService {
     const newStatus = dto.status as TicketStatus;
     const isAccept = ticket.status === 'ASSIGNED' && newStatus === 'IN_PROGRESS';
     const isReopen = ['RESOLVED', 'CLOSED'].includes(ticket.status) && ['IN_PROGRESS', 'OPEN'].includes(newStatus);
+    const startsWaiting = newStatus === 'AWAITING_CUSTOMER' && ticket.status !== 'AWAITING_CUSTOMER';
+    const stopsWaiting = ticket.status === 'AWAITING_CUSTOMER' && newStatus !== 'AWAITING_CUSTOMER';
 
     // Resolving needs a summary of the fix (kept on the ticket, emailed to the customer)
     let resolutionSummary: string | undefined;
@@ -547,7 +552,28 @@ export class TicketsService {
       newStatus === 'RESOLVED' ? resolutionSummary : customerFacing ? dto.note?.trim() : undefined;
 
     const now = new Date();
+    const slaPolicy = isReopen
+      ? await this.prisma.tenantPolicy.findUnique({
+          where: { tenantId },
+          select: { slaHoursCritical: true, slaHoursHigh: true, slaHoursMedium: true, slaHoursLow: true },
+        })
+      : null;
+
+    // Deadline clock: paused while waiting for the customer, pushed back by the wait on resume
+    let slaClock: Prisma.ServiceTicketUpdateInput = {};
+    if (startsWaiting && !ticket.slaPausedAt) {
+      slaClock = { slaPausedAt: now };
+    } else if (stopsWaiting && ticket.slaPausedAt) {
+      slaClock = { slaPausedAt: null };
+      if (ticket.dueAt && !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(newStatus)) {
+        const newDue = new Date(ticket.dueAt.getTime() + (now.getTime() - ticket.slaPausedAt.getTime()));
+        const stillLate = newDue < now;
+        slaClock = { ...slaClock, dueAt: newDue, isOverdue: stillLate, ...(!stillLate && { escalationLevel: 0 }) };
+      }
+    }
+
     const updateData: Prisma.ServiceTicketUpdateInput = {
+      ...slaClock,
       status: newStatus,
       ...(newStatus === 'RESOLVED' && { resolvedAt: now, resolutionSummary }),
       ...(newStatus === 'CLOSED' && { closedAt: now }),
@@ -558,9 +584,10 @@ export class TicketsService {
         closedAt: null,
         escalationLevel: 0,
         reopenCount: { increment: 1 },
-        // A reopened ticket gets a fresh deadline instead of being instantly overdue
+        // A reopened ticket gets a fresh deadline (for its priority) instead of being instantly overdue
         isOverdue: false,
-        dueAt: new Date(now.getTime() + (ticket.tolerableOpenDays || 3) * 24 * 60 * 60 * 1000),
+        slaPausedAt: null,
+        dueAt: computeDueAt(now, slaPolicy, ticket.priority),
       }),
     };
 
@@ -1018,15 +1045,32 @@ export class TicketsService {
   // Update ticket priority
   // ─────────────────────────────────────────────────────────────────────────
   async updatePriority(tenantId: string, ticketId: string, actorUserId: string, dto: UpdateTicketPriorityDto) {
-    const ticket = await this.prisma.serviceTicket.findFirst({
-      where: { id: ticketId, tenantId, deletedAt: null },
-    });
+    const [ticket, policy] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({ where: { id: ticketId, tenantId, deletedAt: null } }),
+      this.prisma.tenantPolicy.findUnique({
+        where: { tenantId },
+        select: { slaHoursCritical: true, slaHoursHigh: true, slaHoursMedium: true, slaHoursLow: true },
+      }),
+    ]);
     if (!ticket) throw new NotFoundException(`Ticket not found`);
+
+    // The deadline follows the new priority (counted from when the ticket was raised)
+    const open = !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(ticket.status);
+    const newDue = open ? computeDueAt(ticket.createdAt, policy, dto.priority) : null;
+    const late = newDue ? newDue < new Date() : false;
 
     await this.prisma.$transaction(async (tx) => {
       await tx.serviceTicket.update({
         where: { id: ticketId },
-        data: { priority: dto.priority as any },
+        data: {
+          priority: dto.priority as any,
+          ...(newDue && {
+            dueAt: newDue,
+            tolerableOpenDays: slaDays(slaHoursFor(policy, dto.priority)),
+            isOverdue: late,
+            ...(!late && { escalationLevel: 0 }),
+          }),
+        },
       });
 
       await tx.ticketTimeline.create({
@@ -1036,7 +1080,12 @@ export class TicketsService {
           eventType: TicketEventType.PRIORITY_CHANGED,
           actorUserId,
           note: dto.note,
-          metadata: { previousPriority: ticket.priority, newPriority: dto.priority },
+          visibility: 'INTERNAL',
+          metadata: {
+            previousPriority: ticket.priority,
+            newPriority: dto.priority,
+            ...(newDue && { newDueAt: newDue.toISOString() }),
+          },
         },
       });
     });

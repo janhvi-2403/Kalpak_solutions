@@ -7,6 +7,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TicketsService } from './tickets.service';
 import { TicketAssignmentService } from './ticket-assignment.service';
+import { escalationDelaysMs, SlaPolicy, slaHoursFor } from './ticket-sla';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -22,14 +23,12 @@ const LEASE_SECONDS = 4 * 60;
 const BATCH = 100;
 /** Unassigned tickets: first reminder after the accept timeout, then once a day. */
 const QUEUE_REMINDER_REPEAT_MS = DAY;
-/** Overdue: assignee at the deadline, department head 1 day later, client admins 2 days later. */
-const ESCALATE_TO_HEAD_AFTER_MS = DAY;
-const ESCALATE_TO_ADMINS_AFTER_MS = 2 * DAY;
+const PRIORITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
 
 /** Statuses where the deadline counts. AWAITING_CUSTOMER pauses escalation (ball is in their court). */
 const SLA_STATUSES: TicketStatus[] = [TicketStatus.OPEN, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS];
 
-interface PolicyView {
+interface PolicyView extends SlaPolicy {
   assignmentStrategy: string;
   acceptTimeoutMinutes: number;
   autoCloseResolvedDays: number;
@@ -126,8 +125,9 @@ class AlertBatch {
  * 2. Queue reminders: unassigned tickets. Auto modes retry assignment (someone may be free
  *    now); manual mode reminds the department head (or admins when there is no department)
  *    after the accept timeout, then daily.
- * 3. Overdue escalation, once per level: assignee at the deadline, department head 1 day later,
- *    client admins 2 days later. Paused while waiting for the customer.
+ * 3. Overdue escalation, once per level: assignee at the deadline, then the department head,
+ *    then client admins. The steps scale with the priority's deadline (Critical: 2h / 4h after
+ *    the deadline; Medium and Low: 1 / 2 days). Paused while waiting for the customer.
  * 4. Auto-close: resolved tickets the customer did not answer within the company's
  *    auto-close days are closed; the customer gets the "closed, reply to reopen" email.
  *
@@ -204,7 +204,20 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
         status: { in: ['ACTIVE', 'TRIAL'] as any },
         ...(onlyTenantId && { id: onlyTenantId }),
       },
-      select: { id: true, policy: { select: { assignmentStrategy: true, acceptTimeoutMinutes: true, autoCloseResolvedDays: true } } },
+      select: {
+        id: true,
+        policy: {
+          select: {
+            assignmentStrategy: true,
+            acceptTimeoutMinutes: true,
+            autoCloseResolvedDays: true,
+            slaHoursCritical: true,
+            slaHoursHigh: true,
+            slaHoursMedium: true,
+            slaHoursLow: true,
+          },
+        },
+      },
     });
 
     const alerts = new AlertBatch(this.notificationsService);
@@ -214,12 +227,16 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
         assignmentStrategy: tenant.policy?.assignmentStrategy ?? 'MANUAL_DEPT_HEAD',
         acceptTimeoutMinutes: tenant.policy?.acceptTimeoutMinutes ?? 120,
         autoCloseResolvedDays: tenant.policy?.autoCloseResolvedDays ?? 3,
+        slaHoursCritical: tenant.policy?.slaHoursCritical,
+        slaHoursHigh: tenant.policy?.slaHoursHigh,
+        slaHoursMedium: tenant.policy?.slaHoursMedium,
+        slaHoursLow: tenant.policy?.slaHoursLow,
       };
       const staff = new StaffDirectory(this.prisma, tenant.id);
       const jobs: [string, () => Promise<void>][] = [
         ['accept timeout', () => this.acceptTimeouts(tenant.id, policy, now, alerts, staff, summary)],
         ['queue reminders', () => this.queueReminders(tenant.id, policy, now, alerts, staff, summary)],
-        ['overdue escalation', () => this.overdueEscalation(tenant.id, now, alerts, staff, summary)],
+        ['overdue escalation', () => this.overdueEscalation(tenant.id, policy, now, alerts, staff, summary)],
         ['auto-close', () => this.autoClose(tenant.id, policy, now, summary)],
       ];
       for (const [name, job] of jobs) {
@@ -351,13 +368,30 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
   // ─────────────────────────────────────────────────────────────────────────
   // 3. Overdue escalation
   // ─────────────────────────────────────────────────────────────────────────
-  private async overdueEscalation(tenantId: string, now: Date, alerts: AlertBatch, staff: StaffDirectory, summary: AutomationSummary) {
-    const headCutoff = new Date(now.getTime() - ESCALATE_TO_HEAD_AFTER_MS);
-    const adminCutoff = new Date(now.getTime() - ESCALATE_TO_ADMINS_AFTER_MS);
+  private async overdueEscalation(tenantId: string, policy: PolicyView, now: Date, alerts: AlertBatch, staff: StaffDirectory, summary: AutomationSummary) {
+    // Escalation steps scale with each priority's deadline (Critical within hours, Low in days)
+    for (const priority of PRIORITIES) {
+      const delays = escalationDelaysMs(slaHoursFor(policy, priority));
+      await this.escalatePriority(tenantId, priority, delays, now, alerts, staff, summary);
+    }
+  }
+
+  private async escalatePriority(
+    tenantId: string,
+    priority: (typeof PRIORITIES)[number],
+    delays: { head: number; admins: number },
+    now: Date,
+    alerts: AlertBatch,
+    staff: StaffDirectory,
+    summary: AutomationSummary,
+  ) {
+    const headCutoff = new Date(now.getTime() - delays.head);
+    const adminCutoff = new Date(now.getTime() - delays.admins);
     const tickets = await this.prisma.serviceTicket.findMany({
       where: {
         tenantId,
         deletedAt: null,
+        priority: priority as any,
         status: { in: SLA_STATUSES },
         OR: [
           { escalationLevel: 0, dueAt: { lt: now } },

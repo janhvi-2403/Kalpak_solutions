@@ -39,6 +39,34 @@ export class UpdateTenantPolicyDto {
   @Max(90)
   tolerableOpenDays?: number;
 
+  /** Resolution deadline in hours for critical priority tickets */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(2160)
+  slaHoursCritical?: number;
+
+  /** Resolution deadline in hours for high priority tickets */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(2160)
+  slaHoursHigh?: number;
+
+  /** Resolution deadline in hours for medium priority tickets */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(2160)
+  slaHoursMedium?: number;
+
+  /** Resolution deadline in hours for low priority tickets */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(2160)
+  slaHoursLow?: number;
+
   @IsOptional()
   @IsEnum(NotificationChannel)
   notificationChannels?: NotificationChannel;

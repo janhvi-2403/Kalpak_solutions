@@ -283,6 +283,11 @@ model TenantPolicy {
   allowSelfAssign       Boolean             @default(true) @map("allow_self_assign")
   autoCloseResolvedDays Int                 @default(3) @map("auto_close_resolved_days")
   reopenWindowDays      Int                 @default(7) @map("reopen_window_days")
+  /// Resolution deadline (hours) per ticket priority
+  slaHoursCritical      Int                 @default(4) @map("sla_hours_critical")
+  slaHoursHigh          Int                 @default(24) @map("sla_hours_high")
+  slaHoursMedium        Int                 @default(72) @map("sla_hours_medium")
+  slaHoursLow           Int                 @default(120) @map("sla_hours_low")
   defaultDepartmentId   String?             @map("default_department_id") @db.Uuid
   subscriptionStartsAt  DateTime            @default(now()) @map("subscription_starts_at") @db.Timestamptz(6)
   subscriptionEndsAt    DateTime?           @map("subscription_ends_at") @db.Timestamptz(6)
@@ -607,6 +612,8 @@ model ServiceTicket {
   acceptEscalatedAt   DateTime?                      @map("accept_escalated_at") @db.Timestamptz(6)
   queuedAt            DateTime?                      @map("queued_at") @db.Timestamptz(6)
   queueRemindedAt     DateTime?                      @map("queue_reminded_at") @db.Timestamptz(6)
+  /// Deadline clock paused while waiting for the customer (dueAt is pushed back on resume)
+  slaPausedAt         DateTime?                      @map("sla_paused_at") @db.Timestamptz(6)
   emailMessages       EmailMessage[]
   inboundEmails       InboundEmail[]
   assignedTo          User?                          @relation("TicketAssignedTo", fields: [assignedToUserId], references: [id])

@@ -27,7 +27,7 @@ function build(d: Data = {}) {
         if (where.status === 'ASSIGNED') return Promise.resolve(d.accept ?? []);
         if (where.status === 'OPEN') return Promise.resolve(d.queue ?? []);
         if (where.status === 'RESOLVED') return Promise.resolve(d.resolved ?? []);
-        if (where.status?.in) return Promise.resolve(d.overdue ?? []);
+        if (where.status?.in) return Promise.resolve((d.overdue ?? []).filter((t: any) => (t.priority ?? 'MEDIUM') === where.priority));
         return Promise.resolve([]);
       }),
       updateMany: jest.fn().mockResolvedValue({ count: d.claim ?? 1 }),
@@ -131,8 +131,9 @@ describe('Ticket automation (Phase 4)', () => {
     it('ignores tickets waiting for the customer and closed ones', async () => {
       const { svc, prisma } = build();
       await svc.runOnce(NOW);
-      const call = prisma.serviceTicket.findMany.mock.calls.find(([a]: any) => a.where.status?.in)[0];
-      expect(call.where.status.in).toEqual(['OPEN', 'ASSIGNED', 'IN_PROGRESS']);
+      const calls = prisma.serviceTicket.findMany.mock.calls.filter(([a]: any) => a.where.status?.in);
+      expect(calls.map(([a]: any) => a.where.priority)).toEqual(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']);
+      expect(calls[0][0].where.status.in).toEqual(['OPEN', 'ASSIGNED', 'IN_PROGRESS']);
     });
 
     it('level 1 at the deadline goes to the assignee; level 2 a day later to the head', async () => {
@@ -160,6 +161,15 @@ describe('Ticket automation (Phase 4)', () => {
       expect(bellsFor(notifications, 'admin1')).toHaveLength(1);
       expect(bellsFor(notifications, 'rahul')).toHaveLength(0);
     });
+  });
+
+  it('critical tickets escalate to the head within hours, not a day', async () => {
+    const { svc, notifications } = build({
+      overdue: [{ title: 'Server down', departmentId: 'it', assignedToUserId: 'rahul', assignedTo: { fullName: 'Rahul' }, id: 'c1', ticketNumber: 'KAL-20', priority: 'CRITICAL', dueAt: ago(3 * HOUR), escalationLevel: 1 }],
+    });
+    const s = await svc.runOnce(NOW);
+    expect(s.escalated).toBe(1);
+    expect(bellsFor(notifications, 'head1')).toEqual([expect.stringContaining('Escalation: KAL-20')]);
   });
 
   it('sends one summary email per person per pass, not one per ticket', async () => {

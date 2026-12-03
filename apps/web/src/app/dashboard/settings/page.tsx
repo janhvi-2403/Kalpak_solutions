@@ -46,6 +46,10 @@ interface TenantPolicy {
   assignmentStrategy: string;
   closureAuthority: string;
   tolerableOpenDays: number;
+  slaHoursCritical?: number;
+  slaHoursHigh?: number;
+  slaHoursMedium?: number;
+  slaHoursLow?: number;
   notificationChannels: string;
   platformAccess: string;
   pushNotifications: boolean;
@@ -74,7 +78,7 @@ export default function SettingsPage() {
   const [allowEmployeeOnBehalf, setAllowEmployeeOnBehalf] = useState(true);
   const [assignmentStrategy, setAssignmentStrategy] = useState('MANUAL_DEPT_HEAD');
   const [closureAuthority, setClosureAuthority] = useState('SUPPORT_EMPLOYEE');
-  const [tolerableOpenDays, setTolerableOpenDays] = useState(3);
+  const [slaHours, setSlaHours] = useState({ critical: 4, high: 24, medium: 72, low: 120 });
   const [notificationChannels, setNotificationChannels] = useState('BOTH');
   const [platformAccess, setPlatformAccess] = useState('BOTH');
   const [pushNotifications, setPushNotifications] = useState(true);
@@ -112,7 +116,12 @@ export default function SettingsPage() {
       setAllowEmployeeOnBehalf(data.allowEmployeeOnBehalf);
       setAssignmentStrategy(data.assignmentStrategy);
       setClosureAuthority(data.closureAuthority);
-      setTolerableOpenDays(data.tolerableOpenDays || 3);
+      setSlaHours({
+        critical: data.slaHoursCritical ?? 4,
+        high: data.slaHoursHigh ?? 24,
+        medium: data.slaHoursMedium ?? (data.tolerableOpenDays || 3) * 24,
+        low: data.slaHoursLow ?? 120,
+      });
       setNotificationChannels(data.notificationChannels);
       setPlatformAccess(data.platformAccess);
       setPushNotifications(data.pushNotifications);
@@ -257,7 +266,12 @@ export default function SettingsPage() {
           allowEmployeeOnBehalf,
           assignmentStrategy,
           closureAuthority,
-          tolerableOpenDays: Number(tolerableOpenDays),
+          slaHoursCritical: Number(slaHours.critical),
+          slaHoursHigh: Number(slaHours.high),
+          slaHoursMedium: Number(slaHours.medium),
+          slaHoursLow: Number(slaHours.low),
+          // Legacy whole-day threshold used by aging reports: follows the Medium deadline
+          tolerableOpenDays: Math.min(90, Math.max(1, Math.ceil(Number(slaHours.medium) / 24))),
           notificationChannels,
           platformAccess,
           pushNotifications,
@@ -560,25 +574,38 @@ export default function SettingsPage() {
             <CardHeader>
               <CardTitle className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Clock className="w-4 h-4 text-amber-600" />
-                <span>SLA Aging & Closure Policy</span>
+                <span>Resolution Deadlines (SLA) & Closure Policy</span>
               </CardTitle>
               <CardDescription>
-                Enforce "Tolerable Ticket Open" threshold and govern who can officially resolve tickets.
+                How fast each priority must be fixed, and who can close tickets. Past the deadline the
+                ticket is escalated automatically. The clock pauses while waiting for the customer.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                {(
+                  [
+                    ['critical', 'Critical'],
+                    ['high', 'High'],
+                    ['medium', 'Medium'],
+                    ['low', 'Low'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Input
+                    key={key}
+                    id={`sla-${key}`}
+                    type="number"
+                    label={`${label} (hours)`}
+                    required
+                    min={1}
+                    max={2160}
+                    value={slaHours[key]}
+                    onChange={(e) => setSlaHours((prev) => ({ ...prev, [key]: Number(e.target.value) }))}
+                    helperText={slaHours[key] >= 48 ? `= ${Math.round((slaHours[key] / 24) * 10) / 10} days` : undefined}
+                  />
+                ))}
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <Input
-                  id="tolerable-days"
-                  type="number"
-                  label="'Tolerable Ticket Open' Period (Days)"
-                  required
-                  value={tolerableOpenDays}
-                  onChange={(e) => setTolerableOpenDays(Number(e.target.value))}
-                  min={1}
-                  max={90}
-                  helperText="Tickets remaining unclosed beyond this threshold trigger automated escalations"
-                />
 
                 <Select
                   id="closure-authority"
