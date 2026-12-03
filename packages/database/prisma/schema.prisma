@@ -614,6 +614,10 @@ model ServiceTicket {
   queueRemindedAt     DateTime?                      @map("queue_reminded_at") @db.Timestamptz(6)
   /// Deadline clock paused while waiting for the customer (dueAt is pushed back on resume)
   slaPausedAt         DateTime?                      @map("sla_paused_at") @db.Timestamptz(6)
+  /// Customer satisfaction rating (1-5) given after closure, with optional comment
+  satisfactionScore   Int?                           @map("satisfaction_score")
+  satisfactionComment String?                        @map("satisfaction_comment")
+  satisfactionAt      DateTime?                      @map("satisfaction_at") @db.Timestamptz(6)
   emailMessages       EmailMessage[]
   inboundEmails       InboundEmail[]
   assignedTo          User?                          @relation("TicketAssignedTo", fields: [assignedToUserId], references: [id])
@@ -649,6 +653,7 @@ model ServiceTicket {
   @@index([createdAt], map: "idx_tickets_created_at")
   @@index([deletedAt], map: "idx_tickets_deleted_at")
   @@index([status, dueAt], map: "idx_tickets_status_due_at")
+  @@index([tenantId, satisfactionAt], map: "idx_tickets_satisfaction_at")
   @@map("service_tickets")
 }
 

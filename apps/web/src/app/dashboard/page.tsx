@@ -27,6 +27,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Check,
+  Smile,
 } from 'lucide-react';
 import {
   Button,
@@ -49,6 +50,7 @@ interface DashboardStats {
   longOpenOverdue: number;
   createdToday: number;
   closedToday: number;
+  customerSatisfaction?: { ratedCount: number; averageScore: number | null; satisfiedPercent: number | null };
 
   // Extra details
   assigned?: number;
@@ -567,7 +569,7 @@ export default function OverallCompanyDashboardPage() {
       </Card>
 
       {/* ── 3. Core KPI Summary Cards (7 Requested Metrics) ── */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
         {/* Metric 1: Total tickets */}
         <Card className="border-slate-200 shadow-xs hover:border-slate-300 transition-colors">
           <CardContent className="p-4">
@@ -711,6 +713,32 @@ export default function OverallCompanyDashboardPage() {
               )}
             </div>
             <p className="text-[10px] text-slate-400 mt-1 truncate">Finished today</p>
+          </CardContent>
+        </Card>
+
+        {/* Metric 8: Customer satisfaction (ratings from the ticket-closed email) */}
+        <Card className="border-slate-200 shadow-xs hover:border-amber-300 transition-colors">
+          <CardContent className="p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider">Satisfaction</span>
+              <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center">
+                <Smile className="w-3.5 h-3.5" />
+              </div>
+            </div>
+            <div className="mt-2">
+              {loading ? (
+                <Skeleton className="h-8 w-14" />
+              ) : (
+                <span className="text-2xl font-black text-amber-600 tracking-tight">
+                  {stats?.customerSatisfaction?.satisfiedPercent != null ? `${stats.customerSatisfaction.satisfiedPercent}%` : '—'}
+                </span>
+              )}
+            </div>
+            <p className="text-[10px] text-slate-400 mt-1 truncate">
+              {stats?.customerSatisfaction?.ratedCount
+                ? `Avg ${stats.customerSatisfaction.averageScore}/5 · ${stats.customerSatisfaction.ratedCount} ratings`
+                : 'No ratings yet'}
+            </p>
           </CardContent>
         </Card>
       </div>

@@ -330,8 +330,10 @@ export class NotificationsService {
     note?: string;
     /** One-click "Is your issue fixed?" links for the RESOLVED email */
     feedbackLinks?: { yes: string; no: string };
+    /** "How did we do?" links (scores 1..5) for the CLOSED email */
+    ratingLinks?: string[];
   }) {
-    const { tenantId, ticket, oldStatus, newStatus, notifyUserIds, customerEmail, customerPhone, note, feedbackLinks } = params;
+    const { tenantId, ticket, oldStatus, newStatus, notifyUserIds, customerEmail, customerPhone, note, feedbackLinks, ratingLinks } = params;
     const inAppTicketLink = `/dashboard/tickets/${ticket.id}`;
     const externalTicketLink = await this.getCustomerTicketLink(tenantId, ticket.id);
 
@@ -388,6 +390,7 @@ export class NotificationsService {
           link: await this.getCustomerTicketLink(tenantId, ticket.id),
           chatUrl: await this.getCustomerChatLink(tenantId, ticket.id),
           ...(feedbackLinks && { feedbackYesUrl: feedbackLinks.yes, feedbackNoUrl: feedbackLinks.no }),
+          ...(ratingLinks && ratingLinks.length === 5 && { ratingUrls: ratingLinks }),
         },
       });
     }

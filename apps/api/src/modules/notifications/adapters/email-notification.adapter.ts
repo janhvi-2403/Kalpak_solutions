@@ -217,6 +217,18 @@ export class EmailNotificationAdapter {
             <a href="${esc(payload.data.feedbackNoUrl)}" style="background-color: #ffffff; color: #b91c1c; padding: 9px 17px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; border: 1px solid #fca5a5;">No, still a problem</a>
           </div>` : ''}
 
+          ${Array.isArray(payload.data.ratingUrls) && payload.data.ratingUrls.length === 5 ? `
+          <div style="margin: 24px 0; padding: 16px; border: 1px solid #e2e8f0; background-color: #f8fafc; border-radius: 8px; text-align: center;">
+            <p style="margin: 0 0 12px; font-size: 15px; font-weight: bold; color: #0f172a;">How did we do?</p>
+            ${['Very poor', 'Poor', 'Okay', 'Good', 'Excellent']
+              .map(
+                (label, i) =>
+                  `<a href="${esc(payload.data.ratingUrls[i])}" style="display: inline-block; margin: 3px; padding: 8px 10px; min-width: 64px; border-radius: 6px; border: 1px solid #cbd5e1; background-color: #ffffff; color: #0f172a; text-decoration: none; font-size: 13px;"><strong style="font-size: 16px;">${i + 1}</strong><br/>${label}</a>`,
+              )
+              .join('')}
+            <p style="margin: 10px 0 0; font-size: 12px; color: #64748b;">One click. It helps us improve.</p>
+          </div>` : ''}
+
           ${payload.data.chatUrl ? `
           <p style="margin: 24px 0 8px;">
             <a href="${esc(payload.data.chatUrl)}" style="background-color: #2563eb; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">

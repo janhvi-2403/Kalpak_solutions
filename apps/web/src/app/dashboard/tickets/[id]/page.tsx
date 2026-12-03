@@ -79,6 +79,9 @@ interface TicketDetail {
   dueAt?: string | null;
   resolvedAt?: string | null;
   closedAt?: string | null;
+  satisfactionScore?: number | null;
+  satisfactionComment?: string | null;
+  satisfactionAt?: string | null;
   timeline: TimelineEvent[];
   assignments: TicketAssignment[];
 }
@@ -648,6 +651,25 @@ export default function TicketDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Customer satisfaction rating (from the ticket-closed email) */}
+          {ticket.satisfactionScore != null && (
+            <div
+              className={`p-4 rounded-2xl border shadow-sm text-sm ${
+                ticket.satisfactionScore <= 2 ? 'bg-rose-50 border-rose-200' : ticket.satisfactionScore >= 4 ? 'bg-emerald-50 border-emerald-200' : 'bg-amber-50 border-amber-200'
+              }`}
+            >
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-600">Customer rating</p>
+              <p className="mt-1 font-semibold text-slate-900">
+                {ticket.satisfactionScore}/5 ·{' '}
+                {['Very poor', 'Poor', 'Okay', 'Good', 'Excellent'][ticket.satisfactionScore - 1]}
+                {ticket.satisfactionAt && (
+                  <span className="ml-2 text-xs font-normal text-slate-500">{new Date(ticket.satisfactionAt).toLocaleString()}</span>
+                )}
+              </p>
+              {ticket.satisfactionComment && <p className="mt-1 text-slate-700 whitespace-pre-wrap">&ldquo;{ticket.satisfactionComment}&rdquo;</p>}
+            </div>
+          )}
 
           {/* Live chat with the customer (same conversation as email replies) */}
           {ticket.raisedForCustomer && <TicketCustomerChat ticketId={ticket.id} onActivity={refreshQuietly} />}

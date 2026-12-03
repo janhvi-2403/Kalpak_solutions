@@ -23,6 +23,7 @@ import { TicketAssignmentService } from './ticket-assignment.service';
 import { createFeedbackToken } from './ticket-feedback-token';
 import { isChatOnline } from './ticket-chat-token';
 import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
+import { createRatingToken, RATING_LINK_TTL_MS } from './ticket-rating-token';
 
 export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT';
 
@@ -64,6 +65,9 @@ const TICKET_SELECT = {
   closedAt: true,
   createdAt: true,
   updatedAt: true,
+  satisfactionScore: true,
+  satisfactionComment: true,
+  satisfactionAt: true,
   raisedForCustomer: {
     select: { id: true, companyName: true },
   },
@@ -671,6 +675,24 @@ export class TicketsService {
       }
     }
 
+    // Closed: ask the customer "How did we do?" (one link per score, tied to this closure)
+    let ratingLinks: string[] | undefined;
+    if (newStatus === 'CLOSED' && customerEmail && updated.raisedForCustomer?.id) {
+      try {
+        const token = createRatingToken({
+          tn: tenantId,
+          t: ticketId,
+          c: updated.raisedForCustomer.id,
+          cl: now.getTime(),
+          exp: now.getTime() + RATING_LINK_TTL_MS,
+        });
+        const base = `${this.notificationsService.getWebBaseUrl()}/ticket-rating?token=${encodeURIComponent(token)}`;
+        ratingLinks = [1, 2, 3, 4, 5].map((score) => `${base}&score=${score}`);
+      } catch (err) {
+        this.logger.warn(`Could not create rating links for ${ticketId}: ${err}`);
+      }
+    }
+
     await this.notificationsService.dispatchStatusChanged({
       tenantId,
       ticket: updated,
@@ -681,6 +703,7 @@ export class TicketsService {
       customerPhone,
       note: customerMessage,
       feedbackLinks,
+      ratingLinks,
     });
 
     return updated;
@@ -1255,6 +1278,20 @@ export class TicketsService {
       this.prisma.employeeProfile.count({ where: { tenantId, user: { deletedAt: null } } }),
     ]);
 
+    // Customer satisfaction (CSAT) for the same filtered tickets
+    const ratedWhere: Prisma.ServiceTicketWhereInput = { ...baseWhere, satisfactionScore: { not: null } };
+    const [csatAgg, csatSatisfied] = await Promise.all([
+      this.prisma.serviceTicket.aggregate({ where: ratedWhere, _avg: { satisfactionScore: true }, _count: { satisfactionScore: true } }),
+      this.prisma.serviceTicket.count({ where: { ...baseWhere, satisfactionScore: { gte: 4 } } }),
+    ]);
+    const ratedCount = csatAgg._count.satisfactionScore;
+    const customerSatisfaction = {
+      ratedCount,
+      averageScore: ratedCount ? Math.round((csatAgg._avg.satisfactionScore ?? 0) * 10) / 10 : null,
+      /** Share of ratings that were 4 or 5 (the usual CSAT %) */
+      satisfiedPercent: ratedCount ? Math.round((csatSatisfied / ratedCount) * 100) : null,
+    };
+
     // 1. Group Breakdown: Tickets by Department
     const deptCountMap: Record<string, { id: string; name: string; count: number }> = {};
     for (const d of departments) {
@@ -1446,6 +1483,7 @@ export class TicketsService {
     }
 
     return {
+      customerSatisfaction,
       total: totalCount,
       open: openCount,
       inProgress: inProgressCount + assignedCount,
