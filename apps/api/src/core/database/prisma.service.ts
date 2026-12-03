@@ -216,22 +216,18 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /**
-   * Safely and permanently purges any tenant(s), child records, and associated non-superadmin users
-   * matching a given keyword / slug / company name (e.g. 'infosys').
+   * Permanently deletes ONE tenant (exact slug or id), its child records, and its users that
+   * belong to no other tenant. Never matches partially.
    */
   async purgeTarget(identifier: string) {
     try {
       const term = identifier.trim().toLowerCase();
       if (!term) return { purgedTenants: 0, purgedUsers: 0 };
 
+      // Exact match only (slug or id). A partial match once meant deleting "inf" also wiped "infosys".
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(term);
       const matchingTenants = await this.tenant.findMany({
-        where: {
-          OR: [
-            { slug: term },
-            { slug: { contains: term, mode: 'insensitive' } },
-            { name: { contains: term, mode: 'insensitive' } },
-          ],
-        },
+        where: isUuid ? { OR: [{ id: term }, { slug: term }] } : { slug: term },
       });
 
       let purgedTenants = 0;
@@ -314,26 +310,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         }
       }
 
-      // Purge any orphan users whose email matches term (except super admin)
-      const orphanUsers = await this.user.findMany({
-        where: {
-          email: { contains: term, mode: 'insensitive' },
-          isSuperAdmin: false,
-        },
-      });
-
-      for (const u of orphanUsers) {
-        logger.info({ userId: u.id, email: u.email }, `[PrismaService] Purging user "${u.email}"`);
-        await this.notification.deleteMany({ where: { userId: u.id } });
-        await this.emailVerificationToken.deleteMany({ where: { userId: u.id } });
-        await this.passwordResetToken.deleteMany({ where: { userId: u.id } });
-        await this.session.deleteMany({ where: { userId: u.id } });
-        await this.tenantMembership.deleteMany({ where: { userId: u.id } });
-        await this.auditEvent.deleteMany({ where: { actorId: u.id } });
-        await this.user.delete({ where: { id: u.id } });
-        purgedUsers++;
-      }
-
       return { purgedTenants, purgedUsers };
     } catch (err: any) {
       logger.warn({ error: err.message }, `[PrismaService] purgeTarget error for "${identifier}"`);
@@ -386,37 +362,29 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     try {
       const { hashPassword } = await import('@kalpak/auth');
 
-      const superAdmins = [
-        {
-          email: 'kalpak123@gmail.com',
-          password: 'Kalpaksolutions123',
-          fullName: 'Kalpak Super Administrator',
-        },
-        {
-          email: 'admin@kalpak.com',
-          password: 'KalpakAdmin123!',
-          fullName: 'System Super Administrator',
-        },
-      ];
+      const emails = ['kalpak123@gmail.com', 'admin@kalpak.com'];
+      const names: Record<string, string> = {
+        'kalpak123@gmail.com': 'Kalpak Super Administrator',
+        'admin@kalpak.com': 'System Super Administrator',
+      };
+      // The first password comes from the environment. Existing accounts are never touched again:
+      // resetting them on every start meant anyone who read the code could log in as super admin.
+      const initialPassword =
+        process.env.SUPER_ADMIN_INITIAL_PASSWORD ||
+        (process.env.NODE_ENV === 'production' ? '' : 'Kalpaksolutions123');
 
-      for (const sa of superAdmins) {
-        const passwordHash = await hashPassword(sa.password);
-        await this.user.upsert({
-          where: { email: sa.email },
-          update: {
-            fullName: sa.fullName,
-            passwordHash,
-            isActive: true,
-            isSuperAdmin: true,
-            emailVerified: true,
-            emailVerifiedAt: new Date(),
-            mfaEnabled: false,
-            deletedAt: null,
-          },
-          create: {
-            email: sa.email,
-            fullName: sa.fullName,
-            passwordHash,
+      for (const email of emails) {
+        const existing = await this.user.findUnique({ where: { email }, select: { id: true } });
+        if (existing) continue;
+        if (!initialPassword) {
+          logger.warn({ email }, '[PrismaService] Super admin missing; set SUPER_ADMIN_INITIAL_PASSWORD to create it');
+          continue;
+        }
+        await this.user.create({
+          data: {
+            email,
+            fullName: names[email]!,
+            passwordHash: await hashPassword(initialPassword),
             isActive: true,
             isSuperAdmin: true,
             emailVerified: true,

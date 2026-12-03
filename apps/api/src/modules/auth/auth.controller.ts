@@ -202,12 +202,13 @@ export class AuthController {
   @ApiOperation({ summary: 'Check if user has verified email on mobile device and fetch 2FA QR code for computer screen' })
   async getVerificationStatus(
     @Query('email') email: string,
+    @Query('key') key: string | undefined,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response
   ) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.get('user-agent');
-    const result = await this.authService.getVerificationStatus(email, ipAddress, userAgent);
+    const result = await this.authService.getVerificationStatus(email, ipAddress, userAgent, key);
 
     if (result.token) {
       const maxAgeMs = this.config.SESSION_TTL_HOURS * 60 * 60 * 1000;

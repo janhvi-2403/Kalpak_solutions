@@ -163,6 +163,15 @@ function SignupContent() {
         }),
       });
 
+      // Private key that lets this browser continue on its own once the email is verified on a phone
+      if (response?.verificationWaitKey) {
+        try {
+          sessionStorage.setItem(`kalpak_verify_wait:${email.trim().toLowerCase()}`, response.verificationWaitKey);
+        } catch {
+          /* storage unavailable: the user signs in after verifying instead */
+        }
+      }
+
       // Redirect client admin directly to verify email screen or backend redirectUrl with plan and returnUrl preserved
       const baseRedirect = response?.redirectUrl || `/verify-email?email=${encodeURIComponent(email.trim().toLowerCase())}`;
       const separator = baseRedirect.includes('?') ? '&' : '?';

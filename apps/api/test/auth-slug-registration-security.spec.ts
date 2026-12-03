@@ -46,6 +46,8 @@ describe('Auth Organization Slug & Email Verification Security', () => {
       session: {
         create: jest.fn().mockResolvedValue({ id: 'session-test-uuid' }),
       },
+      purgeTarget: jest.fn().mockResolvedValue({ purgedTenants: 1, purgedUsers: 1 }),
+      purgeUserByEmail: jest.fn().mockResolvedValue(true),
       $transaction: jest.fn((callback) => {
         if (typeof callback === 'function') {
           return callback(mockPrisma);
@@ -111,9 +113,26 @@ describe('Auth Organization Slug & Email Verification Security', () => {
   });
 
   describe('2. Slug Uniqueness & Concurrent P2002 Race Handling', () => {
+    it('an abandoned (never verified) organisation is removed by its exact id, nothing else', async () => {
+      mockPrisma.tenant.findUnique.mockResolvedValue({
+        id: 'abandoned-tenant-uuid',
+        slug: 'inf',
+        memberships: [{ user: { emailVerified: false, isSuperAdmin: false } }],
+      });
+      await authService
+        .signup({ companyName: 'Inf', slug: 'inf', fullName: 'A B', email: 'a@inf.com', password: 'Password123!' } as any)
+        .catch(() => undefined);
+      expect(mockPrisma.purgeTarget).toHaveBeenCalledWith('abandoned-tenant-uuid');
+      expect(mockPrisma.purgeTarget).not.toHaveBeenCalledWith('inf');
+    });
+
     it('should throw ConflictException when slug already exists in database pre-check', async () => {
       mockPrisma.user.findUnique.mockResolvedValue(null);
-      mockPrisma.tenant.findUnique.mockResolvedValue({ id: 'existing-tenant-uuid', slug: 'acme-corp' });
+      mockPrisma.tenant.findUnique.mockResolvedValue({
+        id: 'existing-tenant-uuid',
+        slug: 'acme-corp',
+        memberships: [{ user: { emailVerified: true, isSuperAdmin: false } }],
+      });
 
       const signupDto = {
         companyName: 'Acme Corp',
@@ -241,6 +260,7 @@ describe('Auth Organization Slug & Email Verification Security', () => {
         email: 'bob@example.com',
         expiresAt: new Date(Date.now() + 3600 * 1000),
         usedAt: new Date(Date.now() - 600 * 1000), // Already used!
+        user: { id: 'user-uuid', mfaEnabled: true, memberships: [] },
       });
 
       const res = await authService.verifyEmail({ token: 'used-token-val' });

@@ -104,6 +104,13 @@ function VerifyEmailContent() {
     const targetEmail = (resendEmail || initialEmail).trim().toLowerCase();
     if (!targetEmail) return;
 
+    let waitKey: string | null = null;
+    try {
+      waitKey = sessionStorage.getItem(`kalpak_verify_wait:${targetEmail}`);
+    } catch {
+      waitKey = null;
+    }
+
     let isMounted = true;
     const interval = setInterval(async () => {
       try {
@@ -113,7 +120,7 @@ function VerifyEmailContent() {
           mfaConfigured?: boolean;
           token?: string;
           mfaSetup?: MfaSetupData;
-        }>(`/auth/verification-status?email=${encodeURIComponent(targetEmail)}`);
+        }>('/auth/verification-status', { params: { email: targetEmail, ...(waitKey && { key: waitKey }) } });
 
         if (!isMounted) return;
 

@@ -12,6 +12,10 @@ describe('MailService with Resend Integration', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     process.env = { ...originalEnv };
+    // These tests cover the Resend path: switch off the SMTP/Gmail settings a local .env may have
+    for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'SMTP_PORT', 'GMAIL_USER', 'GMAIL_APP_PASSWORD', 'EMAIL_PROVIDER', 'EMAIL_OUTBOUND_PROVIDER', 'EMAIL_FROM', 'RESEND_API_KEY', 'SENDGRID_API_KEY']) {
+      delete process.env[key];
+    }
 
     mockResendSend = jest.fn();
     (Resend as unknown as jest.Mock).mockImplementation(() => ({
@@ -44,13 +48,13 @@ describe('MailService with Resend Integration', () => {
       expect(fromAddress).toBe('Kalpak Support <notifications@kalpak.solutions>');
     });
 
-    it('should fall back to authorized domain when EMAIL_FROM is not explicitly set', () => {
+    it('should fall back to the verified sender when EMAIL_FROM is not explicitly set', () => {
       process.env.RESEND_API_KEY = 're_test_key_12345';
       delete process.env.EMAIL_FROM;
       mailService.onModuleInit();
 
       const fromAddress = mailService.getFromAddress();
-      expect(fromAddress).toBe('Kalpak Solutions <onboarding@resend.dev>');
+      expect(fromAddress).toBe('Kalpak Solutions <janhvipagare3@gmail.com>');
     });
   });
 
@@ -75,7 +79,7 @@ describe('MailService with Resend Integration', () => {
       expect(result.provider).toBe('resend');
       expect(result.messageId).toBe('resend_msg_abc123');
       expect(mockResendSend).toHaveBeenCalledWith({
-        from: 'Kalpak Solutions <onboarding@resend.dev>',
+        from: 'Kalpak Solutions <janhvipagare3@gmail.com>',
         to: ['user@example.com'],
         subject: 'Verify Your Email',
         text: 'Please verify your email address.',
@@ -168,7 +172,7 @@ describe('MailService with Resend Integration', () => {
       expect(mockResendSend).toHaveBeenCalledWith(
         expect.objectContaining({
           to: ['admin@acme.com'],
-          subject: 'Verify your email address - Acme Corp',
+          subject: 'Kalpak Solutions - Verify your email address (Acme Corp)',
           html: expect.stringContaining('/verify-email?token=raw_secret_token_123'),
         })
       );

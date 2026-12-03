@@ -42,6 +42,7 @@ import {
 } from '@kalpak/types';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
+import { createHmac, timingSafeEqual } from 'crypto';
 import { SubdomainResolverService } from '../../core/tenant/subdomain-resolver.service';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 
@@ -318,8 +319,8 @@ export class AuthService {
     });
     if (existingUser) {
       if (!existingUser.emailVerified && !existingUser.isSuperAdmin) {
-        // Safe auto-cleanup of abandoned or unverified previous registration
-        await this.prisma.purgeTarget(email);
+        // Abandoned, never-verified registration with this exact email: remove that one user
+        await this.prisma.purgeUserByEmail(email);
       } else {
         throw new ConflictException('An account with this email address already exists');
       }
@@ -341,8 +342,8 @@ export class AuthService {
         members.every((m: any) => !m.user?.emailVerified && !m.user?.isSuperAdmin);
 
       if (hasUnverifiedMembers) {
-        // Safe auto-cleanup of abandoned or unverified test tenant registration
-        await this.prisma.purgeTarget(slug);
+        // Abandoned, never-verified organisation with this exact slug: remove that one tenant
+        await this.prisma.purgeTarget(existingTenant.id);
       } else {
         throw new ConflictException(`The organization slug "${slug}" is already taken. Please choose another.`);
       }
@@ -543,11 +544,9 @@ export class AuthService {
       },
     ];
 
-    const baseUrl =
-      typeof this.mailService?.getWebBaseUrl === 'function'
-        ? this.mailService.getWebBaseUrl()
-        : 'https://kalpak-web-wzow.onrender.com';
-    const verificationUrl = `${baseUrl}/verify-email?token=${token}`;
+    // The verification link itself is only ever sent by email (returning it here would let anyone
+    // verify an address they do not own).
+    void token;
     const redirectUrl = `/verify-email?email=${encodeURIComponent(email)}`;
 
     return {
@@ -562,7 +561,8 @@ export class AuthService {
       emailVerificationRequired: !user.emailVerified,
       emailDelivered,
       redirectUrl,
-      verificationUrl,
+      // Lets THIS browser continue automatically once the email is verified on another device
+      verificationWaitKey: user.createdAt ? this.verificationWaitKey(user.id, user.createdAt) : undefined,
     };
   }
 
@@ -672,7 +672,23 @@ export class AuthService {
     };
   }
 
-  async getVerificationStatus(email: string, ipAddress?: string, userAgent?: string) {
+  /** Secret handed to the signing-up browser only; proves the status poll comes from that browser. */
+  private verificationWaitKey(userId: string, createdAt: Date): string {
+    return createHmac('sha256', this.config.SESSION_SECRET)
+      .update(`verification-wait:${userId}:${createdAt.getTime()}`)
+      .digest('base64url');
+  }
+
+  private isValidWaitKey(user: { id: string; createdAt: Date }, key?: string): boolean {
+    if (!key) return false;
+    // Only for the onboarding window, not forever
+    if (Date.now() - user.createdAt.getTime() > 48 * 60 * 60 * 1000) return false;
+    const expected = Buffer.from(this.verificationWaitKey(user.id, user.createdAt));
+    const given = Buffer.from(key);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  }
+
+  async getVerificationStatus(email: string, ipAddress?: string, userAgent?: string, waitKey?: string) {
     const targetEmail = (email || '').trim().toLowerCase();
     if (!targetEmail) {
       return { verified: false, message: 'Email is required' };
@@ -703,7 +719,11 @@ export class AuthService {
       };
     }
 
-    // Email is verified (e.g. via phone), but 2FA is not yet configured
+    // Email is verified (e.g. via phone), but 2FA is not yet configured. Only the browser that
+    // signed up (it holds the wait key) may continue here; anyone else must sign in normally.
+    if (!this.isValidWaitKey(user, waitKey)) {
+      return { verified: true, emailVerified: true, mfaConfigured: false, signInRequired: true };
+    }
     const memberships = user.memberships || [];
     const defaultM = memberships.find((m) => m.isDefault) || memberships[0];
     const activeTenantId = defaultM?.tenantId || null;

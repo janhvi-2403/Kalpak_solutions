@@ -8,6 +8,24 @@ import { AppModule } from './app.module';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 
+/**
+ * Secrets that still have their built-in development value are public (they are in the code),
+ * so anyone could forge sessions or links with them. Warn loudly in production; we do not
+ * crash, because changing some of them (e.g. MFA_ENCRYPTION_KEY) needs a planned rollover.
+ */
+function warnAboutUnsafeSecrets() {
+  if (process.env.NODE_ENV !== 'production') return;
+  const names = ['SESSION_SECRET', 'CSRF_SECRET', 'MFA_ENCRYPTION_KEY', 'INITIAL_BOOTSTRAP_SECRET', 'EMAIL_WEBHOOK_SECRET'];
+  const unsafe = names.filter((n) => {
+    const v = process.env[n];
+    return !v || /^dev_/.test(v);
+  });
+  if (process.env.SMTP_HOST && (!process.env.SMTP_USER || !process.env.SMTP_PASS)) unsafe.push('SMTP_USER/SMTP_PASS');
+  if (unsafe.length) {
+    logger.warn({ unsafe }, '[Kalpak API] SECURITY: these secrets are missing or use the public default value. Set them in the Render dashboard.');
+  }
+}
+
 async function bootstrap() {
   const config = getConfig();
 
@@ -151,6 +169,7 @@ async function bootstrap() {
   const port = config.PORT;
   await app.listen(port, '0.0.0.0');
   logger.info(`[Kalpak API] Server successfully listening on 0.0.0.0:${port}`);
+  warnAboutUnsafeSecrets();
   logger.info(`[Kalpak API] Swagger OpenAPI documentation available at http://localhost:${port}/api/docs`);
 }
 
