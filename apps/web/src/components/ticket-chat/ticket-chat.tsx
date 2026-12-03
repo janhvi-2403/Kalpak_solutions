@@ -55,6 +55,8 @@ export interface ChatConversation {
   canSend: boolean;
   notice: string | null;
   serverTime: string;
+  /** Customer view, first load only: token for the "My requests" page */
+  historyToken?: string;
 }
 
 /** Poll fast while the chat is on screen, slowly in a background tab. */

@@ -148,6 +148,7 @@ export class EmailNotificationAdapter {
         payload.subject,
         payload.data.message || payload.data.note || '',
         payload.data.chatUrl ? `Chat with our support team: ${payload.data.chatUrl}` : '',
+        payload.data.historyUrl ? `All your requests: ${payload.data.historyUrl}` : '',
         link ? `View details: ${link}` : 'Reply to this email to add details.',
       ]
         .filter(Boolean)
@@ -236,6 +237,11 @@ export class EmailNotificationAdapter {
             </a>
           </p>
           <p style="margin: 0 0 16px; font-size: 12px; color: #64748b;">Opens a live conversation about this ticket. No login needed.</p>` : ''}
+
+          ${payload.data.historyUrl ? `
+          <p style="margin: 0 0 16px; font-size: 12px; color: #64748b;">
+            <a href="${esc(payload.data.historyUrl)}" style="color: #2563eb;">See all your requests and their status</a>
+          </p>` : ''}
 
           ${link ? `<p style="margin: 24px 0;">
             <a href="${esc(link)}" style="background-color: #f97316; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">

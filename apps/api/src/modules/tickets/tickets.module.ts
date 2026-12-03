@@ -1,3 +1,5 @@
+import { CustomerHistoryController } from './customer-history.controller';
+import { CustomerHistoryService } from './customer-history.service';
 import { CannedRepliesController } from './canned-replies.controller';
 import { CannedRepliesService } from './canned-replies.service';
 import { Module } from '@nestjs/common';
@@ -17,8 +19,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [AuditModule, NotificationsModule],
-  controllers: [TicketsController, CannedRepliesController, TicketFeedbackController, TicketChatController, TicketRatingController],
-  providers: [TicketsService, TicketAssignmentService, TicketFeedbackService, TicketChatService, TicketAutomationService, TicketRatingService, TicketAttachmentsService, CannedRepliesService],
+  controllers: [TicketsController, CustomerHistoryController, CannedRepliesController, TicketFeedbackController, TicketChatController, TicketRatingController],
+  providers: [TicketsService, TicketAssignmentService, TicketFeedbackService, TicketChatService, TicketAutomationService, TicketRatingService, TicketAttachmentsService, CannedRepliesService, CustomerHistoryService],
   exports: [TicketsService, TicketAssignmentService, TicketAttachmentsService],
 })
 export class TicketsModule {}

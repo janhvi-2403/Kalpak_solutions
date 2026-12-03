@@ -1,6 +1,7 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useRef } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { apiClient, apiUrl } from '@/lib/api-client';
 import { ChatConversation, PresenceDot, TicketChatThread, useTicketChat } from '@/components/ticket-chat/ticket-chat';
@@ -54,6 +55,12 @@ function TicketChatContent() {
   const chat = useTicketChat(load, send, sendFile);
   const c = chat.conversation;
 
+  // Kept from the first load (later polls do not repeat it)
+  const [historyToken, setHistoryToken] = useState<string | null>(null);
+  useEffect(() => {
+    if (c?.historyToken) setHistoryToken(c.historyToken);
+  }, [c?.historyToken]);
+
   // New-message hint in the browser tab while the customer is in another tab
   const seenCount = useRef(0);
   useEffect(() => {
@@ -85,7 +92,17 @@ function TicketChatContent() {
       <header className="border-b border-slate-200 px-4 py-3">
         {c ? (
           <>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{c.ticket.companyName} support</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{c.ticket.companyName} support</p>
+              {historyToken && (
+                <Link
+                  href={`/my-requests?token=${encodeURIComponent(historyToken)}`}
+                  className="text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+                >
+                  All my requests →
+                </Link>
+              )}
+            </div>
             <h1 className="text-base font-bold text-slate-900">
               {c.ticket.ticketNumber}: {c.ticket.title}
             </h1>

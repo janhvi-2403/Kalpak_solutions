@@ -7,6 +7,7 @@ import { NotificationListQueryDto, TestNotificationDispatchDto } from './dto/not
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 import { createChatToken, CHAT_LINK_TTL_MS } from '../tickets/ticket-chat-token';
+import { historyTokenFor } from '../tickets/ticket-history-token';
 
 @Injectable()
 export class NotificationsService {
@@ -210,7 +211,7 @@ export class NotificationsService {
           priority: ticket.priority,
           customerName: ticket.raisedForCustomer?.companyName || 'Valued Customer',
           link: externalTicketLink,
-          chatUrl: await this.getCustomerChatLink(tenantId, ticket.id),
+          ...(await this.getCustomerLinks(tenantId, ticket.id)),
         },
       });
     }
@@ -388,7 +389,7 @@ export class NotificationsService {
           newStatus,
           note: note || '',
           link: await this.getCustomerTicketLink(tenantId, ticket.id),
-          chatUrl: await this.getCustomerChatLink(tenantId, ticket.id),
+          ...(await this.getCustomerLinks(tenantId, ticket.id)),
           ...(feedbackLinks && { feedbackYesUrl: feedbackLinks.yes, feedbackNoUrl: feedbackLinks.no }),
           ...(ratingLinks && ratingLinks.length === 5 && { ratingUrls: ratingLinks }),
         },
@@ -433,6 +434,22 @@ export class NotificationsService {
    * "Chat with us" link for the customer behind this ticket. Works without logging in (signed
    * link for this ticket and customer only). Null when the ticket has no customer.
    */
+  /** Chat link for this ticket plus the customer's "My requests" link (both work without login). */
+  async getCustomerLinks(tenantId: string, ticketId: string): Promise<{ chatUrl: string | null; historyUrl: string | null }> {
+    const chatUrl = await this.getCustomerChatLink(tenantId, ticketId);
+    if (!chatUrl) return { chatUrl: null, historyUrl: null };
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId },
+      select: { raisedForCustomerId: true },
+    });
+    try {
+      const token = historyTokenFor(tenantId, ticket!.raisedForCustomerId!);
+      return { chatUrl, historyUrl: `${this.getWebBaseUrl()}/my-requests?token=${encodeURIComponent(token)}` };
+    } catch {
+      return { chatUrl, historyUrl: null };
+    }
+  }
+
   async getCustomerChatLink(tenantId: string, ticketId: string): Promise<string | null> {
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id: ticketId, tenantId },
@@ -503,7 +520,7 @@ export class NotificationsService {
         title: params.ticket.title,
         message: `${params.engineerName} from our support team has been assigned to your ticket and will contact you shortly. You can reply to this email to add details.`,
         link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
-        chatUrl: await this.getCustomerChatLink(params.tenantId, params.ticket.id),
+        ...(await this.getCustomerLinks(params.tenantId, params.ticket.id)),
       },
     });
   }
@@ -534,7 +551,7 @@ export class NotificationsService {
         message: params.message,
         authorName: params.authorName || undefined,
         link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
-        chatUrl: await this.getCustomerChatLink(params.tenantId, params.ticket.id),
+        ...(await this.getCustomerLinks(params.tenantId, params.ticket.id)),
       },
     });
   }

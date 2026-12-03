@@ -2,6 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { TicketEventType } from '@kalpak/database';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TicketsService } from './tickets.service';
+import { historyTokenFor } from './ticket-history-token';
 import { isChatOnline, verifyChatToken } from './ticket-chat-token';
 import { AttachmentInfo, TicketAttachmentsService, UploadedFileLike } from './ticket-attachments.service';
 
@@ -19,6 +20,8 @@ export interface ChatMessage {
 }
 
 export interface ChatConversation {
+  /** Customer view only: token for the "My requests" page */
+  historyToken?: string;
   ticket: {
     ticketNumber: string;
     title: string;
@@ -72,12 +75,14 @@ export class TicketChatService {
   // Customer side (signed link)
   // ─────────────────────────────────────────────────────────────────────────
   async customerView(token: string, after?: string): Promise<ChatConversation> {
-    const { tenantId, ticketId } = await this.authorizeCustomer(token);
+    const { tenantId, ticketId, customerId } = await this.authorizeCustomer(token);
     await this.prisma.serviceTicket.updateMany({
       where: { id: ticketId, tenantId },
       data: { customerLastSeenAt: new Date() },
     });
-    return this.buildConversation(tenantId, ticketId, 'CUSTOMER', after);
+    const conversation = await this.buildConversation(tenantId, ticketId, 'CUSTOMER', after);
+    // Link to all of this customer's requests (only on the first load, not every poll)
+    return after ? conversation : { ...conversation, historyToken: historyTokenFor(tenantId, customerId) };
   }
 
   async customerSend(token: string, rawBody: string) {
@@ -253,7 +258,7 @@ export class TicketChatService {
     if (!ticket || !customer) {
       throw new NotFoundException('This chat link is invalid or has expired. Please reply to the email instead.');
     }
-    return { tenantId: payload.tn, ticketId: ticket.id, customerEmail: customer.email };
+    return { tenantId: payload.tn, ticketId: ticket.id, customerId: payload.c, customerEmail: customer.email };
   }
 
   private async buildConversation(
