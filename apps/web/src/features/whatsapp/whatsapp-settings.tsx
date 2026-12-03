@@ -342,14 +342,16 @@ export function WhatsAppSettings({ planName }: { planName?: string }) {
               disabled={busy || testPhone.trim().length < 8}
               onClick={() =>
                 run(async () => {
-                  const r = await apiClient<{ ok: boolean; error?: string; hint?: string }>('/whatsapp/test', {
+                  const r = await apiClient<{ ok: boolean; error?: string; hint?: string; connectionWorks?: boolean }>('/whatsapp/test', {
                     method: 'POST',
                     body: JSON.stringify({ phone: testPhone.trim() }),
                   });
                   setMessage(
                     r.ok
                       ? { ok: true, text: r.hint || 'Sent.' }
-                      : { ok: false, text: `Meta said: ${r.error}${r.hint ? `. ${r.hint}` : ''}` },
+                      : r.connectionWorks
+                      ? { ok: true, text: r.hint || 'Connection works.' }
+                      : { ok: false, text: r.hint ? r.hint : `Meta said: ${r.error}` },
                   );
                   await load();
                 })

@@ -312,6 +312,48 @@ export class WhatsAppService {
     return this.view(tenantId);
   }
 
+  /** The WhatsApp Business Account the token is allowed to manage (from Meta's token info). */
+  private async findBusinessAccountId(token: string): Promise<string | null> {
+    try {
+      const res = await fetch(`${GRAPH_URL}/debug_token?input_token=${encodeURIComponent(token)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const json: any = await res.json().catch(() => ({}));
+      const scopes: any[] = json?.data?.granular_scopes ?? [];
+      const ids =
+        scopes.find((x) => x?.scope === 'whatsapp_business_management')?.target_ids ??
+        scopes.find((x) => x?.scope === 'whatsapp_business_messaging')?.target_ids ??
+        [];
+      const id = ids.map(String).find((v: string) => /^\d{5,40}$/.test(v));
+      return id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Meta's ready-made "hello_world" template (exists on every test account): proves the connection works. */
+  private async sendHelloWorld(tenantId: string, to: string): Promise<boolean> {
+    const conn = await this.getConnection(tenantId);
+    if (!conn) return false;
+    try {
+      const res = await fetch(`${GRAPH_URL}/${encodeURIComponent(conn.phoneNumberId)}/messages`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${decryptSecret(conn.accessTokenEnc, this.key)}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          messaging_product: 'whatsapp',
+          to,
+          type: 'template',
+          template: { name: 'hello_world', language: { code: 'en_US' } },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * "Set up template for me": looks up the company's template in Meta with its own token.
    * Approved → fixes the language in Kalpak if needed. Missing → creates it in Meta (Utility,
@@ -320,13 +362,18 @@ export class WhatsAppService {
   async setupTemplate(tenantId: string) {
     const conn = await this.prisma.whatsAppConnection.findUnique({ where: { tenantId } });
     if (!conn) throw new NotFoundException('Connect WhatsApp first.');
-    const waba = String(conn.businessAccountId ?? '').trim();
-    if (!/^\d{5,40}$/.test(waba)) {
-      throw new BadRequestException(
-        `Kalpak needs your WhatsApp Business Account ID for this: the long number on Meta's "Try it out" page. Add it under "Change number or keys".`,
-      );
-    }
     const token = decryptSecret(conn.accessTokenEnc, this.key);
+    let waba = String(conn.businessAccountId ?? '').trim();
+    if (!/^\d{5,40}$/.test(waba)) {
+      // Not filled in (or something else was typed): ask Meta which account this token manages.
+      waba = (await this.findBusinessAccountId(token)) ?? '';
+      if (!waba) {
+        throw new BadRequestException(
+          `Kalpak needs your WhatsApp Business Account ID for this: the long number on Meta's "Try it out" page. Add it under "Change number or keys".`,
+        );
+      }
+      await this.prisma.whatsAppConnection.update({ where: { tenantId }, data: { businessAccountId: waba } });
+    }
     const graph = async (path: string, init?: { method: string; body: unknown }) => {
       const res = await fetch(`${GRAPH_URL}/${path}`, {
         method: init?.method ?? 'GET',
@@ -409,24 +456,53 @@ export class WhatsAppService {
   }
 
   async sendTest(tenantId: string, phone: string) {
-    const conn = await this.getConnection(tenantId);
-    if (!normalizePhone(phone)) throw new BadRequestException('Enter a mobile number with country code, e.g. +91 98765 43210.');
-    const result = await this.send(tenantId, {
-      to: phone,
-      text: 'Test message from your support desk. WhatsApp notifications are working.',
-      template: { reference: 'TEST-0001', update: 'WhatsApp notifications are connected', extra: 'This is a test message.' },
-      forceTemplate: true,
-    });
-    return {
-      ...result,
-      hint: result.ok
-        ? 'Sent. It should arrive within a minute.'
-        : /template/i.test(result.error ?? '')
-          ? `Meta has no approved template "${conn?.templateName || TEMPLATE_GUIDE.name}" in language "${conn?.templateLanguage || 'en'}". In WhatsApp Manager check the template's exact name, that it is Approved, and its language (English = en, English (US) = en_US); then fix it under "Change number or keys".`
-          : /recipient|allowed list|not in allowed/i.test(result.error ?? '')
-            ? 'With a Meta test number you can only message numbers added to the allowed list in Meta.'
-            : undefined,
-    };
+    const to = normalizePhone(phone);
+    if (!to) throw new BadRequestException('Enter a mobile number with country code, e.g. +91 98765 43210.');
+    const attempt = () =>
+      this.send(tenantId, {
+        to: phone,
+        text: 'Test message from your support desk. WhatsApp notifications are working.',
+        template: { reference: 'TEST-0001', update: 'WhatsApp notifications are connected', extra: 'This is a test message.' },
+        forceTemplate: true,
+      });
+
+    let result = await attempt();
+    if (result.ok) return { ...result, hint: 'Sent. It should arrive within a minute.' };
+
+    if (/recipient|allowed list|not in allowed/i.test(result.error ?? '')) {
+      return {
+        ...result,
+        hint: 'With a Meta test number you can only message numbers added to the allowed list in Meta (Try it out → To → Manage phone number list).',
+      };
+    }
+
+    if (/template|132001|translation/i.test(result.error ?? '')) {
+      // Repair the template by ourselves: fix the language, or create it in Meta.
+      let setup: { status: string; message: string } | null = null;
+      let setupError: string | null = null;
+      try {
+        setup = await this.setupTemplate(tenantId);
+      } catch (err: any) {
+        setupError = err?.message ?? String(err);
+      }
+      if (setup?.status === 'READY') {
+        result = await attempt();
+        if (result.ok) return { ...result, error: undefined, hint: 'Kalpak fixed the template setting. Test sent; it should arrive within a minute.' };
+      }
+      // The update template is not usable yet: prove the connection itself with Meta's hello_world.
+      const helloOk = await this.sendHelloWorld(tenantId, to);
+      const why = setup?.message ?? setupError ?? result.error;
+      return {
+        ...result,
+        ok: false,
+        connectionWorks: helloOk,
+        hint: helloOk
+          ? `Your WhatsApp connection works: Meta's "Hello World" test message was sent to your phone. Ticket updates need your own template: ${why}`
+          : why,
+      };
+    }
+
+    return { ...result, hint: undefined };
   }
 
   // ─────────────────────────────────────────────────────────────────────────

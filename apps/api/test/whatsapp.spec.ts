@@ -292,3 +292,47 @@ describe('"Set up template for me"', () => {
     expect((global as any).fetch).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Send test repairs the template by itself', () => {
+  const reply = (body: any, ok = true) => ({ ok, status: ok ? 200 : 400, json: async () => body });
+  function build(conn: any) {
+    const { prisma } = prismaMock({ conn });
+    prisma.whatsAppConnection.update = jest.fn().mockResolvedValue({});
+    prisma.whatsAppMessage.groupBy = jest.fn().mockResolvedValue([]);
+    return { svc: new WhatsAppService(prisma, { has: async () => true } as any), prisma };
+  }
+  const templateError = reply({ error: { message: '(#132001) Template name does not exist in the translation' } }, false);
+
+  it('wrong language → switches to the approved one and the retry is sent', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(templateError) // first send
+      .mockResolvedValueOnce(reply({ data: [{ name: 'kalpak_ticket_update', language: 'en_US', status: 'APPROVED' }] })) // list
+      .mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.OK' }] })); // retry
+    (global as any).fetch = fetchMock;
+    const { svc, prisma } = build({ ...CONN, businessAccountId: '987654321098765' });
+    const r = await svc.sendTest('t1', '+91 98765 43210');
+    expect(r.ok).toBe(true);
+    expect(r.hint).toContain('fixed the template');
+    expect(prisma.whatsAppConnection.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ templateLanguage: 'en_US' }) }));
+  });
+
+  it('no account ID typed → found from the token; template created; hello_world proves the connection', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(templateError) // first send
+      .mockResolvedValueOnce(reply({ data: { granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['555666777888999'] }] } })) // debug_token
+      .mockResolvedValueOnce(reply({ data: [] })) // list: none
+      .mockResolvedValueOnce(reply({ id: 'tpl', status: 'PENDING' })) // create
+      .mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.HELLO' }] })); // hello_world
+    (global as any).fetch = fetchMock;
+    const { svc, prisma } = build({ ...CONN, businessAccountId: 'someone@gmail.com' });
+    const r = await svc.sendTest('t1', '+91 98765 43210');
+    expect(prisma.whatsAppConnection.update).toHaveBeenCalledWith({ where: { tenantId: 't1' }, data: { businessAccountId: '555666777888999' } });
+    expect(fetchMock.mock.calls[3][0]).toContain('/555666777888999/message_templates');
+    expect(JSON.parse(fetchMock.mock.calls[4][1].body).template).toEqual({ name: 'hello_world', language: { code: 'en_US' } });
+    expect(r).toMatchObject({ ok: false, connectionWorks: true });
+    expect(r.hint).toContain('connection works');
+    expect(r.hint).toContain('waiting for approval');
+  });
+});
