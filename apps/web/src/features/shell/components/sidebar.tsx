@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { useEntitlements } from '@/lib/entitlements';
 import {
   LifeBuoy,
   Users,
@@ -31,7 +32,19 @@ interface NavItem {
   clientAdminOnly?: boolean;
 }
 
+const EMPLOYEE_LIMIT: Record<string, string> = { STARTER: '5', PROFESSIONAL: '25', ENTERPRISE: 'Unlimited' };
+
 export function Sidebar() {
+  // Real plan of this company (was hardcoded "Starter").
+  const { entitlements } = useEntitlements();
+  const planLabel = !entitlements
+    ? undefined
+    : entitlements.source === 'TRIAL'
+    ? 'Trial'
+    : entitlements.source === 'EXPIRED'
+    ? 'Expired'
+    : entitlements.planName;
+  const employeeLimit = entitlements && entitlements.source !== 'TRIAL' ? EMPLOYEE_LIMIT[entitlements.plan] : undefined;
   const pathname = usePathname();
   const { activeTenant, activeRole, department } = useAuth();
 
@@ -180,10 +193,10 @@ export function Sidebar() {
       clientAdminOnly: true,
     },
     {
-      label: 'Employees (5 Max)',
+      label: 'Employees',
       href: '/dashboard/team',
       icon: Users,
-      badge: 'Starter: 5',
+      badge: employeeLimit ? (employeeLimit === 'Unlimited' ? 'Unlimited' : `Max ${employeeLimit}`) : undefined,
       clientAdminOnly: true,
     },
     {
@@ -249,7 +262,7 @@ export function Sidebar() {
       label: 'Subscription',
       href: '/dashboard/subscription',
       icon: CreditCard,
-      badge: 'Starter',
+      badge: planLabel,
       clientAdminOnly: true,
     },
   ];
@@ -359,9 +372,11 @@ export function Sidebar() {
       <div className="p-3.5 border-t border-slate-800/80 bg-slate-950/40">
         <div className="flex items-center justify-between px-2 py-1 text-xs">
           <span className="font-semibold text-slate-300 truncate">{companyName}</span>
-          <span className="text-[10px] font-mono font-bold bg-orange-500/20 text-orange-400 px-2 py-0.5 rounded border border-orange-500/30">
-            Starter
-          </span>
+          {planLabel && (
+            <span className="text-[10px] font-mono font-bold bg-orange-500/20 text-orange-400 px-2 py-0.5 rounded border border-orange-500/30">
+              {planLabel}
+            </span>
+          )}
         </div>
       </div>
     </aside>

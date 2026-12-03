@@ -35,14 +35,19 @@ export interface Entitlements {
 }
 
 let cached: Promise<Entitlements> | null = null;
+const listeners = new Set<(e: Entitlements) => void>();
 
-/** The current company's plan features (fetched once per page load). */
+/** The current company's plan features (fetched once per page load; force=true after a plan change). */
 export function loadEntitlements(force = false): Promise<Entitlements> {
   if (!cached || force) {
-    cached = apiClient<Entitlements>('/tenants/entitlements');
-    cached.catch(() => {
-      cached = null;
-    });
+    const p = apiClient<Entitlements>('/tenants/entitlements');
+    cached = p;
+    p.then(
+      (e) => listeners.forEach((fn) => fn(e)),
+      () => {
+        if (cached === p) cached = null;
+      },
+    );
   }
   return cached;
 }
@@ -55,11 +60,14 @@ export function useEntitlements() {
   const [data, setData] = useState<Entitlements | null>(null);
   useEffect(() => {
     let alive = true;
+    // Every screen updates when the plan is reloaded (e.g. right after an upgrade).
+    listeners.add(setData);
     loadEntitlements()
       .then((d) => alive && setData(d))
       .catch(() => undefined);
     return () => {
       alive = false;
+      listeners.delete(setData);
     };
   }, []);
   const can = (feature: FeatureKey) => (data ? data.features[feature] !== false : true);
