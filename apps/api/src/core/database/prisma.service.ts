@@ -362,12 +362,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     try {
       const { hashPassword } = await import('@kalpak/auth');
 
-      const emails = ['kalpaksolutions123@gmail.com', 'kalpak123@gmail.com', 'admin@kalpak.com'];
-      const names: Record<string, string> = {
-        'kalpaksolutions123@gmail.com': 'Kalpak Solutions Super Admin',
-        'kalpak123@gmail.com': 'Kalpak Super Administrator',
-        'admin@kalpak.com': 'System Super Administrator',
-      };
+      const PRIMARY = 'kalpaksolutions123@gmail.com';
+      const emails = [PRIMARY];
+      const names: Record<string, string> = { [PRIMARY]: 'Kalpak Solutions Super Admin' };
+      // Old accounts whose passwords were once in the code: switched off once the new one exists
+      const RETIRED = ['kalpak123@gmail.com', 'admin@kalpak.com'];
       // The first password comes from the environment. Existing accounts are never touched again:
       // resetting them on every start meant anyone who read the code could log in as super admin.
       const initialPassword =
@@ -393,6 +392,19 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
             mfaEnabled: false,
           },
         });
+      }
+      const primary = await this.user.findUnique({ where: { email: PRIMARY }, select: { isActive: true, isSuperAdmin: true } });
+      if (primary?.isActive && primary.isSuperAdmin) {
+        const retired = await this.user.findMany({
+          where: { email: { in: RETIRED }, OR: [{ isActive: true }, { isSuperAdmin: true }] },
+          select: { id: true, email: true },
+        });
+        if (retired.length > 0) {
+          const ids = retired.map((u) => u.id);
+          await this.user.updateMany({ where: { id: { in: ids } }, data: { isActive: false, isSuperAdmin: false } });
+          await this.session.updateMany({ where: { userId: { in: ids }, revokedAt: null }, data: { revokedAt: new Date() } });
+          logger.warn({ emails: retired.map((u) => u.email) }, '[PrismaService] Old super admin accounts deactivated');
+        }
       }
       logger.info({ emails }, '[PrismaService] Super Admin accounts checked');
     } catch (error) {
