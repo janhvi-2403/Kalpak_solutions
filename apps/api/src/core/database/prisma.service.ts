@@ -362,8 +362,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     try {
       const { hashPassword } = await import('@kalpak/auth');
 
-      const emails = ['kalpak123@gmail.com', 'admin@kalpak.com'];
+      const emails = ['kalpaksolutions123@gmail.com', 'kalpak123@gmail.com', 'admin@kalpak.com'];
       const names: Record<string, string> = {
+        'kalpaksolutions123@gmail.com': 'Kalpak Solutions Super Admin',
         'kalpak123@gmail.com': 'Kalpak Super Administrator',
         'admin@kalpak.com': 'System Super Administrator',
       };
@@ -393,7 +394,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
           },
         });
       }
-      logger.info('[PrismaService] Super Admin accounts (kalpak123@gmail.com, admin@kalpak.com) verified successfully');
+      logger.info({ emails }, '[PrismaService] Super Admin accounts checked');
     } catch (error) {
       logger.warn({ error }, '[PrismaService] Failed to ensure Super Admin accounts');
     }
