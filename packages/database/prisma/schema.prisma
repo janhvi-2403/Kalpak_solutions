@@ -1544,7 +1544,8 @@ model CannedReply {
 /// A company's request to Kalpak (the platform) for help: billing, bugs, setup, feature requests.
 model PlatformSupportRequest {
   id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  reference         String    @unique @default(dbgenerated("('KSR-'::text || lpad((nextval('platform_support_ref_seq'::regclass))::text, 6, '0'::text))")) @db.VarChar(20)
+  /// KSR-001001, KSR-001002... (set by the API from platform_support_ref_seq)
+  reference         String    @unique @db.VarChar(20)
   tenantId          String    @map("tenant_id") @db.Uuid
   raisedByUserId    String    @map("raised_by_user_id") @db.Uuid
   subject           String    @db.VarChar(200)

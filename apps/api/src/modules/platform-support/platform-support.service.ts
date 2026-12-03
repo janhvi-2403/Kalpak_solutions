@@ -86,6 +86,7 @@ export class PlatformSupportService {
 
     const request = await this.prisma.platformSupportRequest.create({
       data: {
+        reference: await this.nextReference(),
         tenantId,
         raisedByUserId: viewer.userId,
         subject: subject.slice(0, 200),
@@ -98,6 +99,21 @@ export class PlatformSupportService {
     });
     await this.emailKalpak(tenantId, request, viewer.fullName, body, true);
     return this.companyView(tenantId, request.id);
+  }
+
+  /**
+   * Next reference (KSR-001001, KSR-001002...). Made here rather than as a column default, so the
+   * database can also be set up with "prisma db push" (which cannot create sequences).
+   */
+  private async nextReference(): Promise<string> {
+    try {
+      await this.prisma.$executeRawUnsafe('CREATE SEQUENCE IF NOT EXISTS platform_support_ref_seq START 1001');
+      const rows = await this.prisma.$queryRawUnsafe<Array<{ n: bigint | number }>>("SELECT nextval('platform_support_ref_seq') AS n");
+      return `KSR-${String(rows[0]!.n).padStart(6, '0')}`;
+    } catch (err) {
+      logger.warn({ err: String(err) }, "[PlatformSupport] Reference sequence unavailable, using a time-based one");
+      return `KSR-T${Date.now().toString(36).toUpperCase()}`;
+    }
   }
 
   async companyView(tenantId: string, requestId: string, after?: string) {

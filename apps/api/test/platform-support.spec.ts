@@ -43,6 +43,8 @@ function build(request: any = null) {
     },
     tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Infosys' }) },
     $transaction: jest.fn().mockImplementation((ops: any[]) => Promise.all(ops)),
+    $executeRawUnsafe: jest.fn().mockResolvedValue(0),
+    $queryRawUnsafe: jest.fn().mockResolvedValue([{ n: BigInt(1001) }]),
   };
   const mail: any = { sendEmail: jest.fn().mockResolvedValue({ success: true }), getWebBaseUrl: () => 'https://app' };
   const notifications: any = { createNotification: jest.fn().mockResolvedValue({}) };
@@ -56,6 +58,7 @@ describe('Company → Kalpak support', () => {
     expect(prisma.platformSupportRequest.create).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
+          reference: 'KSR-001001',
           tenantId: 't1',
           subject: 'Cannot add employee',
           priority: 'P2',
