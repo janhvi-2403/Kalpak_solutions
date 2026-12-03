@@ -1,6 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ImapFlow } from 'imapflow';
 import { simpleParser, AddressObject } from 'mailparser';
+
+/** Attachments kept per inbound email (each is still checked for type and size). */
+const MAX_EMAIL_ATTACHMENTS = 5;
 import * as nodemailer from 'nodemailer';
 import { randomUUID } from 'crypto';
 import { ParsedGmailMessage } from './gmail.provider';
@@ -265,6 +268,15 @@ export class ImapSmtpProvider {
       references,
       receivedAt: parsed.date || new Date(),
       isAutomated: isAutomatedMessage(parsed.headers, from?.address || ''),
+      // Real attachments only: skip images embedded in the HTML (logos in signatures)
+      attachments: (parsed.attachments || [])
+        .filter((a) => !a.related && a.content && a.content.length > 0)
+        .slice(0, MAX_EMAIL_ATTACHMENTS)
+        .map((a) => ({
+          fileName: a.filename || 'attachment',
+          contentType: a.contentType || 'application/octet-stream',
+          content: a.content,
+        })),
       rawPayload: null,
     };
   }

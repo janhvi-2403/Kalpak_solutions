@@ -9,13 +9,14 @@ import { TicketChatController } from './ticket-chat.controller';
 import { TicketAutomationService } from './ticket-automation.service';
 import { TicketRatingService } from './ticket-rating.service';
 import { TicketRatingController } from './ticket-rating.controller';
+import { TicketAttachmentsService } from './ticket-attachments.service';
 import { AuditModule } from '../audit/audit.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [AuditModule, NotificationsModule],
   controllers: [TicketsController, TicketFeedbackController, TicketChatController, TicketRatingController],
-  providers: [TicketsService, TicketAssignmentService, TicketFeedbackService, TicketChatService, TicketAutomationService, TicketRatingService],
-  exports: [TicketsService, TicketAssignmentService],
+  providers: [TicketsService, TicketAssignmentService, TicketFeedbackService, TicketChatService, TicketAutomationService, TicketRatingService, TicketAttachmentsService],
+  exports: [TicketsService, TicketAssignmentService, TicketAttachmentsService],
 })
 export class TicketsModule {}

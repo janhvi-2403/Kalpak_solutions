@@ -73,7 +73,11 @@ describe('TicketChatService', () => {
       handleCustomerReply: jest.fn().mockResolvedValue({ ticketId: 'tk', action: 'NOTED' }),
       addNote: jest.fn().mockResolvedValue({}),
     };
-    return { svc: new TicketChatService(prisma, tickets), prisma, tickets };
+    const attachments: any = {
+      listByTimeline: jest.fn().mockResolvedValue(new Map()),
+      listLoose: jest.fn().mockResolvedValue([]),
+    };
+    return { svc: new TicketChatService(prisma, tickets, attachments), prisma, tickets, attachments };
   }
   const token = () => createChatToken(payload);
 

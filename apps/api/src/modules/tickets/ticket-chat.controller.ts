@@ -1,9 +1,12 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post, Query, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { Public } from '../../core/auth/public.decorator';
 import { RateLimit, RateLimiterGuard } from '../../core/auth/rate-limiter.guard';
 import { TicketChatService } from './ticket-chat.service';
+import { MAX_ATTACHMENT_BYTES, sendAttachment, UploadedFileLike } from './ticket-attachments.service';
 
 export class SendChatMessageDto {
   @IsString()
@@ -17,6 +20,26 @@ class CustomerChatMessageDto extends SendChatMessageDto {
   @MaxLength(2000)
   token!: string;
 }
+
+class CustomerFileDto {
+  @IsString()
+  @MaxLength(2000)
+  token!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(3800)
+  message?: string;
+}
+
+class TokenQueryDto {
+  @IsString()
+  @MaxLength(2000)
+  token!: string;
+}
+
+/** Uploads are kept in memory, one file, capped before they reach our code. */
+export const UPLOAD_OPTIONS = { limits: { fileSize: MAX_ATTACHMENT_BYTES, files: 1, fields: 10 } };
 
 class CustomerChatQueryDto {
   @IsString()
@@ -54,5 +77,27 @@ export class TicketChatController {
   @ApiOperation({ summary: 'Customer sends a chat message' })
   async send(@Body() dto: CustomerChatMessageDto) {
     return this.chatService.customerSend(dto.token, dto.message);
+  }
+
+  @Post('attachments')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  @RateLimit({ points: 10, durationSeconds: 60 })
+  @UseInterceptors(FileInterceptor('file', UPLOAD_OPTIONS))
+  @ApiOperation({ summary: 'Customer sends a file (photo, PDF...) in the chat' })
+  async sendFile(@Body() dto: CustomerFileDto, @UploadedFile() file?: UploadedFileLike) {
+    return this.chatService.customerSendFile(dto.token, file, dto.message);
+  }
+
+  @Get('attachments/:attachmentId')
+  @Public()
+  @RateLimit({ points: 120, durationSeconds: 60 })
+  @ApiOperation({ summary: 'Download a file from the customer conversation' })
+  async getFile(
+    @Param('attachmentId', ParseUUIDPipe) attachmentId: string,
+    @Query() query: TokenQueryDto,
+    @Res() res: Response,
+  ) {
+    sendAttachment(res, await this.chatService.customerFile(query.token, attachmentId));
   }
 }

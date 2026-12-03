@@ -10,7 +10,14 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  ParseUUIDPipe,
+  Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { TicketsService } from './tickets.service';
 import {
@@ -34,7 +41,24 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { resolveTicketAccessScope } from './ticket-access';
 import { TicketChatService } from './ticket-chat.service';
 import { TicketAutomationService } from './ticket-automation.service';
-import { SendChatMessageDto } from './ticket-chat.controller';
+import { SendChatMessageDto, UPLOAD_OPTIONS } from './ticket-chat.controller';
+import { sendAttachment, UploadedFileLike } from './ticket-attachments.service';
+
+class StaffAttachmentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(3800)
+  message?: string;
+
+  /** PUBLIC = sent to the customer (chat + email); INTERNAL = team only */
+  @IsOptional()
+  @IsIn(['PUBLIC', 'INTERNAL'])
+  visibility?: 'PUBLIC' | 'INTERNAL';
+
+  @IsOptional()
+  @IsIn(['CHAT'])
+  channel?: 'CHAT';
+}
 
 @ApiTags('Tickets')
 @ApiBearerAuth()
@@ -338,6 +362,38 @@ export class TicketsController {
   ) {
     await this.guardWork(tenantCtx, id);
     return this.chatService.staffSend(tenantCtx.tenantId, id, user.id, dto.message);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Attachments (photos, PDFs, logs) on ticket messages
+  // ─────────────────────────────────────────────────────────────────────────
+  @Post(':id/attachments')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionCode.TICKET_UPDATE)
+  @UseInterceptors(FileInterceptor('file', UPLOAD_OPTIONS))
+  @ApiOperation({ summary: 'Attach a file with an optional message (to the customer or internal)' })
+  async addAttachment(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string,
+    @Body() dto: StaffAttachmentDto,
+    @UploadedFile() file?: UploadedFileLike,
+  ) {
+    await this.guardWork(tenantCtx, id);
+    return this.chatService.staffSendFile(tenantCtx.tenantId, id, user.id, file, dto.message, dto.visibility ?? 'PUBLIC', dto.channel);
+  }
+
+  @Get(':id/attachments/:attachmentId')
+  @RequirePermissions(PermissionCode.TICKET_READ)
+  @ApiOperation({ summary: 'Download a ticket attachment' })
+  async getAttachment(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @Param('id') id: string,
+    @Param('attachmentId', ParseUUIDPipe) attachmentId: string,
+    @Res() res: Response,
+  ) {
+    await this.guardTicket(tenantCtx, id);
+    sendAttachment(res, await this.chatService.staffFile(tenantCtx.tenantId, id, attachmentId));
   }
 
   // ─────────────────────────────────────────────────────────────────────────

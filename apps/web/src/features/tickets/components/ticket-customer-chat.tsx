@@ -2,8 +2,21 @@
 
 import React, { useCallback, useEffect, useRef } from 'react';
 import { MessageCircle } from 'lucide-react';
-import { apiClient } from '@/lib/api-client';
+import { apiClient, apiFileUrl } from '@/lib/api-client';
 import { ChatConversation, PresenceDot, TicketChatThread, useTicketChat } from '@/components/ticket-chat/ticket-chat';
+
+/** Staff files need the login, so they are downloaded once and kept as local URLs. */
+const staffFileCache = new Map<string, Promise<string>>();
+export function loadStaffAttachment(ticketId: string, attachmentId: string): Promise<string> {
+  const key = `${ticketId}:${attachmentId}`;
+  let url = staffFileCache.get(key);
+  if (!url) {
+    url = apiFileUrl(`/tickets/${ticketId}/attachments/${attachmentId}`);
+    url.catch(() => staffFileCache.delete(key));
+    staffFileCache.set(key, url);
+  }
+  return url;
+}
 
 /**
  * Staff side of the live chat with the customer. Same conversation the customer sees from the
@@ -30,7 +43,21 @@ export function TicketCustomerChat({
     },
     [ticketId, onActivity],
   );
-  const chat = useTicketChat(load, send);
+  const sendFile = useCallback(
+    async (file: File, message: string) => {
+      const form = new FormData();
+      if (message) form.append('message', message);
+      form.append('visibility', 'PUBLIC');
+      form.append('channel', 'CHAT');
+      form.append('file', file);
+      const res = await apiClient(`/tickets/${ticketId}/attachments`, { method: 'POST', body: form });
+      onActivity?.();
+      return res;
+    },
+    [ticketId, onActivity],
+  );
+  const loadAttachment = useCallback((attachmentId: string) => loadStaffAttachment(ticketId, attachmentId), [ticketId]);
+  const chat = useTicketChat(load, send, sendFile);
   const c = chat.conversation;
 
   // When a new customer message arrives, let the page refresh status/timeline
@@ -60,6 +87,7 @@ export function TicketCustomerChat({
         chat={chat}
         heightClass="h-80"
         placeholder="Message the customer. They see it live, or get it by email if they are away."
+        loadAttachment={loadAttachment}
       />
     </div>
   );

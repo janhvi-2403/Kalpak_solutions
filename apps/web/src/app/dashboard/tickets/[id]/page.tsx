@@ -28,7 +28,8 @@ import {
 import { WorkOrdersSection } from '@/features/tickets/components/work-orders-section';
 import { TicketPartsSection } from '@/features/tickets/components/ticket-parts-section';
 import { TicketTriagePanel } from '@/features/tickets/components/ticket-triage-panel';
-import { TicketCustomerChat } from '@/features/tickets/components/ticket-customer-chat';
+import { TicketCustomerChat, loadStaffAttachment } from '@/features/tickets/components/ticket-customer-chat';
+import { checkChatFile, CHAT_FILE_EXTENSIONS } from '@/components/ticket-chat/ticket-chat';
 import { useAuth } from '@/lib/auth-context';
 
 interface TimelineEvent {
@@ -41,6 +42,7 @@ interface TimelineEvent {
   metadata?: Record<string, unknown>;
   actor?: { id: string; fullName: string; email: string } | null;
   createdAt: string;
+  attachments?: { id: string; fileName: string; mimeType: string; sizeBytes: number; visibility: string }[];
 }
 
 interface TicketAssignment {
@@ -186,6 +188,7 @@ export default function TicketDetailPage() {
   // Add Note Box
   const [newNote, setNewNote] = useState('');
   const [noteIsPublic, setNoteIsPublic] = useState(false);
+  const [noteFile, setNoteFile] = useState<File | null>(null);
   const [isAddingNote, setIsAddingNote] = useState(false);
 
   // Priority Change Modal
@@ -319,16 +322,25 @@ export default function TicketDetailPage() {
   // Handle Add Note
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newNote.trim()) return;
+    if (!newNote.trim() && !noteFile) return;
 
     try {
       setIsAddingNote(true);
       setFeedbackMsg(null);
 
-      await apiClient(`/tickets/${ticketId}/notes`, {
-        method: 'POST',
-        body: JSON.stringify({ note: newNote.trim(), visibility: noteIsPublic ? 'PUBLIC' : 'INTERNAL' }),
-      });
+      if (noteFile) {
+        const form = new FormData();
+        if (newNote.trim()) form.append('message', newNote.trim());
+        form.append('visibility', noteIsPublic ? 'PUBLIC' : 'INTERNAL');
+        form.append('file', noteFile);
+        await apiClient(`/tickets/${ticketId}/attachments`, { method: 'POST', body: form });
+        setNoteFile(null);
+      } else {
+        await apiClient(`/tickets/${ticketId}/notes`, {
+          method: 'POST',
+          body: JSON.stringify({ note: newNote.trim(), visibility: noteIsPublic ? 'PUBLIC' : 'INTERNAL' }),
+        });
+      }
 
       setFeedbackMsg({
         type: 'success',
@@ -343,6 +355,21 @@ export default function TicketDetailPage() {
       });
     } finally {
       setIsAddingNote(false);
+    }
+  };
+
+  const openTimelineFile = async (attachmentId: string, fileName: string, isImage: boolean) => {
+    try {
+      const url = await loadStaffAttachment(ticketId, attachmentId);
+      const a = document.createElement('a');
+      a.href = url;
+      if (isImage) a.target = '_blank';
+      else a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (err) {
+      setFeedbackMsg({ type: 'error', text: err instanceof Error ? err.message : 'Could not open the file' });
     }
   };
 
@@ -696,7 +723,7 @@ export default function TicketDetailPage() {
             </div>
             <form onSubmit={handleAddNote} className="space-y-3">
               <textarea
-                required
+                required={!noteFile}
                 rows={2}
                 placeholder={
                   noteIsPublic
@@ -724,9 +751,41 @@ export default function TicketDetailPage() {
                     💬 Reply to customer
                   </button>
                 </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
+                  <input
+                    type="file"
+                    className="hidden"
+                    accept={CHAT_FILE_EXTENSIONS.map((ext) => `.${ext}`).join(',')}
+                    onChange={(e) => {
+                      const picked = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!picked) return;
+                      const problem = checkChatFile(picked);
+                      if (problem) {
+                        setFeedbackMsg({ type: 'error', text: problem });
+                        return;
+                      }
+                      setNoteFile(picked);
+                    }}
+                  />
+                  📎 <span className="max-w-[160px] truncate">{noteFile ? noteFile.name : 'Attach file'}</span>
+                  {noteFile && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setNoteFile(null);
+                      }}
+                      className="ml-1 text-slate-400 hover:text-slate-700"
+                      aria-label="Remove file"
+                    >
+                      ✕
+                    </button>
+                  )}
+                </label>
                 <Button
                   type="submit"
-                  disabled={isAddingNote || !newNote.trim()}
+                  disabled={isAddingNote || (!newNote.trim() && !noteFile)}
                   size="sm"
                   className="bg-blue-600 hover:bg-blue-700 text-white font-semibold gap-1.5 shadow-sm"
                 >
@@ -806,6 +865,21 @@ export default function TicketDetailPage() {
                           )}
                           {event.note}
                         </p>
+                      )}
+                      {event.attachments && event.attachments.length > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {event.attachments.map((f) => (
+                            <button
+                              key={f.id}
+                              type="button"
+                              onClick={() => openTimelineFile(f.id, f.fileName, f.mimeType.startsWith('image/'))}
+                              className="inline-flex max-w-full items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                            >
+                              <span aria-hidden="true">{f.mimeType.startsWith('image/') ? '🖼️' : '📄'}</span>
+                              <span className="truncate">{f.fileName}</span>
+                            </button>
+                          ))}
+                        </div>
                       )}
 
                       {/* Actor Information */}

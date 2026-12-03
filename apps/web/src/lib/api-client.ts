@@ -282,3 +282,28 @@ export function prewarmServer(): void {
   fetch('/health', { method: 'GET', credentials: 'omit' }).catch(() => {});
 }
 
+
+/** Full URL of an API endpoint (for links and <img src> that need no login, e.g. customer chat files). */
+export function apiUrl(endpoint: string, params?: Record<string, string>): string {
+  let apiHost = process.env.NEXT_PUBLIC_API_URL || '';
+  if (apiHost && !apiHost.startsWith('http://') && !apiHost.startsWith('https://')) apiHost = `https://${apiHost}`;
+  const path = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const normalized = path.startsWith('/api/v1') ? path : `/api/v1${path}`;
+  const qs = params ? `?${new URLSearchParams(params).toString()}` : '';
+  return `${apiHost}${normalized}${qs}`;
+}
+
+/**
+ * Downloads a file from the API with the signed-in user's credentials (staff attachments),
+ * returning a local object URL the page can show or save. Revoke it when done.
+ */
+export async function apiFileUrl(endpoint: string): Promise<string> {
+  const headers = new Headers();
+  const subdomain = getTenantSubdomain();
+  if (subdomain) headers.set('x-tenant-slug', subdomain);
+  const token = getAuthToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const res = await fetch(apiUrl(endpoint), { headers, credentials: 'include' });
+  if (!res.ok) throw new Error(res.status === 404 ? 'File not found' : 'Could not load the file');
+  return URL.createObjectURL(await res.blob());
+}

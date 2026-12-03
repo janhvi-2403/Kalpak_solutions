@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useRef } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { apiClient } from '@/lib/api-client';
+import { apiClient, apiUrl } from '@/lib/api-client';
 import { ChatConversation, PresenceDot, TicketChatThread, useTicketChat } from '@/components/ticket-chat/ticket-chat';
 
 const STATUS_LABEL: Record<string, string> = {
@@ -36,7 +36,22 @@ function TicketChatContent() {
       }),
     [token],
   );
-  const chat = useTicketChat(load, send);
+  const sendFile = useCallback(
+    (file: File, message: string) => {
+      const form = new FormData();
+      form.append('token', token);
+      if (message) form.append('message', message);
+      form.append('file', file);
+      return apiClient<{ message: string | null }>('/public/ticket-chat/attachments', { method: 'POST', body: form });
+    },
+    [token],
+  );
+  // Files open straight from the API; the link only works for this ticket's conversation
+  const loadAttachment = useCallback(
+    async (attachmentId: string) => apiUrl(`/public/ticket-chat/attachments/${attachmentId}`, { token }),
+    [token],
+  );
+  const chat = useTicketChat(load, send, sendFile);
   const c = chat.conversation;
 
   // New-message hint in the browser tab while the customer is in another tab
@@ -92,7 +107,13 @@ function TicketChatContent() {
           <h1 className="text-base font-bold text-slate-900">Support chat</h1>
         )}
       </header>
-      <TicketChatThread viewer="CUSTOMER" chat={chat} heightClass="h-[calc(100vh-15rem)] min-h-[320px]" />
+      <TicketChatThread
+        viewer="CUSTOMER"
+        chat={chat}
+        heightClass="h-[calc(100vh-15rem)] min-h-[320px]"
+        loadAttachment={loadAttachment}
+        placeholder="Type a message, or attach a photo of the problem. Enter to send."
+      />
       <p className="px-4 py-2 text-[11px] text-slate-500">
         You can also reply to any of our emails. Everything ends up in this same conversation.
       </p>

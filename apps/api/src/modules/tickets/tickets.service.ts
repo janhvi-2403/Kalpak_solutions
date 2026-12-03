@@ -468,6 +468,7 @@ export class TicketsService {
           orderBy: { createdAt: 'asc' },
           include: {
             actor: { select: { id: true, fullName: true, email: true } },
+            attachments: { select: { id: true, fileName: true, mimeType: true, sizeBytes: true, visibility: true } },
           },
         },
         assignments: {
@@ -802,7 +803,7 @@ export class TicketsService {
     tenantId: string,
     ticketId: string,
     reply: { fromEmail: string; body: string; source: CustomerMessageChannel },
-  ): Promise<{ ticketId: string; action: 'NOTED' | 'RESUMED' | 'REOPENED' | 'FOLLOW_UP_CREATED' }> {
+  ): Promise<{ ticketId: string; action: 'NOTED' | 'RESUMED' | 'REOPENED' | 'FOLLOW_UP_CREATED'; messageId?: string }> {
     const [ticket, policy] = await Promise.all([
       this.prisma.serviceTicket.findFirst({
         where: { id: ticketId, tenantId, deletedAt: null },
@@ -846,9 +847,10 @@ export class TicketsService {
       return { ticketId: followUp.id, action: 'FOLLOW_UP_CREATED' };
     }
 
-    await this.writeTimeline(tenantId, ticket.id, null, TicketEventType.NOTE_ADDED,
+    const message = await this.writeTimeline(tenantId, ticket.id, null, TicketEventType.NOTE_ADDED,
       `[Customer reply from ${reply.fromEmail}]\n\n${body}`, 'PUBLIC',
       { kind: 'CUSTOMER_MESSAGE', channel: reply.source });
+    const messageId = message.id;
 
     // Whoever handles the ticket hears about it: bell always, email when not looking at it
     await this.notifyStaffOfCustomerMessage(tenantId, ticket, body, reply.source).catch((err) =>
@@ -857,7 +859,7 @@ export class TicketsService {
 
     if (ticket.status === 'AWAITING_CUSTOMER') {
       await this.updateStatus(tenantId, ticket.id, '', { status: 'IN_PROGRESS', note: 'Customer replied' });
-      return { ticketId: ticket.id, action: 'RESUMED' };
+      return { ticketId: ticket.id, action: 'RESUMED', messageId };
     }
 
     if (['RESOLVED', 'CLOSED'].includes(ticket.status)) {
@@ -871,10 +873,10 @@ export class TicketsService {
         await this.updateStatus(tenantId, ticket.id, '', { status: 'OPEN', note: 'Reopened by customer reply' });
         await this.assignmentService.autoAssignTicket(tenantId, ticket.id).catch(() => undefined);
       }
-      return { ticketId: ticket.id, action: 'REOPENED' };
+      return { ticketId: ticket.id, action: 'REOPENED', messageId };
     }
 
-    return { ticketId: ticket.id, action: 'NOTED' };
+    return { ticketId: ticket.id, action: 'NOTED', messageId };
   }
 
   /**

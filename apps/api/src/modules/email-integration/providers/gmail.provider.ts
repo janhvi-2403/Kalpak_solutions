@@ -17,7 +17,15 @@ export interface ParsedGmailMessage {
   receivedAt: Date;
   /** True for auto-replies, bounces, mailing lists and no-reply senders. */
   isAutomated?: boolean;
+  /** Files the sender attached (not inline signature images) */
+  attachments?: InboundAttachment[];
   rawPayload: any;
+}
+
+export interface InboundAttachment {
+  fileName: string;
+  contentType: string;
+  content: Buffer;
 }
 
 export interface GoogleTokenData {

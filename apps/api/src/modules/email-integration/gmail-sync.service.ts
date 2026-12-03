@@ -5,10 +5,12 @@ import {
   OnModuleDestroy,
   Inject,
   forwardRef,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TenantContextService } from '../../core/tenant/tenant-context.service';
-import { GmailEmailProvider, GoogleTokenData, ParsedGmailMessage } from './providers/gmail.provider';
+import { GmailEmailProvider, GoogleTokenData, InboundAttachment, ParsedGmailMessage } from './providers/gmail.provider';
+import { TicketAttachmentsService } from '../tickets/ticket-attachments.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { DepartmentRoutingService } from './department-routing.service';
 import { AuditService } from '../audit/audit.service';
@@ -36,8 +38,50 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
     private readonly routingService: DepartmentRoutingService,
     private readonly auditService: AuditService,
     @Inject(forwardRef(() => MailboxService))
-    private readonly mailbox: MailboxService
+    private readonly mailbox: MailboxService,
+    @Optional()
+    @Inject(forwardRef(() => TicketAttachmentsService))
+    private readonly attachments?: TicketAttachmentsService,
   ) {}
+
+  /**
+   * Keeps files the customer emailed (photos of the error, PDFs) on the ticket. Each file is
+   * checked like a chat upload; refused ones are noted internally instead of failing the email.
+   */
+  private async saveEmailAttachments(
+    tenantId: string,
+    ticketId: string,
+    timelineId: string | null,
+    files: InboundAttachment[] | undefined,
+  ) {
+    if (!this.attachments || !files?.length) return;
+    for (const f of files) {
+      const upload = { originalname: f.fileName, mimetype: f.contentType, size: f.content.length, buffer: f.content };
+      try {
+        const info = await this.attachments.precheck(tenantId, ticketId, upload);
+        await this.attachments.store(tenantId, ticketId, upload, info, {
+          timelineId,
+          visibility: 'PUBLIC',
+          uploadedByUserId: null,
+          uploadedByCustomer: true,
+        });
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        await this.prisma.ticketTimeline
+          .create({
+            data: {
+              tenantId,
+              ticketId,
+              eventType: 'NOTE_ADDED',
+              note: `Email attachment "${f.fileName}" was not saved: ${reason}`,
+              visibility: 'INTERNAL',
+              metadata: { automated: true },
+            },
+          })
+          .catch(() => undefined);
+      }
+    }
+  }
 
   onModuleInit() {
     if (process.env.NODE_ENV === 'test' || process.env.DISABLE_MAILBOX_POLLING === 'true') {
@@ -445,9 +489,10 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
             // Adds the reply, resumes / reopens the ticket, or creates a follow-up if closed long ago
             const outcome = await this.ticketsService.handleCustomerReply(tenantId, matchedTicket.id, {
               fromEmail: msg.fromEmail,
-              body: msg.bodyText || '(No plain text content)',
+              body: msg.bodyText || (msg.attachments?.length ? '(Sent attachments)' : '(No plain text content)'),
               source: 'EMAIL',
             });
+            await this.saveEmailAttachments(tenantId, outcome.ticketId, outcome.messageId ?? null, msg.attachments);
 
             await this.prisma.emailMessage.create({
               data: {
@@ -529,6 +574,7 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
             this.logger.log(
               `[GmailSync] Created ticket #${createdTicket.ticketNumber} for customer ${customer.email} from email '${msg.subject}'`
             );
+            await this.saveEmailAttachments(tenantId, createdTicket.id, null, msg.attachments);
 
             // Store inbound EmailMessage linked to new ticket
             await this.prisma.emailMessage.create({

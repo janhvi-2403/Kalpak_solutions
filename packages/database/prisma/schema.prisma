@@ -50,6 +50,7 @@ model Tenant {
   ticketAssignments       TicketAssignment[]
   ticketPartConsumptions  TicketPartConsumption[]
   ticketTimeline          TicketTimeline[]
+  ticketAttachments       TicketAttachment[]
   workOrderChecklistItems WorkOrderChecklistItem[]
   workOrders              WorkOrder[]
 
@@ -637,6 +638,7 @@ model ServiceTicket {
   partConsumptions    TicketPartConsumption[]
   timeline            TicketTimeline[]
   workOrders          WorkOrder[]
+  attachments         TicketAttachment[]
 
   @@unique([tenantId, ticketNumber], name: "uq_ticket_tenant_number")
   @@index([tenantId], map: "idx_tickets_tenant_id")
@@ -672,6 +674,7 @@ model TicketTimeline {
   actor          User?           @relation("TimelineActor", fields: [actorUserId], references: [id])
   tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   ticket         ServiceTicket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  attachments    TicketAttachment[]
 
   @@index([ticketId], map: "idx_timeline_ticket_id")
   @@index([tenantId], map: "idx_timeline_tenant_id")
@@ -1476,4 +1479,29 @@ model SchedulerLease {
   leaseUntil DateTime @map("lease_until") @db.Timestamptz(6)
 
   @@map("scheduler_leases")
+}
+
+/// File attached to a ticket message (stored in the database; type and size limited by the API)
+model TicketAttachment {
+  id                 String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId           String          @map("tenant_id") @db.Uuid
+  ticketId           String          @map("ticket_id") @db.Uuid
+  timelineId         String?         @map("timeline_id") @db.Uuid
+  fileName           String          @map("file_name") @db.VarChar(255)
+  mimeType           String          @map("mime_type") @db.VarChar(100)
+  sizeBytes          Int             @map("size_bytes")
+  sha256             String          @db.VarChar(64)
+  data               Bytes
+  visibility         String          @default("PUBLIC") @db.VarChar(20)
+  uploadedByUserId   String?         @map("uploaded_by_user_id") @db.Uuid
+  uploadedByCustomer Boolean         @default(false) @map("uploaded_by_customer")
+  createdAt          DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant             Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  ticket             ServiceTicket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  timeline           TicketTimeline? @relation(fields: [timelineId], references: [id], onDelete: SetNull)
+
+  @@index([ticketId], map: "idx_ticket_attachments_ticket_id")
+  @@index([timelineId], map: "idx_ticket_attachments_timeline_id")
+  @@index([tenantId], map: "idx_ticket_attachments_tenant_id")
+  @@map("ticket_attachments")
 }

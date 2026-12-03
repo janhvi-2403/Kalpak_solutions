@@ -11,6 +11,33 @@ export interface ChatMessage {
   authorName: string | null;
   body: string;
   channel: string | null;
+  attachments?: ChatAttachment[];
+}
+
+export interface ChatAttachment {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  isImage: boolean;
+}
+
+/** Same limits as the server (checked there too); here only to give instant feedback. */
+export const CHAT_FILE_MAX_BYTES = 5 * 1024 * 1024;
+export const CHAT_FILE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'pdf', 'docx', 'xlsx', 'doc', 'xls', 'txt', 'log', 'csv'];
+
+export function checkChatFile(file: File): string | null {
+  const ext = file.name.includes('.') ? file.name.split('.').pop()!.toLowerCase() : '';
+  if (!CHAT_FILE_EXTENSIONS.includes(ext)) return `This file type is not allowed. Allowed: ${CHAT_FILE_EXTENSIONS.join(', ')}`;
+  if (file.size > CHAT_FILE_MAX_BYTES) return 'Files can be at most 5 MB';
+  if (file.size === 0) return 'This file is empty';
+  return null;
+}
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 export interface ChatConversation {
@@ -38,6 +65,7 @@ const OVERLAP_MS = 15000;
 interface PendingMessage {
   tempId: string;
   body: string;
+  file?: File;
   failed: boolean;
 }
 
@@ -48,6 +76,7 @@ interface PendingMessage {
 export function useTicketChat(
   load: (after?: string) => Promise<ChatConversation>,
   send: (message: string) => Promise<{ message?: string | null } | unknown>,
+  sendFile?: (file: File, message: string) => Promise<{ message?: string | null } | unknown>,
 ) {
   const [conversation, setConversation] = useState<ChatConversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -109,13 +138,13 @@ export function useTicketChat(
   }, [refresh]);
 
   const sendMessage = useCallback(
-    async (body: string, retryOf?: string) => {
+    async (body: string, retryOf?: string, file?: File) => {
       const tempId = retryOf ?? `pending-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       setPending((p) =>
-        retryOf ? p.map((m) => (m.tempId === retryOf ? { ...m, failed: false } : m)) : [...p, { tempId, body, failed: false }],
+        retryOf ? p.map((m) => (m.tempId === retryOf ? { ...m, failed: false } : m)) : [...p, { tempId, body, file, failed: false }],
       );
       try {
-        const res = (await send(body)) as { message?: string | null } | undefined;
+        const res = (file && sendFile ? await sendFile(file, body) : await send(body)) as { message?: string | null } | undefined;
         if (res && typeof res === 'object' && res.message) setInfo(res.message);
         await refresh(false);
         setPending((p) => p.filter((m) => m.tempId !== tempId));
@@ -124,14 +153,24 @@ export function useTicketChat(
         throw err;
       }
     },
-    [send, refresh],
+    [send, sendFile, refresh],
   );
 
   const discardPending = useCallback((tempId: string) => {
     setPending((p) => p.filter((m) => m.tempId !== tempId));
   }, []);
 
-  return { conversation, messages, pending, loadError, connectionLost, info, sendMessage, discardPending };
+  return {
+    conversation,
+    messages,
+    pending,
+    loadError,
+    connectionLost,
+    info,
+    sendMessage,
+    discardPending,
+    canSendFiles: Boolean(sendFile),
+  };
 }
 
 function formatTime(iso: string): string {
@@ -154,14 +193,19 @@ export function TicketChatThread({
   chat,
   heightClass = 'h-[60vh]',
   placeholder,
+  loadAttachment,
 }: {
   viewer: 'CUSTOMER' | 'STAFF';
   chat: ReturnType<typeof useTicketChat>;
   heightClass?: string;
   placeholder?: string;
+  /** Returns a URL the browser can open for an attachment (direct link or downloaded blob) */
+  loadAttachment?: (attachmentId: string) => Promise<string>;
 }) {
-  const { conversation, messages, pending, loadError, connectionLost, info, sendMessage, discardPending } = chat;
+  const { conversation, messages, pending, loadError, connectionLost, info, sendMessage, discardPending, canSendFiles } = chat;
   const [draft, setDraft] = useState('');
+  const [file, setFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -184,14 +228,28 @@ export function TicketChatThread({
     if (el) stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
   };
 
+  const pickFile = (picked: File | undefined) => {
+    if (!picked) return;
+    const problem = checkChatFile(picked);
+    if (problem) {
+      setSendError(problem);
+      return;
+    }
+    setSendError(null);
+    setFile(picked);
+  };
+
   const submit = async () => {
     const body = draft.trim();
-    if (!body) return;
+    if (!body && !file) return;
+    const toSend = file;
     setDraft('');
+    setFile(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
     setSendError(null);
     stickToBottom.current = true;
     try {
-      await sendMessage(body);
+      await sendMessage(body, undefined, toSend ?? undefined);
     } catch (err) {
       setSendError(err instanceof Error ? err.message : 'Message not sent.');
     }
@@ -236,13 +294,36 @@ export function TicketChatThread({
                   {name} · {formatTime(m.at)}
                   {channel && ` · ${channel}`}
                 </p>
-                <div
-                  className={`rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
-                    mine ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-white text-slate-900 border border-slate-200 rounded-bl-sm'
-                  }`}
-                >
-                  {m.body}
-                </div>
+                {(() => {
+                  const files = m.attachments ?? [];
+                  const text = files.length
+                    ? m.body
+                        .split('\n')
+                        .filter((line) => !files.some((f) => line.trim() === `📎 ${f.fileName}`))
+                        .join('\n')
+                        .trim()
+                    : m.body;
+                  return (
+                    <>
+                      {text && (
+                        <div
+                          className={`rounded-2xl px-3 py-2 text-sm whitespace-pre-wrap break-words ${
+                            mine ? 'bg-blue-600 text-white rounded-br-sm' : 'bg-white text-slate-900 border border-slate-200 rounded-bl-sm'
+                          }`}
+                        >
+                          {text}
+                        </div>
+                      )}
+                      {files.length > 0 && (
+                        <div className={`mt-1 flex flex-col gap-1 ${mine ? 'items-end' : 'items-start'}`}>
+                          {files.map((f) => (
+                            <ChatAttachmentView key={f.id} attachment={f} load={loadAttachment} />
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
                 {mine && m.id === lastMineId && (
                   <p className="mt-0.5 text-right text-[10px] text-slate-500">{seen ? 'Seen' : 'Delivered'}</p>
                 )}
@@ -255,13 +336,14 @@ export function TicketChatThread({
           <div key={p.tempId} className="flex justify-end">
             <div className="max-w-[80%]">
               <div className={`rounded-2xl rounded-br-sm px-3 py-2 text-sm whitespace-pre-wrap break-words text-white ${p.failed ? 'bg-rose-500' : 'bg-blue-400'}`}>
-                {p.body}
+                {p.body || (p.file ? `📎 ${p.file.name}` : '')}
+                {p.body && p.file && <span className="block text-[11px] opacity-90">📎 {p.file.name}</span>}
               </div>
               <p className="mt-0.5 text-right text-[10px] text-slate-500">
                 {p.failed ? (
                   <>
                     Not sent.{' '}
-                    <button type="button" className="underline" onClick={() => sendMessage(p.body, p.tempId).catch(() => undefined)}>
+                    <button type="button" className="underline" onClick={() => sendMessage(p.body, p.tempId, p.file).catch(() => undefined)}>
                       Retry
                     </button>{' '}
                     <button type="button" className="underline" onClick={() => discardPending(p.tempId)}>
@@ -287,8 +369,46 @@ export function TicketChatThread({
             e.preventDefault();
             submit();
           }}
-          className="flex items-end gap-2 border-t border-slate-200 bg-white p-2"
+          className="flex flex-wrap items-end gap-2 border-t border-slate-200 bg-white p-2"
         >
+          {file && (
+            <div className="flex w-full items-center justify-between rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700">
+              <span className="truncate">
+                📎 {file.name} ({formatSize(file.size)})
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setFile(null);
+                  if (fileInputRef.current) fileInputRef.current.value = '';
+                }}
+                className="ml-2 font-semibold text-slate-500 hover:text-slate-800"
+                aria-label="Remove file"
+              >
+                ✕
+              </button>
+            </div>
+          )}
+          {canSendFiles && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                className="hidden"
+                accept={CHAT_FILE_EXTENSIONS.map((e) => `.${e}`).join(',')}
+                onChange={(e) => pickFile(e.target.files?.[0])}
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50"
+                aria-label="Attach a file"
+                title="Attach a photo or file (max 5 MB)"
+              >
+                📎
+              </button>
+            </>
+          )}
           <label htmlFor={`chat-input-${viewer}`} className="sr-only">
             Message
           </label>
@@ -309,7 +429,7 @@ export function TicketChatThread({
           />
           <button
             type="submit"
-            disabled={!draft.trim()}
+            disabled={!draft.trim() && !file}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
           >
             Send
@@ -318,6 +438,60 @@ export function TicketChatThread({
       ) : null}
       {sendError && <p className="bg-rose-50 px-3 py-1.5 text-xs text-rose-700">{sendError}</p>}
     </div>
+  );
+}
+
+/** Shows an image attachment as a thumbnail (click for full size) and other files as a download. */
+function ChatAttachmentView({ attachment, load }: { attachment: ChatAttachment; load?: (id: string) => Promise<string> }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!attachment.isImage || !load) return;
+    let alive = true;
+    load(attachment.id)
+      .then((u) => alive && setUrl(u))
+      .catch(() => alive && setFailed(true));
+    return () => {
+      alive = false;
+    };
+  }, [attachment.id, attachment.isImage, load]);
+
+  const open = async () => {
+    if (!load) return;
+    try {
+      const href = url ?? (await load(attachment.id));
+      const a = document.createElement('a');
+      a.href = href;
+      a.rel = 'noopener';
+      if (attachment.isImage) a.target = '_blank';
+      else a.download = attachment.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch {
+      setFailed(true);
+    }
+  };
+
+  if (attachment.isImage && url) {
+    return (
+      <button type="button" onClick={open} className="block overflow-hidden rounded-lg border border-slate-200 bg-white" title={attachment.fileName}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={url} alt={attachment.fileName} className="max-h-48 max-w-[240px] object-contain" />
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={open}
+      className="inline-flex max-w-[260px] items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-left text-xs text-slate-800 hover:bg-slate-50"
+    >
+      <span aria-hidden="true">{attachment.isImage ? '🖼️' : '📄'}</span>
+      <span className="truncate">{attachment.fileName}</span>
+      <span className="shrink-0 text-slate-500">{failed ? 'unavailable' : formatSize(attachment.sizeBytes)}</span>
+    </button>
   );
 }
 

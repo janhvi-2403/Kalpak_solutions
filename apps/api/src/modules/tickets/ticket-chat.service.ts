@@ -3,6 +3,7 @@ import { TicketEventType } from '@kalpak/database';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TicketsService } from './tickets.service';
 import { isChatOnline, verifyChatToken } from './ticket-chat-token';
+import { AttachmentInfo, TicketAttachmentsService, UploadedFileLike } from './ticket-attachments.service';
 
 export type ChatAuthor = 'CUSTOMER' | 'STAFF' | 'SYSTEM';
 
@@ -14,6 +15,7 @@ export interface ChatMessage {
   body: string;
   /** Where a customer/staff message came from: EMAIL, PORTAL, CHAT, DASHBOARD */
   channel: string | null;
+  attachments: AttachmentInfo[];
 }
 
 export interface ChatConversation {
@@ -63,6 +65,7 @@ export class TicketChatService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly ticketsService: TicketsService,
+    private readonly attachments: TicketAttachmentsService,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -107,6 +110,45 @@ export class TicketChatService {
     };
   }
 
+  /** Customer sends a file (photo of the error, invoice PDF...) with an optional message. */
+  async customerSendFile(token: string, file: UploadedFileLike | undefined, rawMessage?: string) {
+    const { tenantId, ticketId, customerEmail } = await this.authorizeCustomer(token);
+    const info = await this.attachments.precheck(tenantId, ticketId, file);
+    const body = withFileLine(rawMessage, info.fileName);
+
+    const outcome = await this.ticketsService.handleCustomerReply(tenantId, ticketId, {
+      fromEmail: customerEmail,
+      body,
+      source: 'CHAT',
+    });
+    const stored = await this.attachments.store(tenantId, outcome.ticketId, file!, info, {
+      timelineId: outcome.messageId ?? null,
+      visibility: 'PUBLIC',
+      uploadedByUserId: null,
+      uploadedByCustomer: true,
+    });
+    await this.prisma.serviceTicket.updateMany({
+      where: { id: ticketId, tenantId },
+      data: { customerLastSeenAt: new Date() },
+    });
+    return {
+      action: outcome.action,
+      attachment: stored,
+      message:
+        outcome.action === 'FOLLOW_UP_CREATED'
+          ? 'This ticket was closed a while ago, so we opened a new one with your file. You will get an email with its chat link.'
+          : outcome.action === 'REOPENED'
+            ? 'Your ticket has been reopened and the engineer has been told.'
+            : null,
+    };
+  }
+
+  /** A file from the customer's own ticket conversation (never internal files). */
+  async customerFile(token: string, attachmentId: string) {
+    const { tenantId, ticketId } = await this.authorizeCustomer(token);
+    return this.attachments.getFile(tenantId, ticketId, attachmentId, true);
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   // Staff side (ticket page; access already checked by the controller)
   // ─────────────────────────────────────────────────────────────────────────
@@ -134,6 +176,50 @@ export class TicketChatService {
       data: { staffLastSeenAt: new Date() },
     });
     return { ok: true };
+  }
+
+  /**
+   * Staff attach a file: PUBLIC goes to the customer (chat + email), INTERNAL stays in the team.
+   */
+  async staffSendFile(
+    tenantId: string,
+    ticketId: string,
+    userId: string,
+    file: UploadedFileLike | undefined,
+    rawMessage: string | undefined,
+    visibility: 'PUBLIC' | 'INTERNAL',
+    channel?: 'CHAT',
+  ) {
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { raisedForCustomerId: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (visibility === 'PUBLIC' && !ticket.raisedForCustomerId) {
+      throw new BadRequestException('This ticket has no customer to send the file to. Save it as an internal note instead.');
+    }
+    const info = await this.attachments.precheck(tenantId, ticketId, file);
+    const event = await this.ticketsService.addNote(
+      tenantId,
+      ticketId,
+      userId,
+      { note: withFileLine(rawMessage, info.fileName), visibility },
+      channel ? { channel } : {},
+    );
+    const stored = await this.attachments.store(tenantId, ticketId, file!, info, {
+      timelineId: event.id,
+      visibility,
+      uploadedByUserId: userId,
+      uploadedByCustomer: false,
+    });
+    if (visibility === 'PUBLIC') {
+      await this.prisma.serviceTicket.updateMany({ where: { id: ticketId, tenantId }, data: { staffLastSeenAt: new Date() } });
+    }
+    return { attachment: stored, messageId: event.id };
+  }
+
+  async staffFile(tenantId: string, ticketId: string, attachmentId: string) {
+    return this.attachments.getFile(tenantId, ticketId, attachmentId, false);
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -232,6 +318,7 @@ export class TicketChatService {
         authorName: ticket.raisedBy === 'CUSTOMER' ? ticket.raisedForCustomer?.contactPerson ?? null : null,
         body: ticket.raisedBy === 'CUSTOMER' ? ticket.description : `Ticket opened: ${ticket.description}`,
         channel: null,
+        attachments: [],
       });
     }
 
@@ -242,7 +329,7 @@ export class TicketChatService {
 
       if (e.eventType === TicketEventType.NOTE_ADDED) {
         if (e.actorUserId) {
-          messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'STAFF', authorName: e.actor?.fullName ?? 'Support', body: note, channel });
+          messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'STAFF', authorName: e.actor?.fullName ?? 'Support', body: note, channel, attachments: [] });
         } else if (meta.kind === 'CUSTOMER_MESSAGE' || CUSTOMER_PREFIX.test(note)) {
           messages.push({
             id: e.id,
@@ -251,9 +338,10 @@ export class TicketChatService {
             authorName: ticket.raisedForCustomer?.contactPerson ?? null,
             body: note.replace(CUSTOMER_PREFIX, ''),
             channel,
+            attachments: [],
           });
         } else if (note) {
-          messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'SYSTEM', authorName: null, body: note, channel: null });
+          messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'SYSTEM', authorName: null, body: note, channel: null, attachments: [] });
         }
         continue;
       }
@@ -262,8 +350,19 @@ export class TicketChatService {
       const label = (e.newStatus && STATUS_TEXT[e.newStatus]) || null;
       const body = [label, note].filter(Boolean).join(': ');
       if (body) {
-        messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'SYSTEM', authorName: null, body, channel: null });
+        messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'SYSTEM', authorName: null, body, channel: null, attachments: [] });
       }
+    }
+
+    // Files: attached to their message; files without a message go with the original request
+    const byMessage = await this.attachments.listByTimeline(
+      tenantId,
+      messages.filter((m) => !m.id.startsWith('ticket-')).map((m) => m.id),
+      viewer === 'CUSTOMER',
+    );
+    for (const m of messages) m.attachments = byMessage.get(m.id) ?? [];
+    if (!since && messages[0]?.id.startsWith('ticket-')) {
+      messages[0].attachments = await this.attachments.listLoose(tenantId, ticketId, viewer === 'CUSTOMER');
     }
 
     const counterpartSeen = viewer === 'CUSTOMER' ? ticket.staffLastSeenAt : ticket.customerLastSeenAt;
@@ -299,4 +398,13 @@ export class TicketChatService {
       serverTime: new Date().toISOString(),
     };
   }
+}
+
+/**
+ * Message text that goes with a file. The "📎 name" line keeps emails and the history readable
+ * (the email says a file was sent); the chat shows the file itself.
+ */
+export function withFileLine(rawMessage: string | undefined, fileName: string): string {
+  const text = (rawMessage ?? '').replace(/\r\n/g, '\n').trim().slice(0, 3800);
+  return text ? `${text}\n\n📎 ${fileName}` : `📎 ${fileName}`;
 }
