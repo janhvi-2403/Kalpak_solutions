@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
+import { TicketCustomerChat } from '@/features/tickets/components/ticket-customer-chat';
 import { apiClient } from '@/lib/api-client';
 import {
   LayoutDashboard,
@@ -81,6 +82,9 @@ interface TicketItem {
   assignedToUserId?: string;
   raisedForCustomerId?: string;
   customer?: TicketCustomer;
+  raisedForCustomer?: { id: string; companyName: string } | null;
+  customerContact?: { name: string; email?: string | null; phone?: string | null; designation?: string | null } | null;
+  customerBranch?: { branchName: string; city?: string | null } | null;
   customerAssetId?: string | null;
   serviceType?: string;
   dueAt?: string | null;
@@ -475,6 +479,18 @@ export default function SupportEmployeeDashboardPage() {
   };
 
   // Add Comment / Note / Customer Reply
+  // Chat activity: refresh the open ticket (status may change when the customer writes)
+  const selectedTicketId = selectedTicket?.id;
+  const refreshSelectedTicket = useCallback(async () => {
+    if (!selectedTicketId) return;
+    try {
+      const fresh = await apiClient<TicketItem>(`/tickets/${selectedTicketId}`);
+      setSelectedTicket((cur) => (cur && cur.id === fresh.id ? fresh : cur));
+    } catch {
+      /* next refresh will try again */
+    }
+  }, [selectedTicketId]);
+
   const handleAddNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTicket || !replyText.trim()) return;
@@ -1593,7 +1609,7 @@ export default function SupportEmployeeDashboardPage() {
                 </div>
                 <h2 className="text-xl font-extrabold text-white truncate">{selectedTicket.title}</h2>
                 <p className="text-xs text-slate-400">
-                  Assigned to: <strong className="text-white">{user?.fullName || 'Vikram Singh'}</strong> &bull; Dept: {selectedTicket.department?.name || 'Electrical & Instrumentation'}
+                  Assigned to: <strong className="text-white">{user?.fullName || 'You'}</strong> &bull; Dept: {selectedTicket.department?.name || 'Not set'}
                 </p>
               </div>
 
@@ -1612,20 +1628,34 @@ export default function SupportEmployeeDashboardPage() {
               <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                 <div>
                   <span className="font-bold text-slate-400 uppercase tracking-wider block mb-1">Customer / Plant</span>
-                  <div className="font-bold text-slate-900">{selectedTicket.customer?.name || 'Apex Precision Engineering Pvt Ltd'}</div>
-                  <div className="text-slate-500 mt-0.5">{selectedTicket.customer?.address || 'Plot 42, Hinjewadi Phase 2, Pune'}</div>
+                  <div className="font-bold text-slate-900">
+                    {selectedTicket.raisedForCustomer?.companyName || selectedTicket.customer?.name || 'Not linked to a customer'}
+                  </div>
+                  {(selectedTicket.customerBranch || selectedTicket.customer?.address) && (
+                    <div className="text-slate-500 mt-0.5">
+                      {selectedTicket.customerBranch
+                        ? [selectedTicket.customerBranch.branchName, selectedTicket.customerBranch.city].filter(Boolean).join(', ')
+                        : selectedTicket.customer?.address}
+                    </div>
+                  )}
                 </div>
 
                 <div>
                   <span className="font-bold text-slate-400 uppercase tracking-wider block mb-1">Requester Contact</span>
                   <div className="font-semibold text-slate-800 flex items-center gap-1.5">
                     <User className="w-3.5 h-3.5 text-slate-400" />
-                    <span>Ramesh Patel (Lead Operator)</span>
+                    <span>
+                      {selectedTicket.customerContact
+                        ? `${selectedTicket.customerContact.name}${selectedTicket.customerContact.designation ? ` (${selectedTicket.customerContact.designation})` : ''}`
+                        : 'No contact person recorded'}
+                    </span>
                   </div>
-                  <div className="text-slate-600 flex items-center gap-1.5 mt-0.5">
-                    <Phone className="w-3.5 h-3.5 text-slate-400" />
-                    <span>{selectedTicket.customer?.phone || '+91 98765 43210'}</span>
-                  </div>
+                  {(selectedTicket.customerContact?.phone || selectedTicket.customer?.phone) && (
+                    <div className="text-slate-600 flex items-center gap-1.5 mt-0.5">
+                      <Phone className="w-3.5 h-3.5 text-slate-400" />
+                      <span>{selectedTicket.customerContact?.phone || selectedTicket.customer?.phone}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -1712,6 +1742,11 @@ export default function SupportEmployeeDashboardPage() {
                   )}
                 </div>
               </div>
+
+              {/* Live chat with the customer (same conversation as email replies) */}
+              {(selectedTicket.raisedForCustomer || selectedTicket.raisedForCustomerId) && (
+                <TicketCustomerChat ticketId={selectedTicket.id} onActivity={refreshSelectedTicket} />
+              )}
 
               {/* Conversation & History Stream */}
               <div className="space-y-3">

@@ -28,6 +28,7 @@ import {
 import { WorkOrdersSection } from '@/features/tickets/components/work-orders-section';
 import { TicketPartsSection } from '@/features/tickets/components/ticket-parts-section';
 import { TicketTriagePanel } from '@/features/tickets/components/ticket-triage-panel';
+import { TicketCustomerChat } from '@/features/tickets/components/ticket-customer-chat';
 import { useAuth } from '@/lib/auth-context';
 
 interface TimelineEvent {
@@ -202,6 +203,15 @@ export default function TicketDetailPage() {
       });
     } finally {
       setIsLoading(false);
+    }
+  }, [ticketId]);
+
+  // Background refresh (chat activity): updates status/timeline without the full-page loader
+  const refreshQuietly = useCallback(async () => {
+    try {
+      setTicket(await apiClient<TicketDetail>(`/tickets/${ticketId}`));
+    } catch {
+      /* the next refresh will try again */
     }
   }, [ticketId]);
 
@@ -638,6 +648,9 @@ export default function TicketDetailPage() {
               </div>
             )}
           </div>
+
+          {/* Live chat with the customer (same conversation as email replies) */}
+          {ticket.raisedForCustomer && <TicketCustomerChat ticketId={ticket.id} onActivity={refreshQuietly} />}
 
           {/* Phase D: Field Service & Work Orders Section */}
           <WorkOrdersSection

@@ -6,6 +6,7 @@ import { NotificationType, NotificationDeliveryChannel, Prisma } from '@kalpak/d
 import { NotificationListQueryDto, TestNotificationDispatchDto } from './dto/notification.dto';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
+import { createChatToken, CHAT_LINK_TTL_MS } from '../tickets/ticket-chat-token';
 
 @Injectable()
 export class NotificationsService {
@@ -209,6 +210,7 @@ export class NotificationsService {
           priority: ticket.priority,
           customerName: ticket.raisedForCustomer?.companyName || 'Valued Customer',
           link: externalTicketLink,
+          chatUrl: await this.getCustomerChatLink(tenantId, ticket.id),
         },
       });
     }
@@ -384,6 +386,7 @@ export class NotificationsService {
           newStatus,
           note: note || '',
           link: await this.getCustomerTicketLink(tenantId, ticket.id),
+          chatUrl: await this.getCustomerChatLink(tenantId, ticket.id),
           ...(feedbackLinks && { feedbackYesUrl: feedbackLinks.yes, feedbackNoUrl: feedbackLinks.no }),
         },
       });
@@ -421,6 +424,30 @@ export class NotificationsService {
     const hasPortal = Boolean(customer?.portalAccessEnabled && customer.userId);
     if (!hasPortal || !tenant?.slug) return null;
     return `${this.getWebBaseUrl()}/portal/${tenant.slug}/tickets/${ticketId}`;
+  }
+
+  /**
+   * "Chat with us" link for the customer behind this ticket. Works without logging in (signed
+   * link for this ticket and customer only). Null when the ticket has no customer.
+   */
+  async getCustomerChatLink(tenantId: string, ticketId: string): Promise<string | null> {
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId },
+      select: { raisedForCustomerId: true },
+    });
+    if (!ticket?.raisedForCustomerId) return null;
+    try {
+      const token = createChatToken({
+        tn: tenantId,
+        t: ticketId,
+        c: ticket.raisedForCustomerId,
+        exp: Date.now() + CHAT_LINK_TTL_MS,
+      });
+      return `${this.getWebBaseUrl()}/ticket-chat?token=${encodeURIComponent(token)}`;
+    } catch (err) {
+      logger.warn({ err, ticketId }, '[NotificationsService] Could not create chat link');
+      return null;
+    }
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -473,6 +500,7 @@ export class NotificationsService {
         title: params.ticket.title,
         message: `${params.engineerName} from our support team has been assigned to your ticket and will contact you shortly. You can reply to this email to add details.`,
         link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
+        chatUrl: await this.getCustomerChatLink(params.tenantId, params.ticket.id),
       },
     });
   }
@@ -503,6 +531,7 @@ export class NotificationsService {
         message: params.message,
         authorName: params.authorName || undefined,
         link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
+        chatUrl: await this.getCustomerChatLink(params.tenantId, params.ticket.id),
       },
     });
   }

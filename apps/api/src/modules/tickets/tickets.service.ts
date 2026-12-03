@@ -21,6 +21,12 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { TicketAccessScope, ticketScopeWhere } from './ticket-access';
 import { TicketAssignmentService } from './ticket-assignment.service';
 import { createFeedbackToken } from './ticket-feedback-token';
+import { isChatOnline } from './ticket-chat-token';
+
+export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT';
+
+/** A chat reply the customer has not seen within this time is emailed to them. */
+const UNSEEN_REPLY_EMAIL_DELAY_MS = 2 * 60 * 1000;
 
 // State machine: which transitions are allowed
 const VALID_TRANSITIONS: Record<TicketStatus, TicketStatus[]> = {
@@ -741,7 +747,7 @@ export class TicketsService {
   async handleCustomerReply(
     tenantId: string,
     ticketId: string,
-    reply: { fromEmail: string; body: string; source: 'EMAIL' | 'PORTAL' },
+    reply: { fromEmail: string; body: string; source: CustomerMessageChannel },
   ): Promise<{ ticketId: string; action: 'NOTED' | 'RESUMED' | 'REOPENED' | 'FOLLOW_UP_CREATED' }> {
     const [ticket, policy] = await Promise.all([
       this.prisma.serviceTicket.findFirst({
@@ -757,6 +763,7 @@ export class TicketsService {
           assignedToUserId: true,
           raisedForCustomerId: true,
           customerAssetId: true,
+          staffLastSeenAt: true,
         },
       }),
       this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { reopenWindowDays: true } }),
@@ -786,7 +793,13 @@ export class TicketsService {
     }
 
     await this.writeTimeline(tenantId, ticket.id, null, TicketEventType.NOTE_ADDED,
-      `[Customer reply from ${reply.fromEmail}]\n\n${body}`, 'PUBLIC');
+      `[Customer reply from ${reply.fromEmail}]\n\n${body}`, 'PUBLIC',
+      { kind: 'CUSTOMER_MESSAGE', channel: reply.source });
+
+    // Whoever handles the ticket hears about it: bell always, email when not looking at it
+    await this.notifyStaffOfCustomerMessage(tenantId, ticket, body, reply.source).catch((err) =>
+      this.logger.warn(`Customer-message alert for ${ticket.ticketNumber} failed: ${err}`),
+    );
 
     if (ticket.status === 'AWAITING_CUSTOMER') {
       await this.updateStatus(tenantId, ticket.id, '', { status: 'IN_PROGRESS', note: 'Customer replied' });
@@ -807,21 +820,74 @@ export class TicketsService {
       return { ticketId: ticket.id, action: 'REOPENED' };
     }
 
-    // Still being worked on: just tell the assignee
-    if (ticket.assignedToUserId) {
-      await this.notificationsService
-        .createNotification({
-          tenantId,
-          userId: ticket.assignedToUserId,
-          type: 'NOTE_ADDED' as any,
-          title: `Customer replied on ${ticket.ticketNumber}`,
-          message: body.slice(0, 200),
-          link: `/dashboard/tickets/${ticket.id}`,
-          metadata: { ticketId: ticket.id },
-        })
-        .catch(() => undefined);
-    }
     return { ticketId: ticket.id, action: 'NOTED' };
+  }
+
+  /**
+   * Tells the assigned employee (or, for an unassigned ticket, the department head) that the
+   * customer wrote. In-app always; email only when nobody from the team has the ticket open,
+   * so an employee chatting live is not flooded with emails.
+   */
+  private async notifyStaffOfCustomerMessage(
+    tenantId: string,
+    ticket: {
+      id: string;
+      ticketNumber: string;
+      title: string;
+      assignedToUserId: string | null;
+      departmentId: string | null;
+      staffLastSeenAt: Date | null;
+    },
+    body: string,
+    channel: CustomerMessageChannel,
+  ) {
+    let recipientId = ticket.assignedToUserId;
+    if (!recipientId && ticket.departmentId) {
+      const dept = await this.prisma.department.findFirst({
+        where: { id: ticket.departmentId, tenantId, deletedAt: null },
+        select: { headUserId: true },
+      });
+      recipientId = dept?.headUserId ?? null;
+    }
+    if (!recipientId) return;
+
+    const via = channel === 'CHAT' ? 'in chat' : channel === 'PORTAL' ? 'in the portal' : 'by email';
+    const title = `Customer replied on ${ticket.ticketNumber}`;
+    await this.notificationsService.createNotification({
+      tenantId,
+      userId: recipientId,
+      type: 'NOTE_ADDED' as any,
+      title,
+      message: body.slice(0, 200),
+      link: `/dashboard/tickets/${ticket.id}`,
+      metadata: { ticketId: ticket.id, channel },
+    });
+
+    if (!isChatOnline(ticket.staffLastSeenAt)) {
+      await this.notificationsService.emailStaff({
+        tenantId,
+        userId: recipientId,
+        subject: `${title}: ${ticket.title}`.slice(0, 200),
+        message: `The customer wrote ${via}:\n\n${body.slice(0, 2000)}\n\nOpen the ticket to reply.`,
+        ticketId: ticket.id,
+      });
+    }
+  }
+
+  /** Emails a chat reply later if the customer's chat window has not loaded it by then. */
+  private emailIfUnseen(tenantId: string, ticketId: string, sentAt: Date, sendEmail: () => Promise<unknown>) {
+    const timer = setTimeout(async () => {
+      try {
+        const t = await this.prisma.serviceTicket.findFirst({
+          where: { id: ticketId, tenantId },
+          select: { customerLastSeenAt: true },
+        });
+        if (!t?.customerLastSeenAt || t.customerLastSeenAt < sentAt) await sendEmail();
+      } catch (err) {
+        this.logger.warn(`Unseen-reply check for ticket ${ticketId} failed: ${err}`);
+      }
+    }, UNSEEN_REPLY_EMAIL_DELAY_MS);
+    timer.unref?.();
   }
 
   private async writeTimeline(
@@ -831,9 +897,10 @@ export class TicketsService {
     eventType: TicketEventType,
     note: string,
     visibility: 'PUBLIC' | 'INTERNAL',
+    metadata: Record<string, string> = {},
   ) {
     return this.prisma.ticketTimeline.create({
-      data: { tenantId, ticketId, eventType, actorUserId, note, visibility, metadata: {} },
+      data: { tenantId, ticketId, eventType, actorUserId, note, visibility, metadata },
       include: { actor: { select: { id: true, fullName: true, email: true } } },
     });
   }
@@ -868,7 +935,13 @@ export class TicketsService {
    * emailed to the customer and shown in their portal. Notes without an actor (system/email)
    * are customer-visible.
    */
-  async addNote(tenantId: string, ticketId: string, actorUserId: string | null | undefined, dto: AddTicketNoteDto) {
+  async addNote(
+    tenantId: string,
+    ticketId: string,
+    actorUserId: string | null | undefined,
+    dto: AddTicketNoteDto,
+    opts: { channel?: 'CHAT' } = {},
+  ) {
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id: ticketId, tenantId, deletedAt: null },
       select: {
@@ -878,6 +951,7 @@ export class TicketsService {
         status: true,
         firstResponseAt: true,
         raisedForCustomerId: true,
+        customerLastSeenAt: true,
       },
     });
     if (!ticket) throw new NotFoundException(`Ticket not found`);
@@ -889,7 +963,15 @@ export class TicketsService {
     const visibility: 'PUBLIC' | 'INTERNAL' = actor ? dto.visibility ?? 'INTERNAL' : 'PUBLIC';
     const isStaffReply = Boolean(actor) && visibility === 'PUBLIC';
 
-    const event = await this.writeTimeline(tenantId, ticketId, actor, TicketEventType.NOTE_ADDED, dto.note, visibility);
+    const event = await this.writeTimeline(
+      tenantId,
+      ticketId,
+      actor,
+      TicketEventType.NOTE_ADDED,
+      dto.note,
+      visibility,
+      isStaffReply ? { kind: 'STAFF_MESSAGE', channel: opts.channel ?? 'DASHBOARD' } : {},
+    );
 
     if (isStaffReply) {
       if (!ticket.firstResponseAt) {
@@ -908,15 +990,19 @@ export class TicketsService {
         this.prisma.user.findUnique({ where: { id: actor! }, select: { fullName: true } }),
       ]);
       if (customer?.email) {
-        await this.notificationsService
-          .dispatchPublicReply({
-            tenantId,
-            ticket,
-            message: dto.note,
-            authorName: author?.fullName,
-            customerEmail: customer.email,
-          })
-          .catch((err) => this.logger.warn(`Reply email for ${ticket.ticketNumber} failed: ${err}`));
+        const customerEmail = customer.email;
+        const sendEmail = () =>
+          this.notificationsService
+            .dispatchPublicReply({ tenantId, ticket, message: dto.note, authorName: author?.fullName, customerEmail })
+            .catch((err) => this.logger.warn(`Reply email for ${ticket.ticketNumber} failed: ${err}`));
+
+        if (!isChatOnline(ticket.customerLastSeenAt)) {
+          await sendEmail();
+        } else {
+          // The customer is watching the chat and sees the reply live. If they leave before it
+          // shows on their screen, email it after all so nothing is missed.
+          this.emailIfUnseen(tenantId, ticketId, event.createdAt, sendEmail);
+        }
       }
     }
 

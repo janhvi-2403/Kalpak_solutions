@@ -600,6 +600,9 @@ model ServiceTicket {
   productId           String?                        @map("product_id") @db.Uuid
   serviceCatalogId    String?                        @map("service_catalog_id") @db.Uuid
   source              String                         @default("PORTAL") @map("source") @db.VarChar(30)
+  /// Chat presence + read receipts: last time the customer / support staff had the conversation open
+  customerLastSeenAt  DateTime?                      @map("customer_last_seen_at") @db.Timestamptz(6)
+  staffLastSeenAt     DateTime?                      @map("staff_last_seen_at") @db.Timestamptz(6)
   emailMessages       EmailMessage[]
   inboundEmails       InboundEmail[]
   assignedTo          User?                          @relation("TicketAssignedTo", fields: [assignedToUserId], references: [id])

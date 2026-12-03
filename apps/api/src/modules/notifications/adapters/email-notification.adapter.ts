@@ -144,7 +144,14 @@ export class EmailNotificationAdapter {
       to: payload.to,
       subject: payload.subject,
       html: this.generateHtml(payload, link),
-      text: `${payload.subject}\n\nView details: ${link}`,
+      text: [
+        payload.subject,
+        payload.data.message || payload.data.note || '',
+        payload.data.chatUrl ? `Chat with our support team: ${payload.data.chatUrl}` : '',
+        link ? `View details: ${link}` : 'Reply to this email to add details.',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
       replyTo,
     });
 
@@ -192,7 +199,7 @@ export class EmailNotificationAdapter {
           <h2 style="color: #ffffff; margin: 0; font-size: 20px;">Kalpak Service Notification</h2>
         </div>
         <div style="padding: 24px; border: 1px solid #e2e8f0; border-top: none; border-radius: 0 0 8px 8px; background-color: #ffffff;">
-          <p style="font-size: 16px; margin-top: 0;">Hello ${payload.recipientName || 'Valued Customer'},</p>
+          <p style="font-size: 16px; margin-top: 0;">Hello ${esc(payload.recipientName || 'Valued Customer')},</p>
           <p style="font-size: 15px; color: #334155;">${esc(payload.subject)}</p>
           ${message ? `<div style="margin: 16px 0; padding: 14px 16px; border: 1px solid #e2e8f0; border-radius: 6px;">${fromLine}<div style="font-size: 14px; color: #0f172a; white-space: pre-wrap;">${esc(message)}</div></div>` : ''}
           
@@ -209,6 +216,14 @@ export class EmailNotificationAdapter {
             <a href="${esc(payload.data.feedbackYesUrl)}" style="background-color: #16a34a; color: #ffffff; padding: 10px 18px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; margin-right: 8px;">Yes, it's fixed</a>
             <a href="${esc(payload.data.feedbackNoUrl)}" style="background-color: #ffffff; color: #b91c1c; padding: 9px 17px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block; border: 1px solid #fca5a5;">No, still a problem</a>
           </div>` : ''}
+
+          ${payload.data.chatUrl ? `
+          <p style="margin: 24px 0 8px;">
+            <a href="${esc(payload.data.chatUrl)}" style="background-color: #2563eb; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">
+              Chat with our support team
+            </a>
+          </p>
+          <p style="margin: 0 0 16px; font-size: 12px; color: #64748b;">Opens a live conversation about this ticket. No login needed.</p>` : ''}
 
           ${link ? `<p style="margin: 24px 0;">
             <a href="${esc(link)}" style="background-color: #f97316; color: #ffffff; padding: 10px 20px; text-decoration: none; border-radius: 6px; font-weight: bold; font-size: 14px; display: inline-block;">

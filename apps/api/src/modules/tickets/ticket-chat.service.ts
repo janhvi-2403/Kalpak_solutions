@@ -1,0 +1,302 @@
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { TicketEventType } from '@kalpak/database';
+import { PrismaService } from '../../core/database/prisma.service';
+import { TicketsService } from './tickets.service';
+import { isChatOnline, verifyChatToken } from './ticket-chat-token';
+
+export type ChatAuthor = 'CUSTOMER' | 'STAFF' | 'SYSTEM';
+
+export interface ChatMessage {
+  id: string;
+  at: string;
+  author: ChatAuthor;
+  authorName: string | null;
+  body: string;
+  /** Where a customer/staff message came from: EMAIL, PORTAL, CHAT, DASHBOARD */
+  channel: string | null;
+}
+
+export interface ChatConversation {
+  ticket: {
+    ticketNumber: string;
+    title: string;
+    status: string;
+    companyName: string;
+    engineerName: string | null;
+    customerName: string | null;
+  };
+  messages: ChatMessage[];
+  /** The other side of the conversation: is their chat window open right now, and when did they last look */
+  counterpart: { online: boolean; lastSeenAt: string | null };
+  canSend: boolean;
+  notice: string | null;
+  serverTime: string;
+}
+
+const MAX_MESSAGE_LENGTH = 4000;
+const MAX_HISTORY = 300;
+const CUSTOMER_PREFIX = /^\[Customer reply from [^\]]*\]\s*/;
+
+const STATUS_TEXT: Record<string, string> = {
+  OPEN: 'Ticket reopened',
+  ASSIGNED: 'An engineer was assigned',
+  IN_PROGRESS: 'We are working on it',
+  AWAITING_CUSTOMER: 'Waiting for your reply',
+  RESOLVED: 'Marked as resolved',
+  CLOSED: 'Ticket closed',
+  CANCELLED: 'Ticket cancelled',
+};
+
+/**
+ * Live conversation between a customer and the support team about one ticket.
+ *
+ * There is ONE conversation per ticket: chat messages, email replies and portal replies are
+ * all customer-visible (PUBLIC) timeline entries, so either side can switch channel at any time
+ * and managers see everything in one place. Internal notes never appear here.
+ *
+ * Customers reach it through a signed link in their emails (no login); staff through the
+ * ticket page. Both sides poll every few seconds, which also records presence ("online") and
+ * read receipts ("Seen") via customerLastSeenAt / staffLastSeenAt on the ticket.
+ */
+@Injectable()
+export class TicketChatService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ticketsService: TicketsService,
+  ) {}
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Customer side (signed link)
+  // ─────────────────────────────────────────────────────────────────────────
+  async customerView(token: string, after?: string): Promise<ChatConversation> {
+    const { tenantId, ticketId } = await this.authorizeCustomer(token);
+    await this.prisma.serviceTicket.updateMany({
+      where: { id: ticketId, tenantId },
+      data: { customerLastSeenAt: new Date() },
+    });
+    return this.buildConversation(tenantId, ticketId, 'CUSTOMER', after);
+  }
+
+  async customerSend(token: string, rawBody: string) {
+    const { tenantId, ticketId, customerEmail } = await this.authorizeCustomer(token);
+    const body = this.cleanBody(rawBody);
+
+    const outcome = await this.ticketsService.handleCustomerReply(tenantId, ticketId, {
+      fromEmail: customerEmail,
+      body,
+      source: 'CHAT',
+    });
+    await this.prisma.serviceTicket.updateMany({
+      where: { id: ticketId, tenantId },
+      data: { customerLastSeenAt: new Date() },
+    });
+
+    if (outcome.action === 'FOLLOW_UP_CREATED') {
+      const followUp = await this.prisma.serviceTicket.findFirst({
+        where: { id: outcome.ticketId, tenantId },
+        select: { ticketNumber: true },
+      });
+      return {
+        action: outcome.action,
+        message: `This ticket was closed a while ago, so we opened a new one (${followUp?.ticketNumber ?? 'new ticket'}) with your message. You will get an email with its chat link.`,
+      };
+    }
+    return {
+      action: outcome.action,
+      message: outcome.action === 'REOPENED' ? 'Your ticket has been reopened and the engineer has been told.' : null,
+    };
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Staff side (ticket page; access already checked by the controller)
+  // ─────────────────────────────────────────────────────────────────────────
+  async staffView(tenantId: string, ticketId: string, after?: string): Promise<ChatConversation> {
+    await this.prisma.serviceTicket.updateMany({
+      where: { id: ticketId, tenantId },
+      data: { staffLastSeenAt: new Date() },
+    });
+    return this.buildConversation(tenantId, ticketId, 'STAFF', after);
+  }
+
+  async staffSend(tenantId: string, ticketId: string, userId: string, rawBody: string) {
+    const body = this.cleanBody(rawBody);
+    const ticket = await this.prisma.serviceTicket.findFirst({
+      where: { id: ticketId, tenantId, deletedAt: null },
+      select: { raisedForCustomerId: true },
+    });
+    if (!ticket) throw new NotFoundException('Ticket not found');
+    if (!ticket.raisedForCustomerId) {
+      throw new BadRequestException('This ticket has no customer to chat with');
+    }
+    await this.ticketsService.addNote(tenantId, ticketId, userId, { note: body, visibility: 'PUBLIC' }, { channel: 'CHAT' });
+    await this.prisma.serviceTicket.updateMany({
+      where: { id: ticketId, tenantId },
+      data: { staffLastSeenAt: new Date() },
+    });
+    return { ok: true };
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Internals
+  // ─────────────────────────────────────────────────────────────────────────
+  private cleanBody(raw: unknown): string {
+    const body = typeof raw === 'string' ? raw.replace(/\r\n/g, '\n').trim() : '';
+    if (!body) throw new BadRequestException('Message cannot be empty');
+    if (body.length > MAX_MESSAGE_LENGTH) {
+      throw new BadRequestException(`Message is too long (max ${MAX_MESSAGE_LENGTH} characters)`);
+    }
+    return body;
+  }
+
+  /** Everything comes from the signed token; the ticket must still belong to that customer. */
+  private async authorizeCustomer(token: string) {
+    const payload = verifyChatToken(token);
+    if (!payload) {
+      throw new NotFoundException('This chat link is invalid or has expired. Please reply to the email instead.');
+    }
+    const [ticket, customer] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: payload.t, tenantId: payload.tn, raisedForCustomerId: payload.c, deletedAt: null },
+        select: { id: true },
+      }),
+      this.prisma.customer.findFirst({
+        where: { id: payload.c, tenantId: payload.tn, deletedAt: null },
+        select: { email: true },
+      }),
+    ]);
+    if (!ticket || !customer) {
+      throw new NotFoundException('This chat link is invalid or has expired. Please reply to the email instead.');
+    }
+    return { tenantId: payload.tn, ticketId: ticket.id, customerEmail: customer.email };
+  }
+
+  private async buildConversation(
+    tenantId: string,
+    ticketId: string,
+    viewer: 'CUSTOMER' | 'STAFF',
+    after?: string,
+  ): Promise<ChatConversation> {
+    const afterDate = after ? new Date(after) : null;
+    const since = afterDate && !Number.isNaN(afterDate.getTime()) ? afterDate : null;
+
+    const [ticket, company] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId, deletedAt: null },
+        select: {
+          id: true,
+          ticketNumber: true,
+          title: true,
+          description: true,
+          status: true,
+          raisedBy: true,
+          createdAt: true,
+          customerLastSeenAt: true,
+          staffLastSeenAt: true,
+          raisedForCustomerId: true,
+          assignedTo: { select: { fullName: true } },
+          raisedForCustomer: { select: { companyName: true, contactPerson: true } },
+        },
+      }),
+      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true } }),
+    ]);
+    if (!ticket) throw new NotFoundException('Ticket not found');
+
+    const timeline = await this.prisma.ticketTimeline.findMany({
+      where: {
+        tenantId,
+        ticketId,
+        visibility: 'PUBLIC',
+        eventType: { in: [TicketEventType.NOTE_ADDED, TicketEventType.STATUS_CHANGED, TicketEventType.RESOLVED, TicketEventType.CLOSED, TicketEventType.REOPENED] },
+        ...(since && { createdAt: { gt: since } }),
+      },
+      orderBy: { createdAt: 'desc' },
+      take: MAX_HISTORY,
+      select: {
+        id: true,
+        eventType: true,
+        newStatus: true,
+        note: true,
+        metadata: true,
+        createdAt: true,
+        actorUserId: true,
+        actor: { select: { fullName: true } },
+      },
+    });
+
+    const messages: ChatMessage[] = [];
+    if (!since) {
+      messages.push({
+        id: `ticket-${ticket.id}`,
+        at: ticket.createdAt.toISOString(),
+        author: ticket.raisedBy === 'CUSTOMER' ? 'CUSTOMER' : 'SYSTEM',
+        authorName: ticket.raisedBy === 'CUSTOMER' ? ticket.raisedForCustomer?.contactPerson ?? null : null,
+        body: ticket.raisedBy === 'CUSTOMER' ? ticket.description : `Ticket opened: ${ticket.description}`,
+        channel: null,
+      });
+    }
+
+    for (const e of timeline.reverse()) {
+      const meta = (e.metadata ?? {}) as Record<string, unknown>;
+      const channel = typeof meta.channel === 'string' ? meta.channel : null;
+      const note = (e.note ?? '').trim();
+
+      if (e.eventType === TicketEventType.NOTE_ADDED) {
+        if (e.actorUserId) {
+          messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'STAFF', authorName: e.actor?.fullName ?? 'Support', body: note, channel });
+        } else if (meta.kind === 'CUSTOMER_MESSAGE' || CUSTOMER_PREFIX.test(note)) {
+          messages.push({
+            id: e.id,
+            at: e.createdAt.toISOString(),
+            author: 'CUSTOMER',
+            authorName: ticket.raisedForCustomer?.contactPerson ?? null,
+            body: note.replace(CUSTOMER_PREFIX, ''),
+            channel,
+          });
+        } else if (note) {
+          messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'SYSTEM', authorName: null, body: note, channel: null });
+        }
+        continue;
+      }
+
+      // Status events: a short system line, plus the customer-facing note (e.g. what was fixed)
+      const label = (e.newStatus && STATUS_TEXT[e.newStatus]) || null;
+      const body = [label, note].filter(Boolean).join(': ');
+      if (body) {
+        messages.push({ id: e.id, at: e.createdAt.toISOString(), author: 'SYSTEM', authorName: null, body, channel: null });
+      }
+    }
+
+    const counterpartSeen = viewer === 'CUSTOMER' ? ticket.staffLastSeenAt : ticket.customerLastSeenAt;
+    const closed = ['CLOSED', 'CANCELLED'].includes(ticket.status);
+
+    let canSend: boolean;
+    let notice: string | null = null;
+    if (viewer === 'CUSTOMER') {
+      // Customers may always write: a message on a resolved/closed ticket reopens it (within the
+      // reopen window) or starts a follow-up ticket, exactly like replying to the email.
+      canSend = true;
+      if (ticket.status === 'RESOLVED') notice = 'We marked this as resolved. Write here if the problem is not fixed.';
+      else if (closed) notice = 'This ticket is closed. Sending a message will reopen it or start a new ticket.';
+    } else {
+      canSend = !closed && Boolean(ticket.raisedForCustomerId);
+      if (!ticket.raisedForCustomerId) notice = 'This ticket has no customer attached, so there is nobody to chat with.';
+      else if (closed) notice = `This ticket is ${ticket.status.toLowerCase()}. Reopen it to message the customer.`;
+    }
+
+    return {
+      ticket: {
+        ticketNumber: ticket.ticketNumber,
+        title: ticket.title,
+        status: ticket.status,
+        companyName: company?.name ?? 'Support',
+        engineerName: ticket.assignedTo?.fullName ?? null,
+        customerName: ticket.raisedForCustomer?.contactPerson || ticket.raisedForCustomer?.companyName || null,
+      },
+      messages,
+      counterpart: { online: isChatOnline(counterpartSeen), lastSeenAt: counterpartSeen?.toISOString() ?? null },
+      canSend,
+      notice,
+      serverTime: new Date().toISOString(),
+    };
+  }
+}

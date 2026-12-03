@@ -25,10 +25,12 @@ function build(ticket: Record<string, any>, policy: Record<string, any> = { reop
     ticketTimeline: { create: jest.fn().mockResolvedValue({ id: 'ev' }) },
     customer: { findFirst: jest.fn().mockResolvedValue({ email: 'ravi@customer.com' }) },
     user: { findUnique: jest.fn().mockResolvedValue({ fullName: 'Asha' }) },
+    department: { findFirst: jest.fn().mockResolvedValue({ headUserId: 'head1' }) },
   };
   const notifications: any = {
     dispatchPublicReply: jest.fn().mockResolvedValue(undefined),
     createNotification: jest.fn().mockResolvedValue(undefined),
+    emailStaff: jest.fn().mockResolvedValue(undefined),
   };
   const assignment: any = { autoAssignTicket: jest.fn().mockResolvedValue({ outcome: 'QUEUED' }) };
   const service = new TicketsService(prisma, { record: jest.fn() } as any, notifications, assignment);
@@ -123,6 +125,69 @@ describe('Ticket work rules', () => {
       const res = await service.handleCustomerReply(TENANT, 'tk', { fromEmail: 'a@b.com', body: 'Any update?', source: 'EMAIL' });
       expect(res.action).toBe('NOTED');
       expect(notifications.createNotification).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u1' }));
+    });
+  });
+
+  describe('chat-aware notifications', () => {
+    it('emails the assignee about a customer reply when nobody has the ticket open', async () => {
+      const { service, notifications } = build({ status: 'IN_PROGRESS', assignedToUserId: 'u1', staffLastSeenAt: null });
+      await service.handleCustomerReply(TENANT, 'tk', { fromEmail: 'a@b.com', body: 'Any update?', source: 'CHAT' });
+      expect(notifications.emailStaff).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'u1', ticketId: 'tk', message: expect.stringContaining('Any update?') }),
+      );
+    });
+
+    it('does not email the assignee while they are looking at the chat', async () => {
+      const { service, notifications } = build({ status: 'IN_PROGRESS', assignedToUserId: 'u1', staffLastSeenAt: new Date() });
+      await service.handleCustomerReply(TENANT, 'tk', { fromEmail: 'a@b.com', body: 'Any update?', source: 'CHAT' });
+      expect(notifications.createNotification).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u1' }));
+      expect(notifications.emailStaff).not.toHaveBeenCalled();
+    });
+
+    it('an unassigned ticket alerts the department head instead', async () => {
+      const { service, notifications } = build({ status: 'OPEN', assignedToUserId: null, staffLastSeenAt: null });
+      await service.handleCustomerReply(TENANT, 'tk', { fromEmail: 'a@b.com', body: 'Hello?', source: 'EMAIL' });
+      expect(notifications.createNotification).toHaveBeenCalledWith(expect.objectContaining({ userId: 'head1' }));
+    });
+
+    it('customer messages are tagged with their channel', async () => {
+      const { service, prisma } = build({ status: 'IN_PROGRESS', assignedToUserId: 'u1' });
+      await service.handleCustomerReply(TENANT, 'tk', { fromEmail: 'a@b.com', body: 'Hi', source: 'CHAT' });
+      expect(prisma.ticketTimeline.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ metadata: { kind: 'CUSTOMER_MESSAGE', channel: 'CHAT' } }) }),
+      );
+    });
+
+    it('a reply is not emailed while the customer is watching the chat, but is if they leave unseen', async () => {
+      jest.useFakeTimers();
+      try {
+        const { service, prisma, notifications } = build({ status: 'IN_PROGRESS', customerLastSeenAt: new Date() });
+        prisma.ticketTimeline.create.mockResolvedValue({ id: 'ev', createdAt: new Date() });
+        await service.addNote(TENANT, 'tk', 'u1', { note: 'On my way', visibility: 'PUBLIC' }, { channel: 'CHAT' });
+        expect(notifications.dispatchPublicReply).not.toHaveBeenCalled();
+
+        // Customer closed the chat before the reply loaded: last seen stays before the reply
+        prisma.serviceTicket.findFirst.mockResolvedValue({ customerLastSeenAt: new Date(Date.now() - 60_000) });
+        await jest.advanceTimersByTimeAsync(2 * 60 * 1000 + 10);
+        expect(notifications.dispatchPublicReply).toHaveBeenCalledWith(expect.objectContaining({ message: 'On my way' }));
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('a reply the customer saw live is never emailed', async () => {
+      jest.useFakeTimers();
+      try {
+        const { service, prisma, notifications } = build({ status: 'IN_PROGRESS', customerLastSeenAt: new Date() });
+        const sentAt = new Date();
+        prisma.ticketTimeline.create.mockResolvedValue({ id: 'ev', createdAt: sentAt });
+        await service.addNote(TENANT, 'tk', 'u1', { note: 'On my way', visibility: 'PUBLIC' }, { channel: 'CHAT' });
+        prisma.serviceTicket.findFirst.mockResolvedValue({ customerLastSeenAt: new Date(sentAt.getTime() + 4000) });
+        await jest.advanceTimersByTimeAsync(2 * 60 * 1000 + 10);
+        expect(notifications.dispatchPublicReply).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
     });
   });
 });

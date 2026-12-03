@@ -32,6 +32,8 @@ import { PermissionsGuard } from '../../core/rbac/permissions.guard';
 import { RequirePermissions } from '../../core/rbac/require-permissions.decorator';
 import { PrismaService } from '../../core/database/prisma.service';
 import { resolveTicketAccessScope } from './ticket-access';
+import { TicketChatService } from './ticket-chat.service';
+import { SendChatMessageDto } from './ticket-chat.controller';
 
 @ApiTags('Tickets')
 @ApiBearerAuth()
@@ -41,6 +43,7 @@ export class TicketsController {
   constructor(
     private readonly ticketsService: TicketsService,
     private readonly prisma: PrismaService,
+    private readonly chatService: TicketChatService,
   ) {}
 
   /** Role-based visibility, enforced server-side for every ticket endpoint. */
@@ -292,6 +295,36 @@ export class TicketsController {
     @Body() dto: MarkTicketsSpamDto,
   ) {
     return this.ticketsService.markAsSpam(tenantCtx.tenantId, user.id, dto.ticketIds, dto.blockSenders ?? true);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Live chat with the customer (same conversation as email/portal replies)
+  // ─────────────────────────────────────────────────────────────────────────
+  @Get(':id/chat')
+  @RequirePermissions(PermissionCode.TICKET_READ)
+  @ApiOperation({ summary: 'Customer conversation for this ticket, with customer presence' })
+  @ApiQuery({ name: 'after', required: false, description: 'Only messages newer than this ISO time' })
+  async getChat(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @Param('id') id: string,
+    @Query('after') after?: string,
+  ) {
+    await this.guardTicket(tenantCtx, id);
+    return this.chatService.staffView(tenantCtx.tenantId, id, after);
+  }
+
+  @Post(':id/chat')
+  @HttpCode(HttpStatus.CREATED)
+  @RequirePermissions(PermissionCode.TICKET_UPDATE)
+  @ApiOperation({ summary: 'Send a chat message to the customer' })
+  async sendChat(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @CurrentUser() user: UserPrincipal,
+    @Param('id') id: string,
+    @Body() dto: SendChatMessageDto,
+  ) {
+    await this.guardWork(tenantCtx, id);
+    return this.chatService.staffSend(tenantCtx.tenantId, id, user.id, dto.message);
   }
 
   // ─────────────────────────────────────────────────────────────────────────
