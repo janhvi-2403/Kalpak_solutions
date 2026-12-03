@@ -312,6 +312,89 @@ export class WhatsAppService {
     return this.view(tenantId);
   }
 
+  /**
+   * "Set up template for me": looks up the company's template in Meta with its own token.
+   * Approved → fixes the language in Kalpak if needed. Missing → creates it in Meta (Utility,
+   * our standard text). Pending / rejected → says so. Needs the WhatsApp Business Account ID.
+   */
+  async setupTemplate(tenantId: string) {
+    const conn = await this.prisma.whatsAppConnection.findUnique({ where: { tenantId } });
+    if (!conn) throw new NotFoundException('Connect WhatsApp first.');
+    const waba = String(conn.businessAccountId ?? '').trim();
+    if (!/^\d{5,40}$/.test(waba)) {
+      throw new BadRequestException(
+        `Kalpak needs your WhatsApp Business Account ID for this: the long number on Meta's "Try it out" page. Add it under "Change number or keys".`,
+      );
+    }
+    const token = decryptSecret(conn.accessTokenEnc, this.key);
+    const graph = async (path: string, init?: { method: string; body: unknown }) => {
+      const res = await fetch(`${GRAPH_URL}/${path}`, {
+        method: init?.method ?? 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: init ? JSON.stringify(init.body) : undefined,
+        signal: AbortSignal.timeout(15_000),
+      }).catch((err) => {
+        throw new BadRequestException(`Could not reach Meta: ${(err as Error)?.message ?? err}`);
+      });
+      const json: any = await res.json().catch(() => ({}));
+      if (!res.ok) throw new BadRequestException(`Meta said: ${json?.error?.error_user_msg || json?.error?.message || `HTTP ${res.status}`}`);
+      return json;
+    };
+
+    const list = await graph(
+      `${waba}/message_templates?name=${encodeURIComponent(conn.templateName)}&fields=name,language,status,category,rejected_reason&limit=50`,
+    );
+    const found: any[] = (list?.data ?? []).filter((t: any) => t?.name === conn.templateName);
+    const approved = found.find((t) => t.status === 'APPROVED' && t.language === conn.templateLanguage) ?? found.find((t) => t.status === 'APPROVED');
+
+    const done = async (status: 'READY' | 'PENDING' | 'REJECTED' | 'CREATED', message: string, language?: string) => {
+      if (language && language !== conn.templateLanguage) {
+        await this.prisma.whatsAppConnection.update({ where: { tenantId }, data: { templateLanguage: language, lastError: null } });
+      } else if (status === 'READY') {
+        await this.prisma.whatsAppConnection.update({ where: { tenantId }, data: { lastError: null } });
+      }
+      this.invalidate(tenantId);
+      return { status, message, view: await this.view(tenantId) };
+    };
+
+    if (approved) {
+      return done(
+        'READY',
+        approved.language === conn.templateLanguage
+          ? `Template "${conn.templateName}" is approved. Click Send test.`
+          : `Template "${conn.templateName}" is approved in language "${approved.language}". Kalpak now uses that language. Click Send test.`,
+        approved.language,
+      );
+    }
+    if (found.length) {
+      const t = found[0];
+      if (t.status === 'REJECTED') {
+        return done(
+          'REJECTED',
+          `Meta rejected template "${conn.templateName}"${t.rejected_reason && t.rejected_reason !== 'NONE' ? ` (${t.rejected_reason})` : ''}. Change the template name under "Change number or keys" (e.g. ${conn.templateName}_2) and click this button again to create a new one.`,
+        );
+      }
+      return done('PENDING', `Template "${conn.templateName}" is waiting for Meta's approval (${String(t.status).toLowerCase()}). This usually takes a few minutes; try Send test after that.`, t.language);
+    }
+
+    const created = await graph(`${waba}/message_templates`, {
+      method: 'POST',
+      body: {
+        name: conn.templateName,
+        language: conn.templateLanguage,
+        category: 'UTILITY',
+        components: [{ type: 'BODY', text: TEMPLATE_GUIDE.body, example: { body_text: [TEMPLATE_GUIDE.example] } }],
+      },
+    });
+    const status = String(created?.status ?? 'PENDING').toUpperCase();
+    return done(
+      status === 'APPROVED' ? 'READY' : 'CREATED',
+      status === 'APPROVED'
+        ? `Template "${conn.templateName}" was created and approved. Click Send test.`
+        : `Template "${conn.templateName}" was created in Meta and is waiting for approval (usually a few minutes). Then click Send test.`,
+    );
+  }
+
   async setActive(tenantId: string, isActive: boolean) {
     const res = await this.prisma.whatsAppConnection.updateMany({ where: { tenantId }, data: { isActive } });
     if (res.count === 0) throw new NotFoundException('WhatsApp is not connected');

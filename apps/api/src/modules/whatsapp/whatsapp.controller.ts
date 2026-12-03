@@ -97,6 +97,14 @@ export class WhatsAppSettingsController {
     return this.whatsapp.connect(ctx.tenantId, dto);
   }
 
+  @Post('template')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'Check the message template in Meta; create it if missing, fix its language' })
+  setupTemplate(@CurrentTenant() ctx: TenantContext) {
+    return this.whatsapp.setupTemplate(ctx.tenantId);
+  }
+
   @Patch()
   @RequirePermissions(PermissionCode.TENANT_SETTINGS)
   @ApiOperation({ summary: 'Pause or resume WhatsApp without deleting the connection' })

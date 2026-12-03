@@ -242,3 +242,53 @@ describe('WhatsAppNotificationAdapter', () => {
     expect(await new WhatsAppNotificationAdapter().isConfigured('t1')).toBe(false);
   });
 });
+
+describe('"Set up template for me"', () => {
+  const withWaba = { ...CONN, businessAccountId: '987654321098765', templateName: 'infosysapp' };
+  function build(conn: any) {
+    const { prisma } = prismaMock({ conn });
+    prisma.whatsAppConnection.update = jest.fn().mockResolvedValue({});
+    prisma.whatsAppMessage.groupBy = jest.fn().mockResolvedValue([]);
+    return { svc: new WhatsAppService(prisma, { has: async () => true } as any), prisma };
+  }
+  const reply = (body: any, ok = true) => ({ ok, status: ok ? 200 : 400, json: async () => body });
+
+  it('needs the numeric WhatsApp Business Account ID', async () => {
+    const { svc } = build({ ...withWaba, businessAccountId: 'someone@gmail.com' });
+    await expect(svc.setupTemplate('t1')).rejects.toThrow(/WhatsApp Business Account ID/);
+  });
+
+  it('approved in another language → Kalpak switches to that language', async () => {
+    (global as any).fetch = jest.fn().mockResolvedValue(reply({ data: [{ name: 'infosysapp', language: 'en_US', status: 'APPROVED' }] }));
+    const { svc, prisma } = build(withWaba);
+    const r = await svc.setupTemplate('t1');
+    expect(r.status).toBe('READY');
+    expect(r.message).toContain('en_US');
+    expect(prisma.whatsAppConnection.update).toHaveBeenCalledWith({ where: { tenantId: 't1' }, data: { templateLanguage: 'en_US', lastError: null } });
+  });
+
+  it('missing → creates it in Meta as a Utility template with the standard text', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(reply({ data: [] }))
+      .mockResolvedValueOnce(reply({ id: 'tpl1', status: 'PENDING', category: 'UTILITY' }));
+    (global as any).fetch = fetchMock;
+    const { svc } = build(withWaba);
+    const r = await svc.setupTemplate('t1');
+    expect(r.status).toBe('CREATED');
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(url).toContain('/987654321098765/message_templates');
+    const body = JSON.parse(init.body);
+    expect(body).toMatchObject({ name: 'infosysapp', language: 'en', category: 'UTILITY' });
+    expect(body.components[0].text).toContain('{{1}}');
+    expect(init.headers.Authorization).toBe('Bearer EAAtoken');
+  });
+
+  it('pending or rejected → says so, creates nothing', async () => {
+    (global as any).fetch = jest.fn().mockResolvedValue(reply({ data: [{ name: 'infosysapp', language: 'en', status: 'REJECTED', rejected_reason: 'INVALID_FORMAT' }] }));
+    const r = await build(withWaba).svc.setupTemplate('t1');
+    expect(r.status).toBe('REJECTED');
+    expect(r.message).toContain('INVALID_FORMAT');
+    expect((global as any).fetch).toHaveBeenCalledTimes(1);
+  });
+});

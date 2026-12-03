@@ -211,6 +211,29 @@ export function WhatsAppSettings({ planName }: { planName?: string }) {
         </div>
       )}
 
+      {c && !editing && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3">
+          <p className="text-sm text-blue-900">
+            Message template <strong>{c.templateName}</strong> ({c.templateLanguage}): let Kalpak check it in Meta, fix the language, or
+            create it for you.
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const r = await apiClient<{ status: string; message: string; view: WhatsAppView }>('/whatsapp/template', { method: 'POST' });
+                setView(r.view);
+                setMessage({ ok: r.status !== 'REJECTED', text: r.message });
+              })
+            }
+            className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:bg-slate-300"
+          >
+            {busy ? 'Checking…' : 'Set up template for me'}
+          </button>
+        </div>
+      )}
+
       {/* Step 1: template */}
       <details className="rounded-lg border border-slate-200 bg-white p-3" open={!c}>
         <summary className="cursor-pointer text-xs font-semibold text-slate-800">Step 1 · Create the message template in Meta</summary>
