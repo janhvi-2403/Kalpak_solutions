@@ -603,6 +603,10 @@ model ServiceTicket {
   /// Chat presence + read receipts: last time the customer / support staff had the conversation open
   customerLastSeenAt  DateTime?                      @map("customer_last_seen_at") @db.Timestamptz(6)
   staffLastSeenAt     DateTime?                      @map("staff_last_seen_at") @db.Timestamptz(6)
+  /// Automation (Phase 4): chased for not accepting / entered the queue / last queue reminder
+  acceptEscalatedAt   DateTime?                      @map("accept_escalated_at") @db.Timestamptz(6)
+  queuedAt            DateTime?                      @map("queued_at") @db.Timestamptz(6)
+  queueRemindedAt     DateTime?                      @map("queue_reminded_at") @db.Timestamptz(6)
   emailMessages       EmailMessage[]
   inboundEmails       InboundEmail[]
   assignedTo          User?                          @relation("TicketAssignedTo", fields: [assignedToUserId], references: [id])
@@ -637,6 +641,7 @@ model ServiceTicket {
   @@index([isOverdue], map: "idx_tickets_is_overdue")
   @@index([createdAt], map: "idx_tickets_created_at")
   @@index([deletedAt], map: "idx_tickets_deleted_at")
+  @@index([status, dueAt], map: "idx_tickets_status_due_at")
   @@map("service_tickets")
 }
 
@@ -1450,4 +1455,13 @@ enum CustomerType {
   INDIVIDUAL
   BUSINESS_PARTNER
   CORPORATE
+}
+
+/// Lease that lets exactly one API instance run background ticket automation at a time
+model SchedulerLease {
+  name       String   @id @db.VarChar(100)
+  holder     String   @db.VarChar(100)
+  leaseUntil DateTime @map("lease_until") @db.Timestamptz(6)
+
+  @@map("scheduler_leases")
 }

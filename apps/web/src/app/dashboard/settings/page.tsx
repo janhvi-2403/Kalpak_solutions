@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { apiClient, ApiClientError } from '@/lib/api-client';
+import { AutomationRunPanel } from '@/features/tickets/components/automation-run-panel';
 import {
   ShieldCheck,
   Settings,
@@ -509,7 +510,7 @@ export default function SettingsPage() {
                   min={15}
                   max={1440}
                   label="Accept within (minutes)"
-                  helperText="Not accepted in time: moved to the next available employee."
+                  helperText="Auto modes move it to the next free employee; otherwise the department head is alerted."
                   value={acceptTimeoutMinutes}
                   onChange={(e) => setAcceptTimeoutMinutes(Number(e.target.value))}
                 />
@@ -549,6 +550,8 @@ export default function SettingsPage() {
                   </span>
                 </span>
               </label>
+
+              <AutomationRunPanel />
             </CardContent>
           </Card>
 

@@ -33,6 +33,7 @@ import { RequirePermissions } from '../../core/rbac/require-permissions.decorato
 import { PrismaService } from '../../core/database/prisma.service';
 import { resolveTicketAccessScope } from './ticket-access';
 import { TicketChatService } from './ticket-chat.service';
+import { TicketAutomationService } from './ticket-automation.service';
 import { SendChatMessageDto } from './ticket-chat.controller';
 
 @ApiTags('Tickets')
@@ -44,6 +45,7 @@ export class TicketsController {
     private readonly ticketsService: TicketsService,
     private readonly prisma: PrismaService,
     private readonly chatService: TicketChatService,
+    private readonly automationService: TicketAutomationService,
   ) {}
 
   /** Role-based visibility, enforced server-side for every ticket endpoint. */
@@ -69,6 +71,17 @@ export class TicketsController {
         throw new ForbiddenException('Take this ticket from the queue before working on it');
       }
     }
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // POST /api/v1/tickets/automation/run — run the timers now (this company only)
+  // ─────────────────────────────────────────────────────────────────────────
+  @Post('automation/run')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'Run accept-timeout, queue, overdue and auto-close checks now (normally every 5 minutes)' })
+  async runAutomationNow(@CurrentTenant() tenantCtx: TenantContext) {
+    return this.automationService.runOnce(new Date(), tenantCtx.tenantId);
   }
 
   // ─────────────────────────────────────────────────────────────────────────

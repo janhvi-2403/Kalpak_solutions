@@ -89,52 +89,11 @@ export class TicketAssignmentService {
     }
 
     // 3. Auto mode: pick the best available employee in the department
-    const department = await this.prisma.department.findFirst({
-      where: { id: departmentId, tenantId, deletedAt: null },
-      select: { headUserId: true },
-    });
-    const exclude = [...(opts.excludeUserIds ?? []), ...(department?.headUserId ? [department.headUserId] : [])];
-
-    const profiles = await this.prisma.employeeProfile.findMany({
-      where: {
-        tenantId,
-        departmentId,
-        isAvailable: true,
-        ...(exclude.length > 0 && { userId: { notIn: exclude } }),
-        user: {
-          isActive: true,
-          deletedAt: null,
-          memberships: { some: { tenantId, role: { name: SystemRole.SUPPORT_EMPLOYEE } } },
-        },
-      },
-      select: { userId: true, skills: true, maxOpenTickets: true, lastAssignedAt: true },
-    });
-
-    const openTickets = await countOpenTicketsByUser(
-      this.prisma,
-      tenantId,
-      profiles.map((p) => p.userId),
-    );
-    const ticketText = [
-      ticket.category,
-      ticket.product?.name,
-      ticket.customerAsset?.product?.name,
-      ticket.title,
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-    const pick = pickAssignee({
-      candidates: profiles,
-      openTickets,
-      defaultCapacity: policy?.maxOpenTicketsPerAgent ?? 10,
-      ticketText,
-      useSkills: strategy === 'AUTO_SKILLS',
-    });
+    const { pick, candidateCount } = await this.findBestAssignee(tenantId, ticket, departmentId, policy, opts.excludeUserIds ?? []);
 
     if (!pick) {
       const reason =
-        profiles.length === 0
+        candidateCount === 0
           ? 'No available employees in this department'
           : 'Every available employee is at their open-ticket limit';
       await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, opts.queueReason ? `${opts.queueReason}. ${reason}` : reason);
@@ -156,6 +115,130 @@ export class TicketAssignmentService {
     });
     if (!ok) return { outcome: 'SKIPPED', reason: 'Ticket was assigned by someone else meanwhile' };
     return { outcome: 'ASSIGNED', assigneeId: pick.userId, departmentId };
+  }
+
+  /** Best available employee of a department for this ticket (engine rules), excluding some people. */
+  private async findBestAssignee(
+    tenantId: string,
+    ticket: {
+      title: string;
+      category: string | null;
+      product: { name: string } | null;
+      customerAsset: { product: { name: string } | null } | null;
+    },
+    departmentId: string,
+    policy: { maxOpenTicketsPerAgent?: number | null; assignmentStrategy?: string | null } | null,
+    excludeUserIds: string[],
+  ) {
+    const department = await this.prisma.department.findFirst({
+      where: { id: departmentId, tenantId, deletedAt: null },
+      select: { headUserId: true },
+    });
+    const exclude = [...excludeUserIds, ...(department?.headUserId ? [department.headUserId] : [])];
+
+    const profiles = await this.prisma.employeeProfile.findMany({
+      where: {
+        tenantId,
+        departmentId,
+        isAvailable: true,
+        ...(exclude.length > 0 && { userId: { notIn: exclude } }),
+        user: {
+          isActive: true,
+          deletedAt: null,
+          memberships: { some: { tenantId, role: { name: SystemRole.SUPPORT_EMPLOYEE } } },
+        },
+      },
+      select: { userId: true, skills: true, maxOpenTickets: true, lastAssignedAt: true },
+    });
+
+    const openTickets = await countOpenTicketsByUser(
+      this.prisma,
+      tenantId,
+      profiles.map((p) => p.userId),
+    );
+    const ticketText = [ticket.category, ticket.product?.name, ticket.customerAsset?.product?.name, ticket.title]
+      .filter(Boolean)
+      .join(' ');
+
+    const pick = pickAssignee({
+      candidates: profiles,
+      openTickets,
+      defaultCapacity: policy?.maxOpenTicketsPerAgent ?? 10,
+      ticketText,
+      useSkills: policy?.assignmentStrategy === 'AUTO_SKILLS',
+    });
+    return { pick, candidateCount: profiles.length };
+  }
+
+  /**
+   * Accept timeout in an auto-assignment mode: hand the ticket to the next best available
+   * employee, but only if there is one (otherwise it stays with the current person and the
+   * caller alerts the department head). Race-safe: does nothing if the assignee accepted or the
+   * ticket changed meanwhile.
+   */
+  async reassignAfterAcceptTimeout(
+    tenantId: string,
+    ticketId: string,
+    currentAssigneeId: string,
+    minutes: number,
+  ): Promise<{ reassigned: boolean; newAssigneeId?: string }> {
+    const [ticket, policy] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId, deletedAt: null },
+        select: {
+          title: true,
+          category: true,
+          status: true,
+          departmentId: true,
+          assignedToUserId: true,
+          acceptedAt: true,
+          ticketNumber: true,
+          product: { select: { name: true } },
+          customerAsset: { select: { product: { select: { name: true } } } },
+        },
+      }),
+      this.prisma.tenantPolicy.findUnique({ where: { tenantId } }),
+    ]);
+    const strategy = policy?.assignmentStrategy ?? 'MANUAL_DEPT_HEAD';
+    if (
+      !ticket ||
+      strategy === 'MANUAL_DEPT_HEAD' ||
+      !ticket.departmentId ||
+      ticket.status !== TicketStatus.ASSIGNED ||
+      ticket.acceptedAt ||
+      ticket.assignedToUserId !== currentAssigneeId
+    ) {
+      return { reassigned: false };
+    }
+
+    const { pick } = await this.findBestAssignee(tenantId, ticket, ticket.departmentId, policy, [currentAssigneeId]);
+    if (!pick) return { reassigned: false };
+
+    const ok = await this.applyAssignment({
+      tenantId,
+      ticketId,
+      assigneeId: pick.userId,
+      actorUserId: null,
+      departmentId: ticket.departmentId,
+      note: `Reassigned automatically: not accepted within ${minutes} minutes`,
+      expectedAssigneeId: currentAssigneeId,
+      expectedStatus: TicketStatus.ASSIGNED,
+      mode: 'AUTO',
+    });
+    if (!ok) return { reassigned: false };
+
+    await this.notificationsService
+      .createNotification({
+        tenantId,
+        userId: currentAssigneeId,
+        type: 'TICKET_ASSIGNED' as any,
+        title: `${ticket.ticketNumber} was given to someone else`,
+        message: `It was not accepted within ${minutes} minutes, so it was reassigned.`,
+        link: `/dashboard/tickets/${ticketId}`,
+        metadata: { ticketId },
+      })
+      .catch(() => undefined);
+    return { reassigned: true, newAssigneeId: pick.userId };
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -398,6 +481,8 @@ export class TicketAssignmentService {
     departmentId: string | null;
     note?: string;
     expectedAssigneeId: string | null;
+    /** Only change the assignee if the ticket is still in this status (e.g. not accepted yet) */
+    expectedStatus?: TicketStatus;
     mode: AssignmentMode;
   }): Promise<boolean> {
     const now = new Date();
@@ -422,7 +507,7 @@ export class TicketAssignmentService {
           tenantId: p.tenantId,
           deletedAt: null,
           assignedToUserId: p.expectedAssigneeId,
-          status: { notIn: FINAL_STATUSES },
+          status: p.expectedStatus ?? { notIn: FINAL_STATUSES },
         },
         data: {
           assignedToUserId: p.assigneeId,
@@ -430,6 +515,9 @@ export class TicketAssignmentService {
           status: newStatus,
           assignedAt: now,
           acceptedAt: null,
+          // New assignment: the accept timer and queue reminders start over
+          acceptEscalatedAt: null,
+          queueRemindedAt: null,
         },
       });
       if (res.count === 0) return false;
@@ -550,6 +638,9 @@ export class TicketAssignmentService {
           status: newStatus,
           acceptedAt: null,
           assignedAt: null,
+          acceptEscalatedAt: null,
+          queuedAt: now,
+          queueRemindedAt: null,
           ...(p.departmentId && { departmentId: p.departmentId }),
         },
       });

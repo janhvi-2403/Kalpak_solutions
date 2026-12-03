@@ -500,8 +500,9 @@ export class TicketsService {
       );
     }
 
-    // For CLOSED, check closure authority from policy
-    if (dto.status === 'CLOSED') {
+    // For CLOSED, check closure authority from policy. SYSTEM = background automation
+    // (auto-close after the customer stayed silent), which follows the company's own settings.
+    if (dto.status === 'CLOSED' && actorRole !== 'SYSTEM') {
       const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
       const closureAuthority = policy?.closureAuthority ?? 'SUPPORT_EMPLOYEE';
       const allowedRoles = CLOSURE_AUTHORITY_MAP[closureAuthority] ?? [];
@@ -557,6 +558,9 @@ export class TicketsService {
         closedAt: null,
         escalationLevel: 0,
         reopenCount: { increment: 1 },
+        // A reopened ticket gets a fresh deadline instead of being instantly overdue
+        isOverdue: false,
+        dueAt: new Date(now.getTime() + (ticket.tolerableOpenDays || 3) * 24 * 60 * 60 * 1000),
       }),
     };
 
