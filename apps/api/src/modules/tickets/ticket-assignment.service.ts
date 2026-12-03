@@ -259,6 +259,99 @@ export class TicketAssignmentService {
     if (!ok) throw new ConflictException('This ticket has already been taken');
   }
 
+  /**
+   * People the ticket can be handed to by this user: the same rules as validateAssignee (active
+   * staff; a department head only sees their own departments), with live workload so the picker
+   * can show who is free. Ticket's own department first, then available, then least busy.
+   */
+  async listAssignees(tenantId: string, ticketId: string, scope?: TicketAccessScope) {
+    const [ticket, policy, memberships, departments] = await Promise.all([
+      this.prisma.serviceTicket.findFirst({
+        where: { id: ticketId, tenantId, deletedAt: null },
+        select: { departmentId: true, assignedToUserId: true },
+      }),
+      this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { maxOpenTicketsPerAgent: true } }),
+      this.prisma.tenantMembership.findMany({
+        where: {
+          tenantId,
+          role: { name: { in: STAFF_ROLES } },
+          user: { isActive: true, deletedAt: null },
+        },
+        select: {
+          role: { select: { name: true } },
+          user: {
+            select: {
+              id: true,
+              fullName: true,
+              email: true,
+              employeeProfile: {
+                where: { tenantId },
+                select: {
+                  departmentId: true,
+                  designation: true,
+                  skills: true,
+                  isAvailable: true,
+                  maxOpenTickets: true,
+                  department: { select: { name: true } },
+                },
+              },
+            },
+          },
+        },
+      }),
+      this.prisma.department.findMany({
+        where: { tenantId, deletedAt: null, headUserId: { not: null } },
+        select: { id: true, name: true, headUserId: true },
+      }),
+    ]);
+    if (!ticket) throw new NotFoundException('Ticket not found');
+
+    const restrictTo = scope?.kind === 'DEPARTMENTS' ? scope.departmentIds : undefined;
+    const openCounts = await countOpenTicketsByUser(this.prisma, tenantId);
+    const defaultCap = policy?.maxOpenTicketsPerAgent ?? 10;
+
+    const people = memberships
+      .map((m) => {
+        const profile = m.user.employeeProfile as any;
+        const profileRow = Array.isArray(profile) ? profile[0] : profile;
+        const headOf = departments.filter((d) => d.headUserId === m.user.id);
+        const departmentIds = [
+          ...(profileRow?.departmentId ? [profileRow.departmentId as string] : []),
+          ...headOf.map((d) => d.id),
+        ];
+        const openTickets = openCounts.get(m.user.id) ?? 0;
+        const capacity: number = profileRow?.maxOpenTickets ?? defaultCap;
+        return {
+          userId: m.user.id,
+          fullName: m.user.fullName,
+          email: m.user.email,
+          role: m.role.name,
+          designation: profileRow?.designation ?? null,
+          departmentId: profileRow?.departmentId ?? headOf[0]?.id ?? null,
+          departmentName: profileRow?.department?.name ?? headOf[0]?.name ?? null,
+          isDepartmentHead: headOf.length > 0,
+          skills: (profileRow?.skills as string[]) ?? [],
+          isAvailable: profileRow?.isAvailable ?? true,
+          openTickets,
+          capacity,
+          atCapacity: openTickets >= capacity,
+          isCurrentAssignee: ticket.assignedToUserId === m.user.id,
+          inTicketDepartment: Boolean(ticket.departmentId && departmentIds.includes(ticket.departmentId)),
+          departmentIds,
+        };
+      })
+      .filter((p) => !restrictTo || p.departmentIds.some((id) => restrictTo.includes(id)));
+
+    people.sort(
+      (a, b) =>
+        Number(b.inTicketDepartment) - Number(a.inTicketDepartment) ||
+        Number(b.isAvailable && !b.atCapacity) - Number(a.isAvailable && !a.atCapacity) ||
+        a.openTickets - b.openTickets ||
+        a.fullName.localeCompare(b.fullName),
+    );
+    return people.map(({ departmentIds: _ids, ...rest }) => rest);
+  }
+
   /** Ensures an assignee is an active staff member of this tenant (and, if given, of these departments). */
   async validateAssignee(tenantId: string, userId: string, restrictToDepartmentIds?: string[]) {
     const membership = await this.prisma.tenantMembership.findUnique({

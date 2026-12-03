@@ -852,6 +852,11 @@ export class TicketsService {
     return this.getTicketById(tenantId, ticketId);
   }
 
+  /** Staff the ticket can be handed to (respects department-head scope). */
+  async listAssignees(tenantId: string, ticketId: string, scope?: TicketAccessScope) {
+    return this.assignmentService.listAssignees(tenantId, ticketId, scope);
+  }
+
   /** Employee takes an unassigned ticket from their department queue. */
   async takeTicket(tenantId: string, ticketId: string, userId: string) {
     await this.assignmentService.takeTicket(tenantId, ticketId, userId);

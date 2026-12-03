@@ -186,6 +186,18 @@ export class TicketsController {
   }
 
   // ─────────────────────────────────────────────────────────────────────────
+  // GET /api/v1/tickets/:id/assignees — who this user may (re)assign the ticket to
+  // ─────────────────────────────────────────────────────────────────────────
+  @Get(':id/assignees')
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Staff this ticket can be assigned to, with workload and availability' })
+  async listAssignees(@CurrentTenant() tenantCtx: TenantContext, @Param('id') id: string) {
+    const scope = await this.scopeFor(tenantCtx);
+    await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, id, scope);
+    return this.ticketsService.listAssignees(tenantCtx.tenantId, id, scope);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
   // PATCH /api/v1/tickets/:id/assign — Manual assignment
   // ─────────────────────────────────────────────────────────────────────────
   @Patch(':id/assign')

@@ -91,6 +91,36 @@ interface Employee {
   activeTicketsCount?: number;
 }
 
+/** Someone this ticket can be (re)assigned to, from GET /tickets/:id/assignees */
+interface Assignee {
+  userId: string;
+  fullName: string;
+  email: string;
+  role: string;
+  designation: string | null;
+  departmentName: string | null;
+  isDepartmentHead: boolean;
+  skills: string[];
+  isAvailable: boolean;
+  openTickets: number;
+  capacity: number;
+  atCapacity: boolean;
+  isCurrentAssignee: boolean;
+  inTicketDepartment: boolean;
+}
+
+function assigneeLabel(a: Assignee): string {
+  const role = a.isDepartmentHead ? 'Dept head' : a.role === 'CLIENT_ADMIN' ? 'Admin' : a.designation || 'Employee';
+  const status = a.isCurrentAssignee
+    ? ' · current assignee'
+    : !a.isAvailable
+      ? ' · on leave'
+      : a.atCapacity
+        ? ' · at limit'
+        : '';
+  return `${a.fullName} (${role}${a.departmentName ? `, ${a.departmentName}` : ''}) — ${a.openTickets}/${a.capacity} open${status}`;
+}
+
 // State machine transition actions
 const TRANSITIONS_CONFIG: Record<
   string,
@@ -145,6 +175,8 @@ export default function TicketDetailPage() {
   const [assigneeUserId, setAssigneeUserId] = useState('');
   const [assignNote, setAssignNote] = useState('');
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [assignees, setAssignees] = useState<Assignee[] | null>(null);
+  const [assigneesError, setAssigneesError] = useState<string | null>(null);
   const [isAssigning, setIsAssigning] = useState(false);
 
   // Add Note Box
@@ -186,6 +218,21 @@ export default function TicketDetailPage() {
     fetchTicket();
     fetchEmployees();
   }, [fetchTicket, fetchEmployees]);
+
+  // Who can take this ticket: loaded fresh each time the Assign dialog opens (live workload)
+  const openAssignModal = async () => {
+    setIsAssignModalOpen(true);
+    setAssigneeUserId('');
+    setAssignNote('');
+    setAssigneesError(null);
+    setAssignees(null);
+    try {
+      setAssignees(await apiClient<Assignee[]>(`/tickets/${ticketId}/assignees`));
+    } catch (err) {
+      setAssignees([]);
+      setAssigneesError(err instanceof Error ? err.message : 'Could not load team members');
+    }
+  };
 
   // Handle Status Transition
   const handleStatusTransition = async (e: React.FormEvent) => {
@@ -367,7 +414,7 @@ export default function TicketDetailPage() {
           <Button
             size="sm"
             variant="outline"
-            onClick={() => setIsAssignModalOpen(true)}
+            onClick={openAssignModal}
             className="text-xs gap-1.5"
           >
             <UserCheck className="w-3.5 h-3.5" />
@@ -797,19 +844,52 @@ export default function TicketDetailPage() {
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
               Select Team Member *
             </label>
-            <select
-              required
-              value={assigneeUserId}
-              onChange={(e) => setAssigneeUserId(e.target.value)}
-              className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
-            >
-              <option value="">Select Technician...</option>
-              {employees.map((emp) => (
-                <option key={emp.userId} value={emp.userId}>
-                  {emp.fullName} ({emp.role}) — {emp.activeTicketsCount ?? 0} active tickets
-                </option>
-              ))}
-            </select>
+            {assignees === null ? (
+              <p className="text-xs text-slate-500">Loading team members...</p>
+            ) : assignees.filter((a) => !a.isCurrentAssignee).length === 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                {assigneesError ||
+                  'Nobody else can take this ticket yet. Invite employees from the Department page (Invite employee), then they will appear here once they accept.'}
+              </div>
+            ) : (
+              <select
+                required
+                value={assigneeUserId}
+                onChange={(e) => setAssigneeUserId(e.target.value)}
+                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 font-medium"
+              >
+                <option value="">Select team member...</option>
+                {[
+                  { label: "Ticket's department", items: assignees.filter((a) => a.inTicketDepartment) },
+                  { label: 'Other team members', items: assignees.filter((a) => !a.inTicketDepartment) },
+                ]
+                  .filter((g) => g.items.length > 0)
+                  .map((g) => (
+                    <optgroup key={g.label} label={g.label}>
+                      {g.items.map((a) => (
+                        <option key={a.userId} value={a.userId} disabled={a.isCurrentAssignee}>
+                          {assigneeLabel(a)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+              </select>
+            )}
+            {(() => {
+              const picked = assignees?.find((a) => a.userId === assigneeUserId);
+              if (!picked) return null;
+              if (!picked.isAvailable)
+                return <p className="mt-1 text-[11px] text-amber-700">{picked.fullName} is marked on leave. They will still be notified.</p>;
+              if (picked.atCapacity)
+                return (
+                  <p className="mt-1 text-[11px] text-amber-700">
+                    {picked.fullName} already has {picked.openTickets} open tickets (limit {picked.capacity}).
+                  </p>
+                );
+              if (!picked.inTicketDepartment && ticket?.department)
+                return <p className="mt-1 text-[11px] text-slate-500">{picked.fullName} is outside this ticket&apos;s department.</p>;
+              return null;
+            })()}
           </div>
 
           <div>
