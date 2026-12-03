@@ -415,4 +415,42 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     // Tenant plan/status is NOT updated to ACTIVE during createOrder
     expect(prismaMock.tenant.update).not.toHaveBeenCalled();
   });
+  it('10. unlocks the new plan immediately after payment (clears the feature cache)', async () => {
+    const entitlements = { invalidate: jest.fn() };
+    const svc = new PaymentsService(prismaMock as unknown as PrismaService, entitlements as any);
+    const orderId = 'order_upgrade_1';
+    const paymentId = 'pay_upgrade_1';
+    const sig = crypto.createHmac('sha256', TEST_KEY_SECRET).update(`${orderId}|${paymentId}`).digest('hex');
+    prismaMock.paymentTransaction.findUnique.mockResolvedValue({
+      id: 'tx-up', tenantId: 'tenant-100', orderId, status: 'CREATED', plan: 'ENTERPRISE', billingCycle: 'ANNUAL', amount: 100, createdAt: new Date(),
+    });
+    prismaMock.paymentTransaction.update.mockResolvedValue({ id: 'tx-up' });
+    prismaMock.subscription.findFirst
+      .mockResolvedValueOnce({ id: 'sub-pro', plan: 'PROFESSIONAL', endsAt: new Date(Date.now() + 86400000 * 100) })
+      .mockResolvedValueOnce({ id: 'sub-pending', metadata: {} });
+    prismaMock.subscription.update.mockResolvedValue({ id: 'sub-pending', status: 'ACTIVE', startsAt: new Date(), endsAt: new Date() });
+
+    const r = await svc.verifyPayment('admin-user-1', 'tenant-100', { razorpay_order_id: orderId, razorpay_payment_id: paymentId, razorpay_signature: sig });
+
+    expect(r.message).toContain('Enterprise plan is now active');
+    expect(prismaMock.subscription.updateMany).toHaveBeenCalledWith({ where: { tenantId: 'tenant-100', status: 'ACTIVE' }, data: { status: 'EXPIRED' } });
+    expect(entitlements.invalidate).toHaveBeenCalledWith('tenant-100');
+  });
+
+  it('11. a late webhook for an already verified payment does not activate it again', async () => {
+    process.env.RAZORPAY_WEBHOOK_SECRET = 'whsec_test';
+    const entitlements = { invalidate: jest.fn() };
+    prismaMock.webhookEvent = { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn() };
+    prismaMock.paymentTransaction.findFirst = jest.fn().mockResolvedValue({ id: 'tx-1', tenantId: 'tenant-100', status: 'CAPTURED', plan: 'ENTERPRISE' });
+    const svc = new PaymentsService(prismaMock as unknown as PrismaService, entitlements as any);
+    const body = Buffer.from(JSON.stringify({ id: 'evt_1', event: 'order.paid', payload: { order: { entity: { id: 'order_1' } } } }));
+    const sig = crypto.createHmac('sha256', 'whsec_test').update(body).digest('hex');
+
+    const r = await svc.processWebhook(body, sig);
+
+    expect(r.message).toBe('Payment already processed');
+    expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    expect(prismaMock.webhookEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'IGNORED_ALREADY_CAPTURED' }) }));
+    delete process.env.RAZORPAY_WEBHOOK_SECRET;
+  });
 });

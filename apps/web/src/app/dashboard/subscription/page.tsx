@@ -18,9 +18,14 @@ import {
   Layers,
   HardDrive,
   Printer,
+  Loader2,
+  X,
 } from 'lucide-react';
 import { Button, Badge, Dialog } from '@/components/ui';
 import { loadRazorpayScript } from '@/lib/razorpay';
+import { loadEntitlements } from '@/lib/entitlements';
+
+const PLAN_RANK: Record<string, number> = { STARTER: 0, PROFESSIONAL: 1, ENTERPRISE: 2 };
 
 declare global {
   interface Window {
@@ -293,11 +298,16 @@ export default function SubscriptionHubPage() {
         }),
       });
 
-      setPaymentSuccessMsg(`Success! Your subscription has been extended until ${new Date(verifyRes.endsAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}.`);
+      const planLabel = String(verifyRes.plan || '').charAt(0) + String(verifyRes.plan || '').slice(1).toLowerCase();
+      const until = new Date(verifyRes.endsAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+      setPaymentSuccessMsg(`Payment successful. ${planLabel} plan is active until ${until}.`);
       setIsProcessingPayment(false);
       setShowRenewModal(false);
       setShowUpgradeModal(false);
+      // Unlock the new plan's features everywhere without a page reload.
+      loadEntitlements(true).catch(() => undefined);
       await fetchData();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err: any) {
       setIsProcessingPayment(false);
       setPaymentError(err.message || 'Signature verification failed. Please contact support.');
@@ -342,6 +352,29 @@ export default function SubscriptionHubPage() {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 pb-16">
+      {(paymentSuccessMsg || (paymentError && !showUpgradeModal && !showRenewModal)) && (
+        <div
+          role={paymentSuccessMsg ? 'status' : 'alert'}
+          className={`flex items-start gap-3 rounded-2xl border px-4 py-3 text-sm ${
+            paymentSuccessMsg ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-rose-200 bg-rose-50 text-rose-900'
+          }`}
+        >
+          {paymentSuccessMsg ? <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" /> : <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />}
+          <span className="flex-1">{paymentSuccessMsg || paymentError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setPaymentSuccessMsg(null);
+              setPaymentError(null);
+            }}
+            className="rounded-lg p-1 opacity-60 hover:opacity-100"
+            aria-label="Dismiss"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* ── Top Header ── */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200/80 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -1041,107 +1074,108 @@ export default function SubscriptionHubPage() {
       <Dialog
         isOpen={showUpgradeModal}
         onClose={() => !isProcessingPayment && setShowUpgradeModal(false)}
-        title="Upgrade Organization Plan"
+        title="Upgrade your plan"
+        description="Pick a plan. It starts as soon as the payment goes through."
+        className="max-w-6xl"
       >
-        <div className="space-y-5 pt-2 text-xs">
-          <p className="text-slate-500">
-            Select a higher subscription tier to expand technician quotas, unlock automated routing, and gain multi-department controls.
-          </p>
+        <div className="space-y-6">
+          {paymentError && (
+            <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{paymentError}</span>
+            </div>
+          )}
 
-          {/* Billing Cycle Toggle */}
-          <div className="bg-slate-50 p-1 rounded-xl flex items-center border border-slate-200 max-w-sm mx-auto">
-            <button
-              type="button"
-              onClick={() => setUpgradeCycle('ANNUAL')}
-              className={`flex-1 py-1.5 text-center font-bold rounded-lg transition-all ${
-                upgradeCycle === 'ANNUAL'
-                  ? 'bg-white text-orange-600 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Annual (Save 20%)
-            </button>
-            <button
-              type="button"
-              onClick={() => setUpgradeCycle('MONTHLY')}
-              className={`flex-1 py-1.5 text-center font-bold rounded-lg transition-all ${
-                upgradeCycle === 'MONTHLY'
-                  ? 'bg-white text-orange-600 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Monthly
-            </button>
+          {/* Billing cycle */}
+          <div className="flex justify-center">
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+              {(['MONTHLY', 'ANNUAL'] as const).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setUpgradeCycle(c)}
+                  className={`rounded-lg px-5 py-2 text-sm font-semibold transition ${
+                    upgradeCycle === c ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  {c === 'MONTHLY' ? 'Monthly' : 'Yearly'}
+                  {c === 'ANNUAL' && (
+                    <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">Save 20%</span>
+                  )}
+                </button>
+              ))}
+            </div>
           </div>
 
-          {/* Comparison Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {/* Plans */}
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
             {availablePlans.map((p) => {
-              const price = upgradeCycle === 'ANNUAL' ? p.annualTotalPrice : p.monthlyPrice;
-              const isSelected = selectedUpgradePlan === p.plan;
+              const annual = upgradeCycle === 'ANNUAL';
+              const price = annual ? p.annualTotalPrice : p.monthlyPrice;
+              const currentRank = currentPlan.isActive ? PLAN_RANK[currentPlan.plan] ?? -1 : -1;
+              const lower = (PLAN_RANK[p.plan] ?? 0) < currentRank;
+              const busyHere = isProcessingPayment && selectedUpgradePlan === p.plan;
+              const name = String(p.planName || p.plan).replace(/\s*Plan$/i, '');
               return (
                 <div
                   key={p.plan}
-                  onClick={() => !p.isCurrent && setSelectedUpgradePlan(p.plan)}
-                  className={`p-4 rounded-xl border transition-all cursor-pointer flex flex-col justify-between ${
-                    p.isCurrent
-                      ? 'border-slate-200 bg-slate-50/50 opacity-70 cursor-not-allowed'
-                      : isSelected
-                      ? 'border-orange-500 bg-orange-50/30 ring-2 ring-orange-500/20'
-                      : 'border-slate-200 hover:border-slate-300 bg-white'
-                  }`}
+                  className={`relative flex flex-col rounded-2xl border bg-white p-6 transition ${
+                    p.isCurrent ? 'border-orange-300 ring-2 ring-orange-100' : 'border-slate-200 hover:border-slate-300 hover:shadow-md'
+                  } ${lower ? 'opacity-60' : ''}`}
                 >
-                  <div>
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="font-extrabold text-slate-900">{p.planName}</span>
-                      {p.isCurrent ? (
-                        <span className="text-[10px] font-mono bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded font-bold">
-                          Current
-                        </span>
-                      ) : isSelected ? (
-                        <span className="text-[10px] font-mono bg-orange-600 text-white px-1.5 py-0.5 rounded font-bold">
-                          Selected
-                        </span>
-                      ) : null}
-                    </div>
-
-                    <div className="text-lg font-extrabold text-slate-900 font-mono">
-                      {formatINR(price)}
-                      <span className="text-[10px] font-normal text-slate-400"> / {upgradeCycle === 'ANNUAL' ? 'yr' : 'mo'}</span>
-                    </div>
-
-                    <div className="mt-3 py-2 border-t border-slate-100 text-[11px] font-semibold text-slate-700">
-                      Up to {p.maxTechnicians >= 999 ? 'Unlimited' : p.maxTechnicians} Technicians
-                    </div>
-
-                    <ul className="mt-2 space-y-1.5 text-[11px] text-slate-600">
-                      {p.features.map((feat, i) => (
-                        <li key={i} className="flex items-start gap-1.5">
-                          <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                          <span>{feat}</span>
-                        </li>
-                      ))}
-                    </ul>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-lg font-bold text-slate-900">{name}</h4>
+                    {p.isCurrent && (
+                      <span className="rounded-full bg-orange-100 px-2.5 py-1 text-[11px] font-bold text-orange-700">Current plan</span>
+                    )}
                   </div>
 
-                  <div className="pt-4">
+                  <div className="mt-4">
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-3xl font-extrabold tracking-tight text-slate-900">{formatINR(price)}</span>
+                      <span className="text-sm text-slate-500">/ {annual ? 'year' : 'month'}</span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {annual ? `≈ ${formatINR(Math.round(p.annualTotalPrice / 12))} per month · ` : ''}+ 18% GST
+                    </p>
+                  </div>
+
+                  <div className="mt-4 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
+                    <Users className="h-4 w-4 text-slate-500" />
+                    {p.maxTechnicians >= 999 ? 'Unlimited technicians' : `Up to ${p.maxTechnicians} technicians`}
+                  </div>
+
+                  <ul className="mt-5 flex-1 space-y-2.5">
+                    {p.features.map((feat, i) => (
+                      <li key={i} className="flex items-start gap-2 text-sm leading-snug text-slate-700">
+                        <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                        <span>{feat}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="mt-6">
                     {p.isCurrent ? (
-                      <span className="text-[11px] text-slate-400 italic block text-center">Active Plan</span>
+                      <div className="rounded-xl border border-slate-200 py-2.5 text-center text-sm font-semibold text-slate-500">
+                        Your current plan
+                      </div>
+                    ) : lower ? (
+                      <div className="rounded-xl border border-dashed border-slate-200 py-2.5 text-center text-sm text-slate-400">
+                        Lower than your plan
+                      </div>
                     ) : (
-                      <Button
-                        size="sm"
-                        variant={isSelected ? 'primary' : 'outline'}
-                        className={`w-full text-xs font-bold ${
-                          isSelected ? 'bg-orange-600 text-white' : 'text-slate-700 border-slate-200'
-                        }`}
-                        onClick={(e) => {
-                          e.stopPropagation();
+                      <button
+                        type="button"
+                        disabled={isProcessingPayment}
+                        onClick={() => {
                           setSelectedUpgradePlan(p.plan);
                           initiatePayment(p.plan, upgradeCycle);
                         }}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl bg-orange-600 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-orange-700 disabled:cursor-not-allowed disabled:bg-slate-300"
                       >
-                        Upgrade to {p.planName || p.plan}
-                      </Button>
+                        {busyHere && <Loader2 className="h-4 w-4 animate-spin" />}
+                        {busyHere ? 'Opening payment...' : `${currentPlan.isActive ? 'Upgrade to' : 'Choose'} ${name}`}
+                      </button>
                     )}
                   </div>
                 </div>
@@ -1149,17 +1183,10 @@ export default function SubscriptionHubPage() {
             })}
           </div>
 
-          {paymentError && (
-            <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs">
-              {paymentError}
-            </div>
-          )}
-
-          {paymentSuccessMsg && (
-            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
-              {paymentSuccessMsg}
-            </div>
-          )}
+          <p className="flex items-center justify-center gap-1.5 text-center text-xs text-slate-500">
+            <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+            Secure payment by Razorpay. A GST invoice is added to your billing history.
+          </p>
         </div>
       </Dialog>
 

@@ -1,5 +1,6 @@
 import {
   Injectable,
+  Optional,
   BadRequestException,
   ForbiddenException,
   NotFoundException,
@@ -8,6 +9,7 @@ import {
 import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import { PrismaService } from '../../core/database/prisma.service';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 import { CreatePaymentOrderDto } from './dto/create-order.dto';
@@ -66,7 +68,10 @@ const GST_RATE = 0.18; // 18% GST
 
 @Injectable()
 export class PaymentsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly entitlements?: EntitlementsService,
+  ) {}
 
   private getRazorpayConfig() {
     const config = getConfig();
@@ -499,10 +504,12 @@ export class PaymentsService {
       { tenantId, subscriptionId: subscription.id, plan: transaction.plan, endsAt },
       'Subscription successfully activated for tenant'
     );
+    // New plan features apply immediately (not after the cache expires).
+    this.entitlements?.invalidate(tenantId);
 
     return {
       success: true,
-      message: 'Payment verified and Starter Plan subscription successfully activated.',
+      message: `Payment verified. ${transaction.plan.charAt(0) + transaction.plan.slice(1).toLowerCase()} plan is now active.`,
       subscriptionId: subscription.id,
       plan: transaction.plan,
       billingCycle: transaction.billingCycle,
@@ -657,6 +664,17 @@ export class PaymentsService {
       }
 
       const tenantId = transaction.tenantId;
+
+      // Already activated (by the browser's verify call, or by the other of order.paid /
+      // payment.captured): do not activate again, it would reset the dates.
+      if (transaction.status === 'CAPTURED') {
+        await this.prisma.webhookEvent.create({
+          data: { eventId, event: eventType, status: 'IGNORED_ALREADY_CAPTURED', payload: payload as any },
+        });
+        this.entitlements?.invalidate(tenantId);
+        return { status: 'ok', eventId, message: 'Payment already processed' };
+      }
+
       const now = new Date();
       const durationMonths = transaction.billingCycle === 'ANNUAL' ? 12 : 1;
       const endsAt = new Date(now);
@@ -691,7 +709,13 @@ export class PaymentsService {
           },
         });
 
-        // 3. Update existing Subscription or create new active one
+        // 3. The paid plan replaces any other active plan (upgrade)
+        await tx.subscription.updateMany({
+          where: { tenantId, status: 'ACTIVE', NOT: { gatewayOrderId: transaction.orderId } },
+          data: { status: 'EXPIRED' },
+        });
+
+        // Update existing Subscription or create new active one
         const existingSub = await tx.subscription.findFirst({
           where: { tenantId, gatewayOrderId: transaction.orderId },
           orderBy: { createdAt: 'desc' },
@@ -790,6 +814,7 @@ export class PaymentsService {
         { tenantId, orderId, paymentId, eventId },
         '[Webhook] Subscription successfully activated via webhook'
       );
+      this.entitlements?.invalidate(tenantId);
 
       return {
         status: 'success',
@@ -1035,7 +1060,7 @@ export class PaymentsService {
             discountPercent: p.discountPercent || 20,
             maxTechnicians,
             features: Array.isArray(p.highlights) && p.highlights.length > 0 ? p.highlights : [],
-            isCurrent: p.code === currentPlanTier,
+            isCurrent: isSubscriptionActive && p.code === currentPlanTier,
           };
         });
       }
@@ -1051,7 +1076,7 @@ export class PaymentsService {
         discountPercent: p.discountPercent,
         maxTechnicians: p.maxTechnicians,
         features: p.features,
-        isCurrent: p.plan === currentPlanTier,
+        isCurrent: isSubscriptionActive && p.plan === currentPlanTier,
       }));
     }
 
