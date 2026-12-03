@@ -167,6 +167,32 @@ export function WhatsAppSettings({ planName }: { planName?: string }) {
         <p className={`rounded-lg px-3 py-2 text-xs ${message.ok ? 'bg-emerald-100 text-emerald-900' : 'bg-rose-50 text-rose-800'}`}>{message.text}</p>
       )}
 
+      {c && !c.isActive && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3">
+          <p className="text-sm text-amber-900">
+            WhatsApp is <strong>paused</strong>: no messages are sent, customers get email instead.
+          </p>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() =>
+              run(async () => {
+                const v = await apiClient<WhatsAppView>('/whatsapp', { method: 'PATCH', body: JSON.stringify({ isActive: true }) });
+                setView(v);
+                setMessage(
+                  v.connection?.isActive
+                    ? { ok: true, text: 'WhatsApp is on again.' }
+                    : { ok: false, text: 'The server did not switch WhatsApp on. Please refresh the page and try again.' },
+                );
+              })
+            }
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:bg-slate-300"
+          >
+            {busy ? 'Turning on…' : 'Turn WhatsApp on'}
+          </button>
+        </div>
+      )}
+
       {c && !editing && (
         <div className="grid gap-2 text-xs text-slate-700 sm:grid-cols-2">
           <p>
