@@ -1,10 +1,10 @@
 import {
+  Res,
   Body,
   Controller,
   Delete,
   ForbiddenException,
   Get,
-  Header,
   Headers,
   HttpCode,
   HttpStatus,
@@ -135,17 +135,19 @@ export class WhatsAppWebhookController {
   @Get(':connectionId')
   @Public()
   @RateLimit({ points: 30, durationSeconds: 60 })
-  @Header('Content-Type', 'text/plain')
   @ApiOperation({ summary: "Meta's verification call" })
   async verify(
     @Param('connectionId') connectionId: string,
     @Query('hub.mode') mode: string,
     @Query('hub.verify_token') token: string,
     @Query('hub.challenge') challenge: string,
+    @Res() res: { status: (code: number) => any },
   ) {
     const ok = await this.whatsapp.verifyChallenge(connectionId, mode, token, challenge);
     if (ok === null) throw new ForbiddenException('Verification failed');
-    return ok;
+    // Meta wants the bare challenge back. @Res() skips the global {success, data} wrapper,
+    // which made Meta reject the callback URL.
+    res.status(200).type('text/plain').send(String(ok));
   }
 
   @Post(':connectionId')
