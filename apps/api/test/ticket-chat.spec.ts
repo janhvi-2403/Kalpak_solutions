@@ -57,6 +57,7 @@ describe('TicketChatService', () => {
       serviceTicket: {
         findFirst: jest.fn().mockResolvedValue(ticket),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        count: jest.fn().mockResolvedValue(1),
       },
       customer: { findFirst: jest.fn().mockResolvedValue({ email: 'janhvi@vit.edu' }) },
       tenant: { findUnique: jest.fn().mockResolvedValue({ name: 'Infosys' }) },
@@ -157,5 +158,31 @@ describe('TicketChatService', () => {
   it('a ticket without a customer has nobody to chat with', async () => {
     const { svc } = build({ raisedForCustomerId: null });
     await expect(svc.staffSend('t1', 'tk', 'u1', 'hi')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('typing: each side sees the other typing for a few seconds; sending clears it', async () => {
+    jest.useFakeTimers({ now: Date.now(), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const { svc } = build();
+      await svc.customerTyping(token());
+      expect((await svc.staffView('t1', 'tk')).counterpart.typing).toBe(true);
+      expect((await svc.customerView(token())).counterpart.typing).toBe(false); // own typing is not echoed
+
+      jest.advanceTimersByTime(8000);
+      expect((await svc.staffView('t1', 'tk')).counterpart.typing).toBe(false);
+
+      await svc.staffTyping('t1', 'tk');
+      expect((await svc.customerView(token())).counterpart.typing).toBe(true);
+      await svc.staffSend('t1', 'tk', 'u1', 'Done');
+      expect((await svc.customerView(token())).counterpart.typing).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('typing for a ticket of another company is refused', async () => {
+    const { svc, prisma } = build();
+    prisma.serviceTicket.count.mockResolvedValue(0);
+    await expect(svc.staffTyping('other-tenant', 'tk')).rejects.toBeInstanceOf(NotFoundException);
   });
 });

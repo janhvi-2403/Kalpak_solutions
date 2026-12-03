@@ -98,6 +98,9 @@ export function TicketCustomerChat({
         placeholder="Message the customer (type / for saved replies). They see it live, or get it by email if away."
         loadAttachment={loadAttachment}
         cannedValues={cannedValues}
+        onTyping={() => {
+          apiClient(`/tickets/${ticketId}/chat/typing`, { method: 'POST' }).catch(() => undefined);
+        }}
       />
     </div>
   );

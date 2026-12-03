@@ -79,6 +79,15 @@ export class TicketChatController {
     return this.chatService.customerSend(dto.token, dto.message);
   }
 
+  @Post('typing')
+  @Public()
+  @HttpCode(HttpStatus.OK)
+  @RateLimit({ points: 40, durationSeconds: 60 })
+  @ApiOperation({ summary: 'Customer is typing (shown to the engineer for a few seconds)' })
+  async typing(@Body() dto: TokenQueryDto) {
+    return this.chatService.customerTyping(dto.token);
+  }
+
   @Post('attachments')
   @Public()
   @HttpCode(HttpStatus.OK)

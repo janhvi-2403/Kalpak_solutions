@@ -32,7 +32,7 @@ export interface ChatConversation {
   };
   messages: ChatMessage[];
   /** The other side of the conversation: is their chat window open right now, and when did they last look */
-  counterpart: { online: boolean; lastSeenAt: string | null };
+  counterpart: { online: boolean; lastSeenAt: string | null; typing: boolean };
   canSend: boolean;
   notice: string | null;
   serverTime: string;
@@ -63,6 +63,9 @@ const STATUS_TEXT: Record<string, string> = {
  * ticket page. Both sides poll every few seconds, which also records presence ("online") and
  * read receipts ("Seen") via customerLastSeenAt / staffLastSeenAt on the ticket.
  */
+/** A typing signal counts for this long (the typing side re-sends every few seconds). */
+export const TYPING_WINDOW_MS = 7000;
+
 @Injectable()
 export class TicketChatService {
   constructor(
@@ -70,6 +73,45 @@ export class TicketChatService {
     private readonly ticketsService: TicketsService,
     private readonly attachments: TicketAttachmentsService,
   ) {}
+
+  /**
+   * "Typing..." signals. Short-lived, so kept in memory rather than the database (one API
+   * instance on the free plan; with several instances it would simply show less often).
+   */
+  private readonly typing = new Map<string, { CUSTOMER?: number; STAFF?: number }>();
+
+  private markTyping(ticketId: string, who: 'CUSTOMER' | 'STAFF', typing: boolean) {
+    const entry = this.typing.get(ticketId) ?? {};
+    if (typing) entry[who] = Date.now();
+    else delete entry[who];
+    if (entry.CUSTOMER || entry.STAFF) this.typing.set(ticketId, entry);
+    else this.typing.delete(ticketId);
+    // Drop stale entries so the map never grows without bound
+    if (this.typing.size > 5000) {
+      const cutoff = Date.now() - TYPING_WINDOW_MS;
+      for (const [id, e] of this.typing) {
+        if ((e.CUSTOMER ?? 0) < cutoff && (e.STAFF ?? 0) < cutoff) this.typing.delete(id);
+      }
+    }
+  }
+
+  private isTyping(ticketId: string, who: 'CUSTOMER' | 'STAFF'): boolean {
+    const at = this.typing.get(ticketId)?.[who];
+    return Boolean(at && Date.now() - at < TYPING_WINDOW_MS);
+  }
+
+  async customerTyping(token: string) {
+    const { ticketId } = await this.authorizeCustomer(token);
+    this.markTyping(ticketId, 'CUSTOMER', true);
+    return { ok: true };
+  }
+
+  async staffTyping(tenantId: string, ticketId: string) {
+    const exists = await this.prisma.serviceTicket.count({ where: { id: ticketId, tenantId, deletedAt: null } });
+    if (!exists) throw new NotFoundException('Ticket not found');
+    this.markTyping(ticketId, 'STAFF', true);
+    return { ok: true };
+  }
 
   // ─────────────────────────────────────────────────────────────────────────
   // Customer side (signed link)
@@ -88,6 +130,7 @@ export class TicketChatService {
   async customerSend(token: string, rawBody: string) {
     const { tenantId, ticketId, customerEmail } = await this.authorizeCustomer(token);
     const body = this.cleanBody(rawBody);
+    this.markTyping(ticketId, 'CUSTOMER', false);
 
     const outcome = await this.ticketsService.handleCustomerReply(tenantId, ticketId, {
       fromEmail: customerEmail,
@@ -167,6 +210,7 @@ export class TicketChatService {
 
   async staffSend(tenantId: string, ticketId: string, userId: string, rawBody: string) {
     const body = this.cleanBody(rawBody);
+    this.markTyping(ticketId, 'STAFF', false);
     const ticket = await this.prisma.serviceTicket.findFirst({
       where: { id: ticketId, tenantId, deletedAt: null },
       select: { raisedForCustomerId: true },
@@ -397,7 +441,11 @@ export class TicketChatService {
         customerName: ticket.raisedForCustomer?.contactPerson || ticket.raisedForCustomer?.companyName || null,
       },
       messages,
-      counterpart: { online: isChatOnline(counterpartSeen), lastSeenAt: counterpartSeen?.toISOString() ?? null },
+      counterpart: {
+        online: isChatOnline(counterpartSeen),
+        lastSeenAt: counterpartSeen?.toISOString() ?? null,
+        typing: this.isTyping(ticketId, viewer === 'CUSTOMER' ? 'STAFF' : 'CUSTOMER'),
+      },
       canSend,
       notice,
       serverTime: new Date().toISOString(),

@@ -129,6 +129,9 @@ function TicketChatContent() {
         chat={chat}
         heightClass="h-[calc(100vh-15rem)] min-h-[320px]"
         loadAttachment={loadAttachment}
+        onTyping={() => {
+          apiClient('/public/ticket-chat/typing', { method: 'POST', body: JSON.stringify({ token }) }).catch(() => undefined);
+        }}
         placeholder="Type a message, or attach a photo of the problem. Enter to send."
       />
       <p className="px-4 py-2 text-[11px] text-slate-500">

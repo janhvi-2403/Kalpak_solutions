@@ -51,7 +51,7 @@ export interface ChatConversation {
     customerName: string | null;
   };
   messages: ChatMessage[];
-  counterpart: { online: boolean; lastSeenAt: string | null };
+  counterpart: { online: boolean; lastSeenAt: string | null; typing?: boolean };
   canSend: boolean;
   notice: string | null;
   serverTime: string;
@@ -62,6 +62,8 @@ export interface ChatConversation {
 /** Poll fast while the chat is on screen, slowly in a background tab. */
 const POLL_VISIBLE_MS = 4000;
 const POLL_HIDDEN_MS = 20000;
+/** How often a "typing" signal is sent while composing (the server shows it for 7 s). */
+const TYPING_PING_MS = 3000;
 /** Ask for a little overlap so a message saved a moment before the last one is never missed. */
 const OVERLAP_MS = 15000;
 
@@ -198,7 +200,10 @@ export function TicketChatThread({
   placeholder,
   loadAttachment,
   cannedValues,
+  onTyping,
 }: {
+  /** Called (at most every few seconds) while the user types, for the "is typing" hint */
+  onTyping?: () => void;
   viewer: 'CUSTOMER' | 'STAFF';
   /** Staff only: enables saved replies, with the values for their placeholders */
   cannedValues?: CannedValues;
@@ -218,6 +223,14 @@ export function TicketChatThread({
   useEffect(() => {
     if (!draft.startsWith('/')) setSlashDismissed(false);
   }, [draft]);
+  const lastTypingSent = useRef(0);
+  const changeDraft = (value: string) => {
+    setDraft(value);
+    if (onTyping && value.trim() && !value.startsWith('/') && Date.now() - lastTypingSent.current > TYPING_PING_MS) {
+      lastTypingSent.current = Date.now();
+      onTyping();
+    }
+  };
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -370,6 +383,16 @@ export function TicketChatThread({
             </div>
           </div>
         ))}
+
+        {conversation.counterpart.typing && (
+          <div className="flex justify-start" aria-live="polite">
+            <p className="rounded-2xl bg-slate-100 px-3 py-1.5 text-xs italic text-slate-600">
+              {viewer === 'CUSTOMER'
+                ? `${conversation.ticket.engineerName || 'Support'} is typing…`
+                : `${conversation.ticket.customerName || 'Customer'} is typing…`}
+            </p>
+          </div>
+        )}
       </div>
 
       {(info || conversation.notice) && (
@@ -441,7 +464,7 @@ export function TicketChatThread({
             rows={2}
             maxLength={4000}
             value={draft}
-            onChange={(e) => setDraft(e.target.value)}
+            onChange={(e) => changeDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();

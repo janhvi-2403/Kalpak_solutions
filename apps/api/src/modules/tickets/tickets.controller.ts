@@ -337,6 +337,15 @@ export class TicketsController {
   // ─────────────────────────────────────────────────────────────────────────
   // Live chat with the customer (same conversation as email/portal replies)
   // ─────────────────────────────────────────────────────────────────────────
+  @Post(':id/chat/typing')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TICKET_READ)
+  @ApiOperation({ summary: 'Staff member is typing in the customer chat' })
+  async chatTyping(@CurrentTenant() tenantCtx: TenantContext, @Param('id', ParseUUIDPipe) id: string) {
+    await this.guardTicket(tenantCtx, id);
+    return this.chatService.staffTyping(tenantCtx.tenantId, id);
+  }
+
   @Get(':id/chat')
   @RequirePermissions(PermissionCode.TICKET_READ)
   @ApiOperation({ summary: 'Customer conversation for this ticket, with customer presence' })
