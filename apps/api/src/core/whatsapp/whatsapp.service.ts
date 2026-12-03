@@ -140,7 +140,11 @@ export class WhatsAppService {
 
   async send(tenantId: string, input: WhatsAppSendInput): Promise<WhatsAppSendResult> {
     const conn = await this.getConnection(tenantId);
-    if (!conn?.isActive || !(await this.planAllows(tenantId))) return { ok: false, error: 'WhatsApp is not connected' };
+    if (!conn) return { ok: false, error: 'WhatsApp is not connected' };
+    if (!conn.isActive) return { ok: false, error: 'WhatsApp is paused. Switch it on in Settings → Customer Channels.' };
+    if (!(await this.planAllows(tenantId))) {
+      return { ok: false, error: 'Your plan does not include WhatsApp notifications. Upgrade to Enterprise under Subscription.' };
+    }
     const to = normalizePhone(input.to);
     if (!to) return { ok: false, error: `Not a valid phone number: ${input.to}` };
 
