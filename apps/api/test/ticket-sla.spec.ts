@@ -72,3 +72,31 @@ describe('Deadline clock in the ticket lifecycle', () => {
     expect(updates[0].isOverdue).toBe(false);
   });
 });
+
+describe('Configurable escalation', () => {
+  const { escalationDelaysMs } = require('../src/modules/tickets/ticket-sla');
+  const H = 3_600_000;
+
+  it('automatic by default (half the deadline, 1 to 24 h; admins at twice that)', () => {
+    expect(escalationDelaysMs(4)).toEqual({ head: 2 * H, admins: 4 * H });
+    expect(escalationDelaysMs(120, { escalationEnabled: true, escalateHeadAfterHours: null })).toEqual({ head: 24 * H, admins: 48 * H });
+  });
+
+  it('uses the hours a company sets', () => {
+    expect(escalationDelaysMs(24, { escalateHeadAfterHours: 3, escalateAdminsAfterHours: 10 })).toEqual({ head: 3 * H, admins: 10 * H });
+    // only head set: admins follow at twice that
+    expect(escalationDelaysMs(24, { escalateHeadAfterHours: 5 })).toEqual({ head: 5 * H, admins: 10 * H });
+  });
+
+  it('admins are never alerted before the head', () => {
+    expect(escalationDelaysMs(24, { escalateHeadAfterHours: 8, escalateAdminsAfterHours: 2 })).toEqual({ head: 8 * H, admins: 8 * H });
+  });
+
+  it('switched off: head and admin steps never fire', () => {
+    const d = escalationDelaysMs(4, { escalationEnabled: false });
+    expect(d.head).toBeGreaterThan(50 * 365 * 24 * H);
+    expect(d.admins).toBeGreaterThan(50 * 365 * 24 * H);
+    // still a valid date when subtracted from now
+    expect(Number.isNaN(new Date(Date.now() - d.admins).getTime())).toBe(false);
+  });
+});

@@ -949,6 +949,10 @@ export class TenantsService {
       delete dto.maxUsersQuota;
     }
 
+    if (dto.escalateHeadAfterHours && dto.escalateAdminsAfterHours && dto.escalateAdminsAfterHours < dto.escalateHeadAfterHours) {
+      throw new BadRequestException('Admins should be alerted after the department head, not before');
+    }
+
     if (dto.defaultDepartmentId) {
       const dept = await this.prisma.department.findFirst({
         where: { id: dto.defaultDepartmentId, tenantId, deletedAt: null },

@@ -67,6 +67,25 @@ export class UpdateTenantPolicyDto {
   @Max(2160)
   slaHoursLow?: number;
 
+  /** Off = overdue tickets only remind the assignee (no department head / admin escalation) */
+  @IsOptional()
+  @IsBoolean()
+  escalationEnabled?: boolean;
+
+  /** Hours after the deadline before the department head is alerted; null = automatic */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(720)
+  escalateHeadAfterHours?: number | null;
+
+  /** Hours after the deadline before admins are alerted; null = automatic (twice the head step) */
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  escalateAdminsAfterHours?: number | null;
+
   @IsOptional()
   @IsEnum(NotificationChannel)
   notificationChannels?: NotificationChannel;

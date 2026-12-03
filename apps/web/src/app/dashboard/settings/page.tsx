@@ -50,6 +50,9 @@ interface TenantPolicy {
   slaHoursHigh?: number;
   slaHoursMedium?: number;
   slaHoursLow?: number;
+  escalationEnabled?: boolean;
+  escalateHeadAfterHours?: number | null;
+  escalateAdminsAfterHours?: number | null;
   notificationChannels: string;
   platformAccess: string;
   pushNotifications: boolean;
@@ -79,6 +82,10 @@ export default function SettingsPage() {
   const [assignmentStrategy, setAssignmentStrategy] = useState('MANUAL_DEPT_HEAD');
   const [closureAuthority, setClosureAuthority] = useState('SUPPORT_EMPLOYEE');
   const [slaHours, setSlaHours] = useState({ critical: 4, high: 24, medium: 72, low: 120 });
+  // Overdue escalation: '' = automatic (based on each priority's deadline)
+  const [escalationEnabled, setEscalationEnabled] = useState(true);
+  const [escHeadHours, setEscHeadHours] = useState('');
+  const [escAdminHours, setEscAdminHours] = useState('');
   const [notificationChannels, setNotificationChannels] = useState('BOTH');
   const [platformAccess, setPlatformAccess] = useState('BOTH');
   const [pushNotifications, setPushNotifications] = useState(true);
@@ -122,6 +129,9 @@ export default function SettingsPage() {
         medium: data.slaHoursMedium ?? (data.tolerableOpenDays || 3) * 24,
         low: data.slaHoursLow ?? 120,
       });
+      setEscalationEnabled(data.escalationEnabled ?? true);
+      setEscHeadHours(data.escalateHeadAfterHours ? String(data.escalateHeadAfterHours) : '');
+      setEscAdminHours(data.escalateAdminsAfterHours ? String(data.escalateAdminsAfterHours) : '');
       setNotificationChannels(data.notificationChannels);
       setPlatformAccess(data.platformAccess);
       setPushNotifications(data.pushNotifications);
@@ -270,6 +280,9 @@ export default function SettingsPage() {
           slaHoursHigh: Number(slaHours.high),
           slaHoursMedium: Number(slaHours.medium),
           slaHoursLow: Number(slaHours.low),
+          escalationEnabled,
+          escalateHeadAfterHours: escHeadHours ? Number(escHeadHours) : null,
+          escalateAdminsAfterHours: escAdminHours ? Number(escAdminHours) : null,
           // Legacy whole-day threshold used by aging reports: follows the Medium deadline
           tolerableOpenDays: Math.min(90, Math.max(1, Math.ceil(Number(slaHours.medium) / 24))),
           notificationChannels,
@@ -605,6 +618,51 @@ export default function SettingsPage() {
                   />
                 ))}
               </div>
+
+              <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                <label className="flex items-start gap-2 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={escalationEnabled}
+                    onChange={(e) => setEscalationEnabled(e.target.checked)}
+                    className="mt-0.5 accent-indigo-600"
+                  />
+                  <span>
+                    <span className="font-medium">Escalate overdue tickets</span>
+                    <span className="block text-xs text-slate-500">
+                      When a ticket passes its deadline the engineer is reminded. With this on, the department head and
+                      then the admins are alerted if it stays overdue. Off = only the engineer is reminded.
+                    </span>
+                  </span>
+                </label>
+                {escalationEnabled && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <Input
+                      id="esc-head"
+                      type="number"
+                      min={1}
+                      max={720}
+                      label="Alert department head after (hours overdue)"
+                      placeholder="Automatic"
+                      value={escHeadHours}
+                      onChange={(e) => setEscHeadHours(e.target.value)}
+                      helperText="Blank = automatic: half the priority's deadline (1 to 24 h)"
+                    />
+                    <Input
+                      id="esc-admins"
+                      type="number"
+                      min={1}
+                      max={1440}
+                      label="Alert admins after (hours overdue)"
+                      placeholder="Automatic"
+                      value={escAdminHours}
+                      onChange={(e) => setEscAdminHours(e.target.value)}
+                      helperText="Blank = automatic: twice the department head step"
+                    />
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 
                 <Select

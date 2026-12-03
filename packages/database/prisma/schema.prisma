@@ -290,6 +290,11 @@ model TenantPolicy {
   slaHoursHigh          Int                 @default(24) @map("sla_hours_high")
   slaHoursMedium        Int                 @default(72) @map("sla_hours_medium")
   slaHoursLow           Int                 @default(120) @map("sla_hours_low")
+  /// Overdue escalation: off = only the assignee is reminded. Hours are counted after the deadline;
+  /// null = automatic (half the priority's deadline, between 1 and 24 h; admins at twice that)
+  escalationEnabled        Boolean          @default(true) @map("escalation_enabled")
+  escalateHeadAfterHours   Int?             @map("escalate_head_after_hours")
+  escalateAdminsAfterHours Int?             @map("escalate_admins_after_hours")
   defaultDepartmentId   String?             @map("default_department_id") @db.Uuid
   subscriptionStartsAt  DateTime            @default(now()) @map("subscription_starts_at") @db.Timestamptz(6)
   subscriptionEndsAt    DateTime?           @map("subscription_ends_at") @db.Timestamptz(6)

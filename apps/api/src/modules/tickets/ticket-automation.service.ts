@@ -7,7 +7,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TicketsService } from './tickets.service';
 import { TicketAssignmentService } from './ticket-assignment.service';
-import { escalationDelaysMs, SlaPolicy, slaHoursFor } from './ticket-sla';
+import { EscalationSettings, escalationDelaysMs, SlaPolicy, slaHoursFor } from './ticket-sla';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -28,7 +28,7 @@ const PRIORITIES = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] as const;
 /** Statuses where the deadline counts. AWAITING_CUSTOMER pauses escalation (ball is in their court). */
 const SLA_STATUSES: TicketStatus[] = [TicketStatus.OPEN, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS];
 
-interface PolicyView extends SlaPolicy {
+interface PolicyView extends SlaPolicy, EscalationSettings {
   assignmentStrategy: string;
   acceptTimeoutMinutes: number;
   autoCloseResolvedDays: number;
@@ -215,6 +215,9 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
             slaHoursHigh: true,
             slaHoursMedium: true,
             slaHoursLow: true,
+            escalationEnabled: true,
+            escalateHeadAfterHours: true,
+            escalateAdminsAfterHours: true,
           },
         },
       },
@@ -231,6 +234,9 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
         slaHoursHigh: tenant.policy?.slaHoursHigh,
         slaHoursMedium: tenant.policy?.slaHoursMedium,
         slaHoursLow: tenant.policy?.slaHoursLow,
+        escalationEnabled: tenant.policy?.escalationEnabled ?? true,
+        escalateHeadAfterHours: tenant.policy?.escalateHeadAfterHours ?? null,
+        escalateAdminsAfterHours: tenant.policy?.escalateAdminsAfterHours ?? null,
       };
       const staff = new StaffDirectory(this.prisma, tenant.id);
       const jobs: [string, () => Promise<void>][] = [
@@ -371,7 +377,7 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
   private async overdueEscalation(tenantId: string, policy: PolicyView, now: Date, alerts: AlertBatch, staff: StaffDirectory, summary: AutomationSummary) {
     // Escalation steps scale with each priority's deadline (Critical within hours, Low in days)
     for (const priority of PRIORITIES) {
-      const delays = escalationDelaysMs(slaHoursFor(policy, priority));
+      const delays = escalationDelaysMs(slaHoursFor(policy, priority), policy);
       await this.escalatePriority(tenantId, priority, delays, now, alerts, staff, summary);
     }
   }
