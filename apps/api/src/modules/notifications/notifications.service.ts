@@ -39,10 +39,41 @@ export class NotificationsService {
     const wantsWhatsapp = wanted === 'WHATSAPP' || wanted === 'BOTH';
     const whatsapp =
       wantsWhatsapp &&
-      this.whatsappAdapter.isConfigured() &&
+      (await this.whatsappAdapter.isConfigured(tenantId)) &&
       (this.entitlements ? await this.entitlements.has(tenantId, 'whatsappNotifications') : true);
     const email = wanted === 'EMAIL' || wanted === 'BOTH' || !whatsapp;
     return { email, whatsapp };
+  }
+
+  /**
+   * Sends a customer update on WhatsApp first (when the company uses it, or the customer is
+   * chatting with us on WhatsApp right now), then decides about email:
+   * - email when the company sends email, unless the customer is active on WhatsApp and got it there
+   * - email as a fallback whenever WhatsApp was wanted but failed (no customer goes silent)
+   */
+  private async sendCustomerUpdate(
+    tenantId: string,
+    ch: { email: boolean; whatsapp: boolean },
+    customerPhone: string | null | undefined,
+    whatsapp: { ticketId: string; bodyText: string; reference: string; update: string; extra?: string | null },
+    sendEmail: () => Promise<unknown>,
+  ) {
+    const viaWindow =
+      !ch.whatsapp &&
+      Boolean(customerPhone) &&
+      (ch.email || false) &&
+      (await this.whatsappAdapter.isConfigured(tenantId)) &&
+      (await this.whatsappAdapter.windowOpen(tenantId, customerPhone));
+    const wantWhatsapp = Boolean(customerPhone) && (ch.whatsapp || viaWindow);
+    let waOk = false;
+    if (wantWhatsapp) {
+      const result = await this.whatsappAdapter.send({ tenantId, toPhone: customerPhone!, ...whatsapp }).catch((err) => ({ ok: false, error: String(err) }));
+      waOk = result.ok;
+      if (!waOk) logger.warn({ tenantId, ticketId: whatsapp.ticketId, error: (result as any).error }, '[Notifications] WhatsApp failed, using email');
+    }
+    const emailNeeded = (ch.email && !(viaWindow && waOk)) || (ch.whatsapp && !waOk);
+    if (emailNeeded) await sendEmail();
+    return { whatsapp: waOk, email: emailNeeded };
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -215,39 +246,40 @@ export class NotificationsService {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
     const ch = await this.channelsFor(tenantId, policy?.notificationChannels);
 
-    // 3. Outbound Email
-    if (customerEmail && ch.email) {
-      await this.emailAdapter.send({
-        tenantId,
+    // 3. Customer: WhatsApp and/or email
+    const createdLinks = await this.getCustomerLinks(tenantId, ticket.id);
+    await this.sendCustomerUpdate(
+      tenantId,
+      ch,
+      customerPhone,
+      {
         ticketId: ticket.id,
-        to: customerEmail,
-        subject: `[${ticket.ticketNumber}] Service Request Acknowledged: ${ticket.title}`,
-        template: 'TICKET_CREATED',
-        data: {
-          ticketNumber: ticket.ticketNumber,
-          title: ticket.title,
-          priority: ticket.priority,
-          customerName: ticket.raisedForCustomer?.companyName || 'Valued Customer',
-          link: externalTicketLink,
-          ...(await this.getCustomerLinks(tenantId, ticket.id)),
-        },
-      });
-    }
-
-    // 4. Outbound WhatsApp
-    if (customerPhone && ch.whatsapp) {
-      await this.whatsappAdapter.send({
-        toPhone: customerPhone,
-        template: 'ticket_alert',
-        bodyText: `Hello! Your service ticket #${ticket.ticketNumber} ("${ticket.title}") has been registered. ${externalTicketLink ? `View progress: ${externalTicketLink}` : 'Reply to our email for updates.'}`,
-        parameters: {
-          ticketNumber: ticket.ticketNumber,
-          title: ticket.title,
-          priority: ticket.priority,
-          link: externalTicketLink ?? '',
-        },
-      });
-    }
+        reference: ticket.ticketNumber,
+        update: `we have received your request "${ticket.title}" and our team will look into it`,
+        extra: createdLinks.chatUrl ? `Track or chat: ${createdLinks.chatUrl}` : externalTicketLink ? `Details: ${externalTicketLink}` : null,
+        bodyText: `Thank you! We registered your request ${ticket.ticketNumber}: "${ticket.title}". Our team will get back to you here.${
+          createdLinks.chatUrl ? `\n\nTrack it: ${createdLinks.chatUrl}` : ''
+        }`,
+      },
+      async () => {
+        if (!customerEmail) return;
+        await this.emailAdapter.send({
+          tenantId,
+          ticketId: ticket.id,
+          to: customerEmail,
+          subject: `[${ticket.ticketNumber}] Service Request Acknowledged: ${ticket.title}`,
+          template: 'TICKET_CREATED',
+          data: {
+            ticketNumber: ticket.ticketNumber,
+            title: ticket.title,
+            priority: ticket.priority,
+            customerName: ticket.raisedForCustomer?.companyName || 'Valued Customer',
+            link: externalTicketLink,
+            ...createdLinks,
+          },
+        });
+      },
+    );
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -313,18 +345,17 @@ export class NotificationsService {
 
     // 4. Outbound WhatsApp to Technician
     if (technician.phone && ch.whatsapp) {
-      await this.whatsappAdapter.send({
-        toPhone: technician.phone,
-        recipientName: technician.fullName,
-        template: 'ticket_assigned',
-        bodyText: `🔧 New Assignment: Ticket #${ticket.ticketNumber} (${ticket.priority}) for ${ticket.raisedForCustomer?.companyName || 'Customer'}. Open: ${externalTicketLink}`,
-        parameters: {
-          ticketNumber: ticket.ticketNumber,
-          title: ticket.title,
-          priority: ticket.priority,
-          link: externalTicketLink,
-        },
-      });
+      await this.whatsappAdapter
+        .send({
+          tenantId,
+          toPhone: technician.phone,
+          ticketId: ticket.id,
+          reference: ticket.ticketNumber,
+          update: `assigned to you (${ticket.priority} priority) for ${ticket.raisedForCustomer?.companyName || 'a customer'}`,
+          extra: `Open: ${externalTicketLink}`,
+          bodyText: `New assignment: ${ticket.ticketNumber} (${ticket.priority}) for ${ticket.raisedForCustomer?.companyName || 'a customer'}: "${ticket.title}". Open: ${externalTicketLink}`,
+        })
+        .catch(() => undefined);
     }
   }
 
@@ -385,49 +416,58 @@ export class NotificationsService {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
     const ch = await this.channelsFor(tenantId, policy?.notificationChannels);
 
-    // 3. Email dispatch to customer if applicable (links to the customer portal, not the staff dashboard)
-    if (customerEmail && ch.email) {
-      const customerSubject: Record<string, string> = {
-        AWAITING_CUSTOMER: `[${ticket.ticketNumber}] We need some information from you`,
-        RESOLVED: `[${ticket.ticketNumber}] Your issue has been resolved. Reply if it is not fixed`,
-        CLOSED: `[${ticket.ticketNumber}] Your ticket is closed`,
-        CANCELLED: `[${ticket.ticketNumber}] Your ticket was cancelled`,
-        IN_PROGRESS: `[${ticket.ticketNumber}] We are working on your ticket again`,
-      };
-      await this.emailAdapter.send({
-        tenantId,
+    // 3. Customer: WhatsApp and/or email (links to the customer portal, not the staff dashboard)
+    if (!customerEmail && !customerPhone) return;
+    const customerSubject: Record<string, string> = {
+      AWAITING_CUSTOMER: `[${ticket.ticketNumber}] We need some information from you`,
+      RESOLVED: `[${ticket.ticketNumber}] Your issue has been resolved. Reply if it is not fixed`,
+      CLOSED: `[${ticket.ticketNumber}] Your ticket is closed`,
+      CANCELLED: `[${ticket.ticketNumber}] Your ticket was cancelled`,
+      IN_PROGRESS: `[${ticket.ticketNumber}] We are working on your ticket again`,
+    };
+    const statusUpdate: Record<string, string> = {
+      ASSIGNED: 'an engineer has been assigned',
+      IN_PROGRESS: 'our team is working on it',
+      AWAITING_CUSTOMER: `we need some information from you${note ? `: ${note}` : ''}`,
+      RESOLVED: `it has been resolved${note ? `: ${note}` : ''}. Reply if it is not fixed`,
+      CLOSED: 'it is now closed',
+      CANCELLED: 'it was cancelled',
+    };
+    const links = await this.getCustomerLinks(tenantId, ticket.id);
+    const update = statusUpdate[newStatus] || `the status is now ${newStatus}`;
+    await this.sendCustomerUpdate(
+      tenantId,
+      ch,
+      customerPhone,
+      {
         ticketId: ticket.id,
-        to: customerEmail,
-        subject: customerSubject[newStatus] || `Update on [${ticket.ticketNumber}]: Status is now ${newStatus}`,
-        template: 'STATUS_CHANGED',
-        data: {
-          ticketNumber: ticket.ticketNumber,
-          title: ticket.title,
-          oldStatus,
-          newStatus,
-          note: note || '',
-          link: await this.getCustomerTicketLink(tenantId, ticket.id),
-          ...(await this.getCustomerLinks(tenantId, ticket.id)),
-          ...(feedbackLinks && { feedbackYesUrl: feedbackLinks.yes, feedbackNoUrl: feedbackLinks.no }),
-          ...(ratingLinks && ratingLinks.length === 5 && { ratingUrls: ratingLinks }),
-        },
-      });
-    }
-
-    // 4. WhatsApp dispatch to customer
-    if (customerPhone && ch.whatsapp) {
-      await this.whatsappAdapter.send({
-        toPhone: customerPhone,
-        template: 'status_update',
-        bodyText: `Status Update: Your ticket #${ticket.ticketNumber} is now ${newStatus}. ${externalTicketLink ? `Details: ${externalTicketLink}` : ''}`,
-        parameters: {
-          ticketNumber: ticket.ticketNumber,
-          oldStatus,
-          newStatus,
-          link: externalTicketLink ?? '',
-        },
-      });
-    }
+        reference: ticket.ticketNumber,
+        update,
+        extra: links.chatUrl ? `Details: ${links.chatUrl}` : externalTicketLink ? `Details: ${externalTicketLink}` : null,
+        bodyText: `Update on ${ticket.ticketNumber} ("${ticket.title}"): ${update}.${links.chatUrl ? `\n\nDetails: ${links.chatUrl}` : ''}`,
+      },
+      async () => {
+        if (!customerEmail) return;
+        await this.emailAdapter.send({
+          tenantId,
+          ticketId: ticket.id,
+          to: customerEmail,
+          subject: customerSubject[newStatus] || `Update on [${ticket.ticketNumber}]: Status is now ${newStatus}`,
+          template: 'STATUS_CHANGED',
+          data: {
+            ticketNumber: ticket.ticketNumber,
+            title: ticket.title,
+            oldStatus,
+            newStatus,
+            note: note || '',
+            link: externalTicketLink,
+            ...links,
+            ...(feedbackLinks && { feedbackYesUrl: feedbackLinks.yes, feedbackNoUrl: feedbackLinks.no }),
+            ...(ratingLinks && ratingLinks.length === 5 && { ratingUrls: ratingLinks }),
+          },
+        });
+      },
+    );
   }
 
   /**
@@ -549,26 +589,43 @@ export class NotificationsService {
     ticket: { id: string; ticketNumber: string; title: string };
     message: string;
     authorName?: string | null;
-    customerEmail: string;
+    customerEmail?: string | null;
+    customerPhone?: string | null;
   }) {
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId: params.tenantId } });
-    if (!(await this.channelsFor(params.tenantId, policy?.notificationChannels)).email) return;
-
-    await this.emailAdapter.send({
-      tenantId: params.tenantId,
-      ticketId: params.ticket.id,
-      to: params.customerEmail,
-      subject: `Re: [${params.ticket.ticketNumber}] ${params.ticket.title}`,
-      template: 'GENERIC',
-      data: {
-        ticketNumber: params.ticket.ticketNumber,
-        title: params.ticket.title,
-        message: params.message,
-        authorName: params.authorName || undefined,
-        link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
-        ...(await this.getCustomerLinks(params.tenantId, params.ticket.id)),
+    const ch = await this.channelsFor(params.tenantId, policy?.notificationChannels);
+    const links = await this.getCustomerLinks(params.tenantId, params.ticket.id);
+    const who = params.authorName ? `${params.authorName}: ` : '';
+    await this.sendCustomerUpdate(
+      params.tenantId,
+      ch,
+      params.customerPhone,
+      {
+        ticketId: params.ticket.id,
+        reference: params.ticket.ticketNumber,
+        update: `new reply from our team: ${who}${params.message}`,
+        extra: links.chatUrl ? `Reply here or open: ${links.chatUrl}` : null,
+        bodyText: `${params.ticket.ticketNumber} · ${who}${params.message}`,
       },
-    });
+      async () => {
+        if (!params.customerEmail) return;
+        await this.emailAdapter.send({
+          tenantId: params.tenantId,
+          ticketId: params.ticket.id,
+          to: params.customerEmail,
+          subject: `Re: [${params.ticket.ticketNumber}] ${params.ticket.title}`,
+          template: 'GENERIC',
+          data: {
+            ticketNumber: params.ticket.ticketNumber,
+            title: params.ticket.title,
+            message: params.message,
+            authorName: params.authorName || undefined,
+            link: await this.getCustomerTicketLink(params.tenantId, params.ticket.id),
+            ...links,
+          },
+        });
+      },
+    );
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -662,10 +719,12 @@ export class NotificationsService {
 
     if (dto.channel === NotificationDeliveryChannel.WHATSAPP) {
       const result = await this.whatsappAdapter.send({
+        tenantId,
         toPhone: dto.recipient,
-        template: 'generic',
+        reference: 'TEST',
+        update: `${dto.title}: ${dto.message}`,
+        extra: dto.link || null,
         bodyText: `${dto.title}: ${dto.message} ${dto.link ? `(${dto.link})` : ''}`,
-        parameters: { title: dto.title, message: dto.message },
       });
       return { channel: 'WHATSAPP', ...result };
     }

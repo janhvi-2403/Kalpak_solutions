@@ -53,6 +53,7 @@ model Tenant {
   ticketAttachments       TicketAttachment[]
   cannedReplies           CannedReply[]
   platformSupportRequests PlatformSupportRequest[]
+  whatsappConnection      WhatsAppConnection?
   workOrderChecklistItems WorkOrderChecklistItem[]
   workOrders              WorkOrder[]
 
@@ -1580,4 +1581,49 @@ model PlatformSupportMessage {
 
   @@index([requestId, createdAt], map: "idx_platform_support_messages_request")
   @@map("platform_support_messages")
+}
+
+/// A company's own WhatsApp Business number (Meta Cloud API). Meta bills the company directly.
+model WhatsAppConnection {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @unique @map("tenant_id") @db.Uuid
+  phoneNumberId    String    @map("phone_number_id") @db.VarChar(40)
+  businessAccountId String?  @map("business_account_id") @db.VarChar(40)
+  displayPhone     String?   @map("display_phone") @db.VarChar(40)
+  verifiedName     String?   @map("verified_name") @db.VarChar(150)
+  /// AES-256-GCM encrypted (MFA_ENCRYPTION_KEY)
+  accessTokenEnc   String    @map("access_token_enc")
+  appSecretEnc     String    @map("app_secret_enc")
+  /// Random value the company pastes into Meta's webhook settings
+  verifyToken      String    @map("verify_token") @db.VarChar(80)
+  templateName     String    @default("kalpak_ticket_update") @map("template_name") @db.VarChar(100)
+  templateLanguage String    @default("en") @map("template_language") @db.VarChar(15)
+  isActive         Boolean   @default(true) @map("is_active")
+  lastError        String?   @map("last_error")
+  lastInboundAt    DateTime? @map("last_inbound_at") @db.Timestamptz(6)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant           Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("whatsapp_connections")
+}
+
+/// Every WhatsApp message sent or received (delivery status, 24-hour window, troubleshooting)
+model WhatsAppMessage {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String   @map("tenant_id") @db.Uuid
+  direction   String   @db.VarChar(3) // IN | OUT
+  phone       String   @db.VarChar(20) // digits only, with country code
+  ticketId    String?  @map("ticket_id") @db.Uuid
+  waMessageId String?  @unique @map("wa_message_id") @db.VarChar(128)
+  kind        String   @db.VarChar(20) // TEXT | TEMPLATE | MEDIA
+  body        String
+  status      String   @db.VarChar(20) // RECEIVED | SENT | DELIVERED | READ | FAILED
+  error       String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, phone, direction, createdAt], map: "idx_whatsapp_messages_window")
+  @@index([tenantId, createdAt], map: "idx_whatsapp_messages_tenant")
+  @@map("whatsapp_messages")
 }

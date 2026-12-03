@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 import { UpgradeBadge, useEntitlements } from '@/lib/entitlements';
 import { AutomationRunPanel } from '@/features/tickets/components/automation-run-panel';
+import { WhatsAppSettings } from '@/features/whatsapp/whatsapp-settings';
 import {
   ShieldCheck,
   Settings,
@@ -798,7 +799,7 @@ export default function SettingsPage() {
                 />
 
                 <p className="md:col-span-2 -mt-2 text-[11px] text-slate-500 order-last">
-                  Until WhatsApp is connected for your company, every message is sent by email, so customers never miss an update.
+                  Until WhatsApp is connected below, every message is sent by email, so customers never miss an update.
                 </p>
                 <Select
                   id="platform-access"
@@ -812,6 +813,8 @@ export default function SettingsPage() {
                   ]}
                 />
               </div>
+
+              <WhatsAppSettings planName={planFor('whatsappNotifications')} />
 
               <div className="pt-2">
                 <Checkbox

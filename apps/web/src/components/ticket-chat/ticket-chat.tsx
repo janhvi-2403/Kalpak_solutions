@@ -187,7 +187,7 @@ function formatTime(iso: string): string {
     : d.toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 }
 
-const CHANNEL_LABEL: Record<string, string> = { EMAIL: 'via email', PORTAL: 'via portal', CHAT: '', DASHBOARD: 'via email' };
+const CHANNEL_LABEL: Record<string, string> = { EMAIL: 'via email', PORTAL: 'via portal', CHAT: '', DASHBOARD: 'via email', WHATSAPP: 'via WhatsApp' };
 
 /**
  * The message list + composer, shared by the customer chat page and the staff ticket panel.

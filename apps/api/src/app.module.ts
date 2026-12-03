@@ -10,6 +10,8 @@ import { TransformResponseInterceptor } from './core/interceptors/transform-resp
 import { GlobalExceptionFilter } from './core/filters/global-exception.filter';
 import { MailModule } from './core/mail/mail.module';
 import { EntitlementsModule } from './core/entitlements/entitlements.module';
+import { WhatsAppCoreModule } from './core/whatsapp/whatsapp.module';
+import { WhatsAppModule } from './modules/whatsapp/whatsapp.module';
 import { HealthModule } from './modules/health/health.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -38,6 +40,7 @@ import { EmailIntegrationModule } from './modules/email-integration/email-integr
     TenantModule,
     MailModule,
     EntitlementsModule,
+    WhatsAppCoreModule,
     AuditModule,
     HealthModule,
     AuthModule,
@@ -50,6 +53,7 @@ import { EmailIntegrationModule } from './modules/email-integration/email-integr
     EmployeesModule,
     TicketsModule,
     PlatformSupportModule,
+    WhatsAppModule,
     NotificationsModule,
     WorkOrdersModule,
     InventoryModule,

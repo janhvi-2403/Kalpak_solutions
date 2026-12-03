@@ -26,7 +26,7 @@ import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
 import { classifyTicket, loadRoutingData } from './ticket-classifier';
 import { createRatingToken, RATING_LINK_TTL_MS } from './ticket-rating-token';
 
-export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT';
+export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT' | 'WHATSAPP';
 
 /** A chat reply the customer has not seen within this time is emailed to them. */
 const UNSEEN_REPLY_EMAIL_DELAY_MS = 2 * 60 * 1000;
@@ -953,7 +953,7 @@ export class TicketsService {
     }
     if (!recipientId) return;
 
-    const via = channel === 'CHAT' ? 'in chat' : channel === 'PORTAL' ? 'in the portal' : 'by email';
+    const via = channel === 'CHAT' ? 'in chat' : channel === 'PORTAL' ? 'in the portal' : channel === 'WHATSAPP' ? 'on WhatsApp' : 'by email';
     const title = `Customer replied on ${ticket.ticketNumber}`;
     await this.notificationsService.createNotification({
       tenantId,
@@ -1086,16 +1086,22 @@ export class TicketsService {
         ticket.raisedForCustomerId
           ? this.prisma.customer.findFirst({
               where: { id: ticket.raisedForCustomerId, tenantId },
-              select: { email: true },
+              select: { email: true, phone: true },
             })
           : null,
         this.prisma.user.findUnique({ where: { id: actor! }, select: { fullName: true } }),
       ]);
-      if (customer?.email) {
-        const customerEmail = customer.email;
+      if (customer?.email || customer?.phone) {
         const sendEmail = () =>
           this.notificationsService
-            .dispatchPublicReply({ tenantId, ticket, message: dto.note, authorName: author?.fullName, customerEmail })
+            .dispatchPublicReply({
+              tenantId,
+              ticket,
+              message: dto.note,
+              authorName: author?.fullName,
+              customerEmail: customer.email || null,
+              customerPhone: customer.phone || null,
+            })
             .catch((err) => this.logger.warn(`Reply email for ${ticket.ticketNumber} failed: ${err}`));
 
         if (!isChatOnline(ticket.customerLastSeenAt)) {

@@ -36,7 +36,7 @@ interface TicketListItem {
   title: string;
   status: 'OPEN' | 'ASSIGNED' | 'IN_PROGRESS' | 'AWAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED' | 'CANCELLED';
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
-  source?: 'EMAIL' | 'PORTAL' | 'PHONE' | 'MANUAL';
+  source?: 'EMAIL' | 'PORTAL' | 'PHONE' | 'MANUAL' | 'WHATSAPP';
   isOverdue: boolean;
   raisedBy: 'CUSTOMER' | 'EMPLOYEE';
   raisedForCustomer?: { id: string; companyName: string } | null;
@@ -357,6 +357,13 @@ export default function TicketsPage() {
             PORTAL
           </span>
         );
+      case 'WHATSAPP':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-300">
+            <Phone className="w-3 h-3 text-emerald-600" />
+            WHATSAPP
+          </span>
+        );
       case 'PHONE':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 text-amber-700 border border-amber-200">
@@ -542,6 +549,7 @@ export default function TicketsPage() {
             <option value="">All Intake Sources</option>
             <option value="EMAIL">✉️ Email Inquiry</option>
             <option value="PORTAL">🌐 Customer Portal</option>
+            <option value="WHATSAPP">💬 WhatsApp</option>
             <option value="PHONE">📞 Phone Call</option>
             <option value="MANUAL">📝 Internal Manual</option>
           </select>
