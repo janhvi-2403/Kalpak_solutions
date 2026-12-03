@@ -20,6 +20,7 @@ import {
   Radio,
   Mail,
   Zap,
+  Bot,
 } from 'lucide-react';
 
 interface NavItem {
@@ -166,6 +167,11 @@ export function Sidebar() {
       label: 'Saved Replies',
       href: '/dashboard/saved-replies',
       icon: Zap,
+    },
+    {
+      label: 'Chatbot',
+      href: '/dashboard/chatbot',
+      icon: Bot,
     },
     {
       label: 'Customers',

@@ -54,6 +54,8 @@ model Tenant {
   cannedReplies           CannedReply[]
   platformSupportRequests PlatformSupportRequest[]
   whatsappConnection      WhatsAppConnection?
+  chatbotSettings         ChatbotSettings?
+  knowledgeArticles       KnowledgeArticle[]
   workOrderChecklistItems WorkOrderChecklistItem[]
   workOrders              WorkOrder[]
 
@@ -1626,4 +1628,69 @@ model WhatsAppMessage {
   @@index([tenantId, phone, direction, createdAt], map: "idx_whatsapp_messages_window")
   @@index([tenantId, createdAt], map: "idx_whatsapp_messages_tenant")
   @@map("whatsapp_messages")
+}
+
+/// Help article the company's chatbot answers from (per company, optionally per product)
+model KnowledgeArticle {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId        String    @map("tenant_id") @db.Uuid
+  title           String    @db.VarChar(200)
+  body            String
+  keywords        String[]  @default([])
+  category        String?   @db.VarChar(80)
+  productId       String?   @map("product_id") @db.Uuid
+  isPublished     Boolean   @default(true) @map("is_published")
+  viewCount       Int       @default(0) @map("view_count")
+  helpfulCount    Int       @default(0) @map("helpful_count")
+  notHelpfulCount Int       @default(0) @map("not_helpful_count")
+  createdById     String?   @map("created_by_id") @db.Uuid
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  tenant          Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, isPublished], map: "idx_knowledge_articles_tenant")
+  @@map("knowledge_articles")
+}
+
+/// How the company's customer chatbot looks and behaves
+model ChatbotSettings {
+  id                 String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId           String   @unique @map("tenant_id") @db.Uuid
+  enabled            Boolean  @default(false)
+  botName            String   @default("Support Assistant") @map("bot_name") @db.VarChar(60)
+  greeting           String   @default("Hi! Ask me anything about our products and services, or I can raise a support ticket for you.")
+  accentColor        String   @default("#2563eb") @map("accent_color") @db.VarChar(9)
+  allowTicketCreation Boolean @default(true) @map("allow_ticket_creation")
+  /// Tone and rules for AI answers, e.g. "Always answer in Hindi and English"
+  instructions       String?
+  aiEnabled          Boolean  @default(false) @map("ai_enabled")
+  aiProvider         String   @default("GEMINI") @map("ai_provider") @db.VarChar(20)
+  aiModel            String?  @map("ai_model") @db.VarChar(80)
+  /// Company's own (free-tier) key, AES-256-GCM encrypted
+  aiApiKeyEnc        String?  @map("ai_api_key_enc")
+  aiLastError        String?  @map("ai_last_error")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant             Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@map("chatbot_settings")
+}
+
+/// One visitor's conversation with a company's chatbot
+model ChatbotConversation {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  sessionKey   String   @unique @map("session_key") @db.VarChar(64)
+  /// [{ role: "user" | "bot", text, at, articleIds? }]
+  messages     Json     @default("[]")
+  status       String   @default("OPEN") @db.VarChar(20) // OPEN | ANSWERED | UNANSWERED | TICKET_CREATED
+  lastQuestion String?  @map("last_question")
+  unanswered   Int      @default(0)
+  ticketId     String?  @map("ticket_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([tenantId, updatedAt], map: "idx_chatbot_conversations_tenant")
+  @@map("chatbot_conversations")
 }
