@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { apiClient, apiFileUrl } from '@/lib/api-client';
+import { useAuth } from '@/lib/auth-context';
 import { ChatConversation, PresenceDot, TicketChatThread, useTicketChat } from '@/components/ticket-chat/ticket-chat';
 
 /** Staff files need the login, so they are downloaded once and kept as local URLs. */
@@ -59,6 +60,14 @@ export function TicketCustomerChat({
   const loadAttachment = useCallback((attachmentId: string) => loadStaffAttachment(ticketId, attachmentId), [ticketId]);
   const chat = useTicketChat(load, send, sendFile);
   const c = chat.conversation;
+  const { user, activeTenant } = useAuth();
+  const cannedValues = {
+    customer_name: c?.ticket.customerName,
+    ticket_number: c?.ticket.ticketNumber,
+    ticket_title: c?.ticket.title,
+    agent_name: user?.fullName,
+    company_name: activeTenant?.name ?? c?.ticket.companyName,
+  };
 
   // When a new customer message arrives, let the page refresh status/timeline
   const customerCount = chat.messages.filter((m) => m.author === 'CUSTOMER').length;
@@ -86,8 +95,9 @@ export function TicketCustomerChat({
         viewer="STAFF"
         chat={chat}
         heightClass="h-80"
-        placeholder="Message the customer. They see it live, or get it by email if they are away."
+        placeholder="Message the customer (type / for saved replies). They see it live, or get it by email if away."
         loadAttachment={loadAttachment}
+        cannedValues={cannedValues}
       />
     </div>
   );

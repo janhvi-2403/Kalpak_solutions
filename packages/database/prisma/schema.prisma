@@ -51,6 +51,7 @@ model Tenant {
   ticketPartConsumptions  TicketPartConsumption[]
   ticketTimeline          TicketTimeline[]
   ticketAttachments       TicketAttachment[]
+  cannedReplies           CannedReply[]
   workOrderChecklistItems WorkOrderChecklistItem[]
   workOrders              WorkOrder[]
 
@@ -1504,4 +1505,23 @@ model TicketAttachment {
   @@index([timelineId], map: "idx_ticket_attachments_timeline_id")
   @@index([tenantId], map: "idx_ticket_attachments_tenant_id")
   @@map("ticket_attachments")
+}
+
+/// Saved reply ("canned response") staff insert into chat / notes. SHARED = whole team, PERSONAL = owner only.
+model CannedReply {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId    String    @map("tenant_id") @db.Uuid
+  title       String    @db.VarChar(120)
+  body        String
+  visibility  String    @default("PERSONAL") @db.VarChar(20)
+  ownerUserId String    @map("owner_user_id") @db.Uuid
+  usageCount  Int       @default(0) @map("usage_count")
+  lastUsedAt  DateTime? @map("last_used_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant      Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, visibility], map: "idx_canned_replies_tenant_visibility")
+  @@index([tenantId, ownerUserId], map: "idx_canned_replies_tenant_owner")
+  @@map("canned_replies")
 }

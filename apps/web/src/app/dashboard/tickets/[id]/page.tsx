@@ -31,6 +31,7 @@ import { TicketTriagePanel } from '@/features/tickets/components/ticket-triage-p
 import { TicketCustomerChat, loadStaffAttachment } from '@/features/tickets/components/ticket-customer-chat';
 import { checkChatFile, CHAT_FILE_EXTENSIONS } from '@/components/ticket-chat/ticket-chat';
 import { useAuth } from '@/lib/auth-context';
+import { CannedReplyPicker } from '@/features/tickets/components/canned-reply-picker';
 
 interface TimelineEvent {
   id: string;
@@ -176,7 +177,7 @@ export default function TicketDetailPage() {
 
   // Assign Modal
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
-  const { permissions } = useAuth();
+  const { permissions, user: currentUser, activeTenant } = useAuth();
   const canTriage = permissions.includes('*') || permissions.includes('ticket:assign');
   const [assigneeUserId, setAssigneeUserId] = useState('');
   const [assignNote, setAssignNote] = useState('');
@@ -750,6 +751,20 @@ export default function TicketDetailPage() {
                   >
                     💬 Reply to customer
                   </button>
+                </div>
+                <div className="ml-auto">
+                  <CannedReplyPicker
+                    align="right"
+                    values={{
+                      customer_name: ticket.raisedForCustomer?.companyName,
+                      ticket_number: ticket.ticketNumber,
+                      ticket_title: ticket.title,
+                      agent_name: currentUser?.fullName,
+                      company_name: activeTenant?.name,
+                    }}
+                    currentText={newNote}
+                    onInsert={(text) => setNewNote((d) => (d.trim() ? `${d.trimEnd()}\n${text}` : text))}
+                  />
                 </div>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50">
                   <input

@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Radio,
   Mail,
+  Zap,
 } from 'lucide-react';
 
 interface NavItem {
@@ -48,6 +49,11 @@ export function Sidebar() {
       label: 'My Tickets',
       href: '/dashboard/employee?tab=tickets',
       icon: LifeBuoy,
+    },
+    {
+      label: 'Saved Replies',
+      href: '/dashboard/saved-replies',
+      icon: Zap,
     },
     {
       label: 'My Tasks',
@@ -89,6 +95,11 @@ export function Sidebar() {
       label: 'Department Tickets',
       href: '/dashboard/department?tab=tickets',
       icon: LifeBuoy,
+    },
+    {
+      label: 'Saved Replies',
+      href: '/dashboard/saved-replies',
+      icon: Zap,
     },
     {
       label: 'Team & Workload',
@@ -150,6 +161,11 @@ export function Sidebar() {
       label: 'Tickets',
       href: '/dashboard/tickets',
       icon: LifeBuoy,
+    },
+    {
+      label: 'Saved Replies',
+      href: '/dashboard/saved-replies',
+      icon: Zap,
     },
     {
       label: 'Customers',

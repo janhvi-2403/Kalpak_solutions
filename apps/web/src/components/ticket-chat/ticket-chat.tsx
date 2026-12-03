@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CannedReplyPicker, CannedValues } from '@/features/tickets/components/canned-reply-picker';
 
 export type ChatAuthor = 'CUSTOMER' | 'STAFF' | 'SYSTEM';
 
@@ -194,8 +195,11 @@ export function TicketChatThread({
   heightClass = 'h-[60vh]',
   placeholder,
   loadAttachment,
+  cannedValues,
 }: {
   viewer: 'CUSTOMER' | 'STAFF';
+  /** Staff only: enables saved replies, with the values for their placeholders */
+  cannedValues?: CannedValues;
   chat: ReturnType<typeof useTicketChat>;
   heightClass?: string;
   placeholder?: string;
@@ -205,6 +209,13 @@ export function TicketChatThread({
   const { conversation, messages, pending, loadError, connectionLost, info, sendMessage, discardPending, canSendFiles } = chat;
   const [draft, setDraft] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  // Typing "/" at the start opens saved replies (staff), until Esc
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const slashQuery =
+    cannedValues && !slashDismissed && draft.startsWith('/') && !draft.includes('\n') ? draft.slice(1) : null;
+  useEffect(() => {
+    if (!draft.startsWith('/')) setSlashDismissed(false);
+  }, [draft]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -408,6 +419,17 @@ export function TicketChatThread({
                 📎
               </button>
             </>
+          )}
+          {cannedValues && (
+            <CannedReplyPicker
+              values={cannedValues}
+              currentText={draft}
+              slashQuery={slashQuery}
+              onSlashClose={() => setSlashDismissed(true)}
+              onInsert={(text, replaceSlash) =>
+                setDraft((d) => (replaceSlash || !d.trim() ? text : `${d.trimEnd()}\n${text}`))
+              }
+            />
           )}
           <label htmlFor={`chat-input-${viewer}`} className="sr-only">
             Message

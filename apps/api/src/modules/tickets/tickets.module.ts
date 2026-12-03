@@ -1,3 +1,5 @@
+import { CannedRepliesController } from './canned-replies.controller';
+import { CannedRepliesService } from './canned-replies.service';
 import { Module } from '@nestjs/common';
 import { TicketsService } from './tickets.service';
 import { TicketsController } from './tickets.controller';
@@ -15,8 +17,8 @@ import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [AuditModule, NotificationsModule],
-  controllers: [TicketsController, TicketFeedbackController, TicketChatController, TicketRatingController],
-  providers: [TicketsService, TicketAssignmentService, TicketFeedbackService, TicketChatService, TicketAutomationService, TicketRatingService, TicketAttachmentsService],
+  controllers: [TicketsController, CannedRepliesController, TicketFeedbackController, TicketChatController, TicketRatingController],
+  providers: [TicketsService, TicketAssignmentService, TicketFeedbackService, TicketChatService, TicketAutomationService, TicketRatingService, TicketAttachmentsService, CannedRepliesService],
   exports: [TicketsService, TicketAssignmentService, TicketAttachmentsService],
 })
 export class TicketsModule {}
