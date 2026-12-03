@@ -52,6 +52,7 @@ model Tenant {
   ticketTimeline          TicketTimeline[]
   ticketAttachments       TicketAttachment[]
   cannedReplies           CannedReply[]
+  platformSupportRequests PlatformSupportRequest[]
   workOrderChecklistItems WorkOrderChecklistItem[]
   workOrders              WorkOrder[]
 
@@ -1531,4 +1532,48 @@ model CannedReply {
   @@index([tenantId, visibility], map: "idx_canned_replies_tenant_visibility")
   @@index([tenantId, ownerUserId], map: "idx_canned_replies_tenant_owner")
   @@map("canned_replies")
+}
+
+/// A company's request to Kalpak (the platform) for help: billing, bugs, setup, feature requests.
+model PlatformSupportRequest {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference         String    @unique @default(dbgenerated("('KSR-'::text || lpad((nextval('platform_support_ref_seq'::regclass))::text, 6, '0'::text))")) @db.VarChar(20)
+  tenantId          String    @map("tenant_id") @db.Uuid
+  raisedByUserId    String    @map("raised_by_user_id") @db.Uuid
+  subject           String    @db.VarChar(200)
+  category          String    @db.VarChar(40)
+  priority          String    @default("P3") @db.VarChar(4)
+  status            String    @default("OPEN") @db.VarChar(30)
+  assignedToUserId  String?   @map("assigned_to_user_id") @db.Uuid
+  lastMessageAt     DateTime  @default(now()) @map("last_message_at") @db.Timestamptz(6)
+  lastMessageBy     String    @default("COMPANY") @map("last_message_by") @db.VarChar(10)
+  companyLastSeenAt DateTime? @map("company_last_seen_at") @db.Timestamptz(6)
+  kalpakLastSeenAt  DateTime? @map("kalpak_last_seen_at") @db.Timestamptz(6)
+  firstResponseAt   DateTime? @map("first_response_at") @db.Timestamptz(6)
+  resolvedAt        DateTime? @map("resolved_at") @db.Timestamptz(6)
+  closedAt          DateTime? @map("closed_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  messages          PlatformSupportMessage[]
+
+  @@index([tenantId, status], map: "idx_platform_support_tenant_status")
+  @@index([status, lastMessageAt], map: "idx_platform_support_status_last")
+  @@map("platform_support_requests")
+}
+
+/// One message in a company ↔ Kalpak support conversation. Internal = Kalpak team note only.
+model PlatformSupportMessage {
+  id           String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  requestId    String                 @map("request_id") @db.Uuid
+  authorType   String                 @map("author_type") @db.VarChar(10)
+  authorUserId String?                @map("author_user_id") @db.Uuid
+  authorName   String?                @map("author_name") @db.VarChar(150)
+  body         String
+  isInternal   Boolean                @default(false) @map("is_internal")
+  createdAt    DateTime               @default(now()) @map("created_at") @db.Timestamptz(6)
+  request      PlatformSupportRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt], map: "idx_platform_support_messages_request")
+  @@map("platform_support_messages")
 }

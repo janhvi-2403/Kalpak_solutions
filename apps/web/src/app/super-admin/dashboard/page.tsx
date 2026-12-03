@@ -16,10 +16,12 @@ import {
   Sparkles,
   Activity,
   ShieldCheck,
+  LifeBuoy,
 } from 'lucide-react';
 import { KalpakLogo } from '@/components/KalpakLogo';
 import { useAuth } from '@/lib/auth-context';
 import { apiClient } from '@/lib/api-client';
+import { SupportInbox } from '@/features/platform-support/support-inbox';
 import { SubscriptionPlansManagement, ClientTenant } from '@/features/super-admin/subscription-plans-management';
 import { ClientsTenantsManagement } from '@/features/super-admin/clients-tenants-management';
 
@@ -27,7 +29,8 @@ type ActiveTab =
   | 'dashboard'
   | 'clients'
   | 'plans'
-  | 'billing';
+  | 'billing'
+  | 'support';
 
 interface PlatformOverviewData {
   overview: {
@@ -67,6 +70,15 @@ export default function SuperAdminDashboardPage() {
   const router = useRouter();
   const { user, isLoading, isAuthenticated, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
+  // Links from support emails: /super-admin/dashboard?tab=support&request=<id>
+  const [linkedRequestId, setLinkedRequestId] = useState<string | null>(null);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (q.get('tab') === 'support') {
+      setActiveTab('support');
+      setLinkedRequestId(q.get('request'));
+    }
+  }, []);
   const [data, setData] = useState<PlatformOverviewData | null>(null);
   const [isDataLoading, setIsDataLoading] = useState(true);
 
@@ -181,6 +193,7 @@ export default function SuperAdminDashboardPage() {
             { id: 'clients', label: 'Tenants', icon: Building2, desc: 'Manage tenant accounts' },
             { id: 'plans', label: 'Subscription Plans', icon: Layers, desc: 'Tier catalog & limits' },
             { id: 'billing', label: 'Billing & Payments', icon: Receipt, desc: 'Invoices & gateway' },
+            { id: 'support', label: 'Support Inbox', icon: LifeBuoy, desc: 'Requests from companies' },
           ].map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -227,6 +240,7 @@ export default function SuperAdminDashboardPage() {
               {activeTab === 'clients' && 'Tenant Management'}
               {activeTab === 'plans' && 'Subscription Plan Catalogue & Entitlements'}
               {activeTab === 'billing' && 'Billing, Invoices & Payment Gateway'}
+              {activeTab === 'support' && 'Support Inbox'}
             </h1>
           </div>
 
@@ -484,6 +498,8 @@ export default function SuperAdminDashboardPage() {
 
           {/* ───────────────────────────────────────────────────────────── */}
 
+
+          {activeTab === 'support' && <SupportInbox initialRequestId={linkedRequestId} />}
 
           {/* ───────────────────────────────────────────────────────────── */}
           {/* MODULE 5: BILLING & PAYMENTS */}

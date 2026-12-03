@@ -21,6 +21,7 @@ import { CustomersModule } from './modules/customers/customers.module';
 import { ProductsModule } from './modules/products/products.module';
 import { EmployeesModule } from './modules/employees/employees.module';
 import { TicketsModule } from './modules/tickets/tickets.module';
+import { PlatformSupportModule } from './modules/platform-support/platform-support.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { WorkOrdersModule } from './modules/work-orders/work-orders.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
@@ -48,6 +49,7 @@ import { EmailIntegrationModule } from './modules/email-integration/email-integr
     ProductsModule,
     EmployeesModule,
     TicketsModule,
+    PlatformSupportModule,
     NotificationsModule,
     WorkOrdersModule,
     InventoryModule,
