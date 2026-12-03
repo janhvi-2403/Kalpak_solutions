@@ -213,6 +213,7 @@ export class ReportsService {
         serviceCatalog: { select: { name: true } },
       },
       orderBy: { createdAt: 'desc' },
+      take: MAX_EXPORT_ROWS,
     });
 
     const headers = [
@@ -226,27 +227,167 @@ export class ReportsService {
       'Assigned Staff',
       'Product',
       'Service',
-      'Created Date',
-      'Resolved Date',
-      'Closed Date',
+      'Created',
+      'Due',
+      'Resolved',
+      'Closed',
+      'Resolution Hours',
+      'Deadline Met',
+      'Customer Rating',
+      'Rating Comment',
     ];
 
-    const rows = tickets.map((t) => [
-      `"${t.ticketNumber}"`,
-      `"${(t.title || '').replace(/"/g, '""')}"`,
-      `"${t.status}"`,
-      `"${t.priority}"`,
-      `"${(t.raisedForCustomer?.companyName || '—').replace(/"/g, '""')}"`,
-      `"${(t.raisedForCustomer?.contactPerson || '—').replace(/"/g, '""')}"`,
-      `"${(t.department?.name || '—').replace(/"/g, '""')}"`,
-      `"${(t.assignedTo?.fullName || 'Unassigned').replace(/"/g, '""')}"`,
-      `"${(t.product?.name || '—').replace(/"/g, '""')}"`,
-      `"${(t.serviceCatalog?.name || t.serviceType || '—').replace(/"/g, '""')}"`,
-      `"${t.createdAt.toISOString().slice(0, 10)}"`,
-      `"${t.resolvedAt ? t.resolvedAt.toISOString().slice(0, 10) : '—'}"`,
-      `"${t.closedAt ? t.closedAt.toISOString().slice(0, 10) : '—'}"`,
-    ]);
+    const rows = tickets.map((t) => {
+      const doneAt = t.resolvedAt ?? t.closedAt;
+      return [
+        t.ticketNumber,
+        t.title,
+        t.status,
+        t.priority,
+        t.raisedForCustomer?.companyName,
+        t.raisedForCustomer?.contactPerson,
+        t.department?.name,
+        t.assignedTo?.fullName || 'Unassigned',
+        t.product?.name,
+        t.serviceCatalog?.name || t.serviceType,
+        formatDateTime(t.createdAt),
+        formatDateTime(t.dueAt),
+        formatDateTime(t.resolvedAt),
+        formatDateTime(t.closedAt),
+        doneAt ? hoursBetween(t.createdAt, doneAt) : '',
+        deadlineMet(t.dueAt, doneAt, t.status),
+        t.satisfactionScore ?? '',
+        t.satisfactionComment,
+      ];
+    });
 
-    return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    return toCsv(headers, rows);
   }
+
+  /**
+   * One row per engineer for the period: workload, speed, deadlines and customer ratings.
+   * Tickets are counted by creation date in the period.
+   */
+  async exportEngineerPerformanceCsv(tenantId: string, query: TicketReportQuery) {
+    const where: any = { tenantId, deletedAt: null, assignedToUserId: { not: null } };
+    if (query.startDate || query.endDate) {
+      where.createdAt = {};
+      if (query.startDate) where.createdAt.gte = new Date(query.startDate);
+      if (query.endDate) {
+        const end = new Date(query.endDate);
+        end.setHours(23, 59, 59, 999);
+        where.createdAt.lte = end;
+      }
+    }
+    const tickets = await this.prisma.serviceTicket.findMany({
+      where,
+      take: MAX_EXPORT_ROWS,
+      select: {
+        status: true,
+        createdAt: true,
+        dueAt: true,
+        resolvedAt: true,
+        closedAt: true,
+        satisfactionScore: true,
+        assignedTo: { select: { id: true, fullName: true, email: true } },
+        department: { select: { name: true } },
+      },
+    });
+
+    type Row = { name: string; email: string; departments: Set<string>; assigned: number; open: number; done: number; hours: number[]; onTime: number; withDeadline: number; ratings: number[] };
+    const byEngineer = new Map<string, Row>();
+    for (const t of tickets) {
+      if (!t.assignedTo) continue;
+      const r = byEngineer.get(t.assignedTo.id) ?? {
+        name: t.assignedTo.fullName,
+        email: t.assignedTo.email,
+        departments: new Set<string>(),
+        assigned: 0,
+        open: 0,
+        done: 0,
+        hours: [],
+        onTime: 0,
+        withDeadline: 0,
+        ratings: [],
+      };
+      r.assigned++;
+      if (t.department?.name) r.departments.add(t.department.name);
+      const doneAt = t.resolvedAt ?? t.closedAt;
+      if (['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_CUSTOMER'].includes(t.status)) r.open++;
+      if (doneAt && ['RESOLVED', 'CLOSED'].includes(t.status)) {
+        r.done++;
+        r.hours.push((doneAt.getTime() - t.createdAt.getTime()) / 3_600_000);
+        if (t.dueAt) {
+          r.withDeadline++;
+          if (doneAt <= t.dueAt) r.onTime++;
+        }
+      }
+      if (t.satisfactionScore) r.ratings.push(t.satisfactionScore);
+      byEngineer.set(t.assignedTo.id, r);
+    }
+
+    const avg = (xs: number[]) => (xs.length ? Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10 : '');
+    const headers = [
+      'Engineer',
+      'Email',
+      'Departments',
+      'Tickets Assigned',
+      'Still Open',
+      'Resolved or Closed',
+      'Avg Resolution Hours',
+      'On-time %',
+      'Ratings Received',
+      'Avg Rating (1-5)',
+    ];
+    const rows = [...byEngineer.values()]
+      .sort((a, b) => b.assigned - a.assigned)
+      .map((r) => [
+        r.name,
+        r.email,
+        [...r.departments].join('; '),
+        r.assigned,
+        r.open,
+        r.done,
+        avg(r.hours),
+        r.withDeadline ? Math.round((r.onTime / r.withDeadline) * 100) : '',
+        r.ratings.length,
+        avg(r.ratings),
+      ]);
+    return toCsv(headers, rows);
+
+  }
+}
+
+/** Big enough for any small business; keeps one export from exhausting the free server. */
+const MAX_EXPORT_ROWS = 20000;
+
+/**
+ * Builds a CSV that Excel opens correctly: UTF-8 BOM (₹, Hindi...), every cell quoted, and
+ * cells that Excel would run as a formula (=, +, -, @, tab, CR) prefixed with an apostrophe,
+ * because ticket titles and comments come from customers' emails (CSV injection).
+ */
+export function toCsv(headers: string[], rows: Array<Array<string | number | null | undefined>>): string {
+  const cell = (v: string | number | null | undefined) => {
+    if (v === null || v === undefined || v === '') return '""';
+    if (typeof v === 'number') return String(v);
+    let text = String(v).replace(/\r\n/g, '\n');
+    if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  return '\uFEFF' + [headers.map(cell), ...rows.map((r) => r.map(cell))].map((r) => r.join(',')).join('\r\n');
+}
+
+function formatDateTime(d: Date | null | undefined): string {
+  if (!d) return '';
+  return d.toISOString().slice(0, 16).replace('T', ' ');
+}
+
+function hoursBetween(from: Date, to: Date): number {
+  return Math.round(((to.getTime() - from.getTime()) / 3_600_000) * 10) / 10;
+}
+
+function deadlineMet(dueAt: Date | null, doneAt: Date | null, status: string): string {
+  if (!dueAt) return '';
+  if (doneAt && ['RESOLVED', 'CLOSED'].includes(status)) return doneAt <= dueAt ? 'Yes' : 'No';
+  return Date.now() > dueAt.getTime() ? 'Overdue' : 'Pending';
 }

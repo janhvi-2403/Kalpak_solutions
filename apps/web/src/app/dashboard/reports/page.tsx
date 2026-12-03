@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { apiClient } from '@/lib/api-client';
+import { apiClient, apiFileUrl } from '@/lib/api-client';
 import {
   FileText,
   Download,
@@ -95,31 +95,25 @@ export default function ReportsPage() {
     fetchReport();
   }, [fetchReport]);
 
-  const handleExportCsv = async () => {
+  /** Downloads a CSV (opens in Excel) for the selected dates; sent with the login token. */
+  const handleExportCsv = async (kind: 'tickets' | 'engineers') => {
     try {
       setIsExporting(true);
       const params = new URLSearchParams();
       if (startDate) params.append('startDate', startDate);
       if (endDate) params.append('endDate', endDate);
-
-      const apiUrl = process.env.NEXT_PUBLIC_API_URL || '/api/v1';
-      const res = await fetch(`${apiUrl}/reports/tickets/export-csv?${params.toString()}`, {
-        credentials: 'include',
-      });
-
-      if (!res.ok) throw new Error('Failed to generate CSV export');
-
-      const blob = await res.blob();
-      const url = window.URL.createObjectURL(blob);
+      const query = params.toString();
+      const path = kind === 'tickets' ? '/reports/tickets/export-csv' : '/reports/engineers/export-csv';
+      const url = await apiFileUrl(`${path}${query ? `?${query}` : ''}`);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `tickets-report-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `${kind === 'tickets' ? 'tickets-report' : 'engineer-performance'}-${new Date().toISOString().slice(0, 10)}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) {
-      alert('Error exporting CSV: ' + (err instanceof Error ? err.message : 'Unknown error'));
+      alert('Could not export: ' + (err instanceof Error ? err.message : 'Unknown error'));
     } finally {
       setIsExporting(false);
     }
@@ -167,12 +161,23 @@ export default function ReportsPage() {
           </Button>
 
           <Button
-            onClick={handleExportCsv}
+            onClick={() => handleExportCsv('tickets')}
             disabled={isExporting}
+            title="Every ticket in the selected dates, with deadline and rating columns (opens in Excel)"
             className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold gap-2 shadow-sm"
           >
             <Download className="w-4 h-4" />
-            <span>{isExporting ? 'Exporting...' : 'Export to CSV'}</span>
+            <span>{isExporting ? 'Exporting...' : 'Tickets (Excel)'}</span>
+          </Button>
+          <Button
+            variant="outline"
+            onClick={() => handleExportCsv('engineers')}
+            disabled={isExporting}
+            title="One row per engineer: workload, average resolution time, on-time %, average rating"
+            className="font-semibold gap-2 border-emerald-600 text-emerald-700"
+          >
+            <Download className="w-4 h-4" />
+            <span>Engineer performance</span>
           </Button>
         </div>
       </div>

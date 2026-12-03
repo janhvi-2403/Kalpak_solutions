@@ -49,7 +49,7 @@ export class ReportsController {
   @Get('tickets/export-csv')
   @RequirePermissions(PermissionCode.TENANT_READ)
   @ApiOperation({ summary: 'Export ticket report as downloadable CSV' })
-  @Header('Content-Type', 'text/csv')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
   @Header('Content-Disposition', 'attachment; filename="tickets-report.csv"')
   async exportTicketsCsv(
     @CurrentTenant() tenantCtx: TenantContext,
@@ -63,5 +63,20 @@ export class ReportsController {
       endDate,
     });
     return res.send(csvContent);
+  }
+
+  @Get('engineers/export-csv')
+  @RequirePermissions(PermissionCode.TENANT_READ)
+  @ApiOperation({ summary: 'Export engineer performance (workload, speed, on-time %, ratings) as CSV' })
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @Header('Content-Disposition', 'attachment; filename="engineer-performance.csv"')
+  async exportEngineersCsv(
+    @CurrentTenant() tenantCtx: TenantContext,
+    @Res() res: Response,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
+  ) {
+    const csv = await this.reportsService.exportEngineerPerformanceCsv(tenantCtx.tenantId, { startDate, endDate });
+    return res.send(csv);
   }
 }
