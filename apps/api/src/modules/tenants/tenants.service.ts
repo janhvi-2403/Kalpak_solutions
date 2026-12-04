@@ -70,6 +70,7 @@ export class TenantsService {
     const changed = (key: string) => dto[key] !== undefined && dto[key] !== (current as any)[key];
     const checks: Array<[boolean, FeatureKey]> = [
       [changed('assignmentStrategy') && dto.assignmentStrategy !== 'MANUAL_DEPT_HEAD', 'autoAssignment'],
+      [changed('aiRoutingEnabled') && dto.aiRoutingEnabled === true, 'aiRouting'],
       [changed('notificationChannels') && ['WHATSAPP', 'BOTH'].includes(dto.notificationChannels), 'whatsappNotifications'],
       [changed('allowEmployeeOnBehalf') && dto.allowEmployeeOnBehalf === true, 'employeeOnBehalf'],
       [

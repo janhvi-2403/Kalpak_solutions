@@ -44,20 +44,33 @@ export function buildPrompt(ctx: AiContext): { system: string; user: string } {
   return { system, user };
 }
 
-/** Returns the answer, NO_ANSWER, or throws with a readable reason. */
-export async function askAi(provider: AiProvider, apiKey: string, model: string | null | undefined, ctx: AiContext): Promise<string> {
-  const { system, user } = buildPrompt(ctx);
+/**
+ * One call to the company's AI provider. Throws with a readable reason (bad key, quota, timeout).
+ * json: ask the provider for a JSON object answer.
+ */
+export async function callLlm(
+  provider: AiProvider,
+  apiKey: string,
+  model: string | null | undefined,
+  prompt: { system: string; user: string },
+  opts: { maxTokens?: number; timeoutMs?: number; json?: boolean } = {},
+): Promise<string> {
   const m = model?.trim() || AI_PROVIDERS[provider].defaultModel;
-  const timeout = AbortSignal.timeout(20_000);
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? 20_000);
+  const maxTokens = opts.maxTokens ?? 600;
 
   if (provider === 'GEMINI') {
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { temperature: 0.2, maxOutputTokens: 600 },
+        systemInstruction: { parts: [{ text: prompt.system }] },
+        contents: [{ role: 'user', parts: [{ text: prompt.user }] }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: maxTokens,
+          ...(opts.json && { responseMimeType: 'application/json' }),
+        },
       }),
       signal: timeout,
     });
@@ -74,10 +87,11 @@ export async function askAi(provider: AiProvider, apiKey: string, model: string 
     body: JSON.stringify({
       model: m,
       temperature: 0.2,
-      max_tokens: 600,
+      max_tokens: maxTokens,
+      ...(opts.json && { response_format: { type: 'json_object' } }),
       messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
+        { role: 'system', content: prompt.system },
+        { role: 'user', content: prompt.user },
       ],
     }),
     signal: timeout,
@@ -87,6 +101,11 @@ export async function askAi(provider: AiProvider, apiKey: string, model: string 
   const text = String(json?.choices?.[0]?.message?.content ?? '').trim();
   if (!text) throw new Error('Groq returned an empty answer');
   return text;
+}
+
+/** Returns the answer, NO_ANSWER, or throws with a readable reason. */
+export async function askAi(provider: AiProvider, apiKey: string, model: string | null | undefined, ctx: AiContext): Promise<string> {
+  return callLlm(provider, apiKey, model, buildPrompt(ctx));
 }
 
 /** The AI said it cannot answer (allowing for punctuation or extra words around the marker). */

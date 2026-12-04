@@ -86,7 +86,7 @@ describe('createTicket automatic flow', () => {
   // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { TicketsService } = require('../src/modules/tickets/tickets.service');
 
-  function build(policy: any) {
+  function build(policy: any, aiRouting?: any) {
     const created: any[] = [];
     const timeline: any[] = [];
     const prisma: any = {
@@ -102,7 +102,7 @@ describe('createTicket automatic flow', () => {
       ),
     };
     const assignment = { autoAssignTicket: jest.fn().mockResolvedValue({ outcome: 'QUEUED', departmentId: null }) };
-    const svc = new TicketsService(prisma, { record: jest.fn() }, { dispatchTicketCreated: jest.fn() }, assignment);
+    const svc = new TicketsService(prisma, { record: jest.fn() }, { dispatchTicketCreated: jest.fn() }, assignment, undefined, aiRouting);
     jest.spyOn(svc as any, 'generateTicketNumber').mockResolvedValue('KAL-1');
     return { svc, created, timeline };
   }
@@ -133,5 +133,43 @@ describe('createTicket automatic flow', () => {
     await svc.createTicket('t1', 'u1', { ...dto });
     expect(created[0].departmentId).toBeUndefined();
     expect(created[0].priority).toBe('MEDIUM');
+  });
+
+  it('records how sure the routing is', async () => {
+    const { svc, created } = build({ autoRouting: true });
+    await svc.createTicket('t1', 'u1', { ...dto });
+    expect(created[0]).toMatchObject({ routingMethod: 'KEYWORDS', routingConfidence: 80 });
+    const chosen = build({ autoRouting: true });
+    await chosen.svc.createTicket('t1', 'u1', { ...dto, departmentId: 'd-it' });
+    expect(chosen.created[0]).toMatchObject({ routingMethod: 'STAFF', routingConfidence: 100 });
+  });
+
+  it('asks the AI only when the rules are unsure, and saves its suggestion', async () => {
+    const ai = {
+      suggest: jest.fn().mockResolvedValue({
+        suggestion: { departmentId: 'd-elec', departmentName: 'Electrical', confidence: 90, reason: 'motor problem', language: 'Hinglish', provider: 'Gemini' },
+        trust: false,
+        error: null,
+        attempted: true,
+      }),
+    };
+    const { svc, created, timeline } = build({ autoRouting: true }, ai);
+    await svc.createTicket('t1', 'u1', { title: 'machine band ho gayi', description: 'motor garam ho raha hai', source: 'PORTAL' });
+    expect(ai.suggest).toHaveBeenCalledTimes(1);
+    expect(created[0]).toMatchObject({ departmentId: 'd-elec', routingMethod: 'AI', routingConfidence: 55 });
+    expect(created[0].aiRoutingSuggestion).toMatchObject({ departmentName: 'Electrical', used: true });
+    expect(timeline.find((e) => e.eventType === 'NOTE_ADDED').note).toContain('AI (Gemini, Hinglish) chose Electrical');
+
+    const sure = build({ autoRouting: true }, ai);
+    await sure.svc.createTicket('t1', 'u1', { ...dto });
+    expect(ai.suggest).toHaveBeenCalledTimes(1); // confident rules: no AI call
+  });
+
+  it('carries on without AI when it fails, and says why', async () => {
+    const ai = { suggest: jest.fn().mockResolvedValue({ suggestion: null, trust: false, error: 'AI did not answer in time', attempted: true }) };
+    const { svc, created, timeline } = build({ autoRouting: true }, ai);
+    await svc.createTicket('t1', 'u1', { title: 'hello', description: 'something odd', source: 'PORTAL' });
+    expect(created[0].departmentId).toBeUndefined();
+    expect(timeline.find((e) => e.eventType === 'NOTE_ADDED').note).toContain('AI routing skipped: AI did not answer in time');
   });
 });

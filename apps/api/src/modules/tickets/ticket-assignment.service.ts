@@ -12,7 +12,7 @@ import { SystemRole } from '@kalpak/types';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { pickAssignee } from './assignment-engine';
+import { rankAssignees, RankedAssignee } from './assignment-engine';
 import { TicketAccessScope } from './ticket-access';
 import { countOpenTicketsByUser } from './ticket-workload';
 import { decideHybrid, usesSkills } from './hybrid-assignment';
@@ -75,6 +75,8 @@ export class TicketAssignmentService {
           routingMethod: true,
           routingConfidence: true,
           assignmentHoldReason: true,
+          customerAssetId: true,
+          raisedForCustomerId: true,
           product: { select: { name: true } },
           customerAsset: { select: { product: { select: { name: true } } } },
         },
@@ -138,9 +140,11 @@ export class TicketAssignmentService {
       return { outcome: 'QUEUED', departmentId, reason };
     }
 
-    const note = pick.matchedSkill
-      ? `Auto-assigned (skill "${pick.matchedSkill}", ${pick.openTickets} open tickets)`
-      : `Auto-assigned to least busy available employee (${pick.openTickets} open tickets)`;
+    const note = pick.previous
+      ? `Auto-assigned to the technician who served this customer/machine before (${pick.reason})`
+      : pick.matchedSkill
+        ? `Auto-assigned (skill "${pick.matchedSkill}", ${pick.openTickets} open tickets)`
+        : `Auto-assigned to least busy available employee (${pick.openTickets} open tickets)`;
     const ok = await this.applyAssignment({
       tenantId,
       ticketId,
@@ -202,15 +206,18 @@ export class TicketAssignmentService {
   async findBestAssignee(
     tenantId: string,
     ticket: {
+      id?: string;
       title: string;
       category: string | null;
+      customerAssetId?: string | null;
+      raisedForCustomerId?: string | null;
       product: { name: string } | null;
       customerAsset: { product: { name: string } | null } | null;
     },
     departmentId: string,
-    policy: { maxOpenTicketsPerAgent?: number | null; assignmentStrategy?: string | null } | null,
+    policy: { maxOpenTicketsPerAgent?: number | null; assignmentStrategy?: string | null; preferPreviousTechnician?: boolean | null } | null,
     excludeUserIds: string[],
-  ) {
+  ): Promise<{ pick: RankedAssignee | null; ranked: RankedAssignee[]; candidateCount: number }> {
     const department = await this.prisma.department.findFirst({
       where: { id: departmentId, tenantId, deletedAt: null },
       select: { headUserId: true },
@@ -232,23 +239,56 @@ export class TicketAssignmentService {
       select: { userId: true, skills: true, maxOpenTickets: true, lastAssignedAt: true },
     });
 
-    const openTickets = await countOpenTicketsByUser(
-      this.prisma,
-      tenantId,
-      profiles.map((p) => p.userId),
-    );
+    const [openTickets, previousUserIds] = await Promise.all([
+      countOpenTicketsByUser(this.prisma, tenantId, profiles.map((p) => p.userId)),
+      policy?.preferPreviousTechnician === false || profiles.length === 0
+        ? Promise.resolve([] as string[])
+        : this.previousTechnicians(tenantId, ticket),
+    ]);
     const ticketText = [ticket.category, ticket.product?.name, ticket.customerAsset?.product?.name, ticket.title]
       .filter(Boolean)
       .join(' ');
 
-    const pick = pickAssignee({
+    const ranked = rankAssignees({
       candidates: profiles,
       openTickets,
       defaultCapacity: policy?.maxOpenTicketsPerAgent ?? 10,
       ticketText,
       useSkills: usesSkills(policy?.assignmentStrategy),
+      previousUserIds,
     });
-    return { pick, candidateCount: profiles.length };
+    return { pick: ranked[0] ?? null, ranked, candidateCount: profiles.length };
+  }
+
+  /** Who served the same machine (first) or the same customer before, most recent first. */
+  private async previousTechnicians(
+    tenantId: string,
+    ticket: { id?: string; customerAssetId?: string | null; raisedForCustomerId?: string | null },
+  ): Promise<string[]> {
+    const or: any[] = [];
+    if (ticket.customerAssetId) or.push({ customerAssetId: ticket.customerAssetId });
+    if (ticket.raisedForCustomerId) or.push({ raisedForCustomerId: ticket.raisedForCustomerId });
+    if (or.length === 0) return [];
+    try {
+      const rows = await this.prisma.serviceTicket.findMany({
+        where: {
+          tenantId,
+          deletedAt: null,
+          assignedToUserId: { not: null },
+          createdAt: { gte: new Date(Date.now() - 365 * 86_400_000) },
+          ...(ticket.id && { id: { not: ticket.id } }),
+          OR: or,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+        select: { assignedToUserId: true, customerAssetId: true },
+      });
+      const sameMachine = rows.filter((r) => ticket.customerAssetId && r.customerAssetId === ticket.customerAssetId);
+      const ids = [...sameMachine, ...rows].map((r) => r.assignedToUserId!).filter(Boolean);
+      return [...new Set(ids)];
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -274,6 +314,8 @@ export class TicketAssignmentService {
           assignedToUserId: true,
           acceptedAt: true,
           ticketNumber: true,
+          customerAssetId: true,
+          raisedForCustomerId: true,
           product: { select: { name: true } },
           customerAsset: { select: { product: { select: { name: true } } } },
         },
@@ -802,7 +844,7 @@ export class TicketAssignmentService {
     const [ticket, dept] = await Promise.all([
       this.prisma.serviceTicket.findFirst({
         where: { id: ticketId, tenantId, deletedAt: null },
-        select: { departmentId: true, assignedToUserId: true, status: true },
+        select: { departmentId: true, assignedToUserId: true, status: true, routingMethod: true, title: true, description: true },
       }),
       this.prisma.department.findFirst({ where: { id: departmentId, tenantId, deletedAt: null }, select: { id: true, name: true } }),
     ]);
@@ -846,6 +888,27 @@ export class TicketAssignmentService {
           },
         }),
       ]);
+    }
+
+    // Learning from corrections: an automatically routed ticket was moved by a person
+    if (ticket.routingMethod && ticket.routingMethod !== 'STAFF') {
+      await this.prisma.routingCorrection
+        .createMany({
+          data: [
+            {
+              tenantId,
+              ticketId,
+              fromDepartmentId: ticket.departmentId,
+              toDepartmentId: departmentId,
+              fromMethod: ticket.routingMethod,
+              text: `${ticket.title}
+${ticket.description ?? ''}`.slice(0, 1200),
+              actorUserId,
+            },
+          ],
+          skipDuplicates: true,
+        })
+        .catch((err: unknown) => this.logger.warn(`Could not record routing correction for ${ticketId}: ${err}`));
     }
 
     // A person chose this department: hybrid trusts it fully

@@ -94,6 +94,21 @@ export class UpdateTenantPolicyDto {
   @IsBoolean()
   hybridHoldReopened?: boolean;
 
+  /** Prefer the technician who last served the same machine/customer */
+  @IsOptional()
+  @IsBoolean()
+  preferPreviousTechnician?: boolean;
+
+  /** AI fallback for routing when the rules are unsure (uses the chatbot's AI key) */
+  @IsOptional()
+  @IsBoolean()
+  aiRoutingEnabled?: boolean;
+
+  /** Let a very confident AI answer auto-assign in hybrid mode (otherwise suggestion only) */
+  @IsOptional()
+  @IsBoolean()
+  aiRoutingTrust?: boolean;
+
   /** Off = overdue tickets only remind the assignee (no department head / admin escalation) */
   @IsOptional()
   @IsBoolean()

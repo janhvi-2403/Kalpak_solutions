@@ -5,9 +5,14 @@
  * ServiceNow Advanced Work Assignment:
  *   1. only available employees with spare capacity are eligible
  *   2. (skills mode) prefer employees whose skills match the ticket; if nobody matches, use everyone
- *   3. fewest open tickets wins
- *   4. tie -> whoever has waited longest since their last assignment (fair rotation)
+ *   3. (optional) the technician who last served this machine/customer, if not much busier
+ *      than the least busy one (continuity, like Zendesk/ServiceNow "sticky" assignment)
+ *   4. fewest open tickets wins
+ *   5. tie -> whoever has waited longest since their last assignment (fair rotation)
  */
+
+/** The previous technician is preferred while they have at most this many more open tickets. */
+export const PREVIOUS_TECH_SLACK = 2;
 export interface AssignmentCandidate {
   userId: string;
   skills: string[];
@@ -23,12 +28,21 @@ export interface AssignmentPickInput {
   /** Text describing the ticket (category, product, title) used for skill matching. */
   ticketText: string;
   useSkills: boolean;
+  /** Who served this machine/customer before, most recent first */
+  previousUserIds?: string[];
 }
 
 export interface AssignmentPick {
   userId: string;
   matchedSkill: string | null;
   openTickets: number;
+  /** Chosen because they served this machine/customer before */
+  previous?: boolean;
+}
+
+export interface RankedAssignee extends AssignmentPick {
+  /** Plain-language reason, e.g. 'skill "PLC" · 2 open tickets' */
+  reason: string;
 }
 
 /** Whole-word, case-insensitive match of a skill tag inside the ticket text. */
@@ -39,12 +53,11 @@ export function skillMatches(skill: string, ticketText: string): boolean {
   return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(ticketText.toLowerCase());
 }
 
-export function pickAssignee(input: AssignmentPickInput): AssignmentPick | null {
-  const withSpareCapacity = input.candidates.filter((c) => {
-    const cap = c.maxOpenTickets ?? input.defaultCapacity;
-    return (input.openTickets.get(c.userId) ?? 0) < cap;
-  });
-  if (withSpareCapacity.length === 0) return null;
+/** Every eligible employee, best first (the first one is who automatic assignment picks). */
+export function rankAssignees(input: AssignmentPickInput): RankedAssignee[] {
+  const load = (id: string) => input.openTickets.get(id) ?? 0;
+  const withSpareCapacity = input.candidates.filter((c) => load(c.userId) < (c.maxOpenTickets ?? input.defaultCapacity));
+  if (withSpareCapacity.length === 0) return [];
 
   let pool = withSpareCapacity.map((c) => ({
     candidate: c,
@@ -56,8 +69,7 @@ export function pickAssignee(input: AssignmentPickInput): AssignmentPick | null 
   }
 
   pool.sort((a, b) => {
-    const loadDiff =
-      (input.openTickets.get(a.candidate.userId) ?? 0) - (input.openTickets.get(b.candidate.userId) ?? 0);
+    const loadDiff = load(a.candidate.userId) - load(b.candidate.userId);
     if (loadDiff !== 0) return loadDiff;
     const aTime = a.candidate.lastAssignedAt?.getTime() ?? 0; // never assigned = waited longest
     const bTime = b.candidate.lastAssignedAt?.getTime() ?? 0;
@@ -65,10 +77,34 @@ export function pickAssignee(input: AssignmentPickInput): AssignmentPick | null 
     return a.candidate.userId.localeCompare(b.candidate.userId); // deterministic
   });
 
-  const best = pool[0]!;
-  return {
-    userId: best.candidate.userId,
-    matchedSkill: best.matchedSkill,
-    openTickets: input.openTickets.get(best.candidate.userId) ?? 0,
-  };
+  // Continuity: the person who served this machine/customer before goes first, if free enough.
+  // They may come from outside the skill-matched pool (they have fixed this very machine).
+  let previousId: string | null = null;
+  const minLoad = pool.length > 0 ? load(pool[0]!.candidate.userId) : 0;
+  for (const id of input.previousUserIds ?? []) {
+    const c = withSpareCapacity.find((x) => x.userId === id);
+    if (c && load(id) <= minLoad + PREVIOUS_TECH_SLACK) {
+      previousId = id;
+      if (!pool.some((p) => p.candidate.userId === id)) pool.push({ candidate: c, matchedSkill: null });
+      pool.sort((a, b) => (a.candidate.userId === id ? -1 : b.candidate.userId === id ? 1 : 0));
+      break;
+    }
+  }
+
+  return pool.map((p) => {
+    const open = load(p.candidate.userId);
+    const previous = p.candidate.userId === previousId;
+    const parts = [
+      previous ? 'served this customer/machine before' : null,
+      p.matchedSkill ? `skill "${p.matchedSkill}"` : null,
+      `${open} open ticket${open === 1 ? '' : 's'}`,
+    ].filter(Boolean);
+    return { userId: p.candidate.userId, matchedSkill: p.matchedSkill, openTickets: open, previous, reason: parts.join(' · ') };
+  });
+}
+
+export function pickAssignee(input: AssignmentPickInput): AssignmentPick | null {
+  const best = rankAssignees(input)[0];
+  if (!best) return null;
+  return { userId: best.userId, matchedSkill: best.matchedSkill, openTickets: best.openTickets, ...(best.previous && { previous: true }) };
 }

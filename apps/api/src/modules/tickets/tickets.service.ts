@@ -26,6 +26,7 @@ import { createFeedbackToken } from './ticket-feedback-token';
 import { isChatOnline } from './ticket-chat-token';
 import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
 import { classifyTicket, loadRoutingData } from './ticket-classifier';
+import { AI_ROUTING_BELOW, AiRoutingService, combineWithAi } from './ai-routing';
 import { createRatingToken, RATING_LINK_TTL_MS } from './ticket-rating-token';
 
 export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT' | 'WHATSAPP';
@@ -116,6 +117,7 @@ export class TicketsService {
     private readonly notificationsService: NotificationsService,
     private readonly assignmentService: TicketAssignmentService,
     @Optional() private readonly entitlements?: EntitlementsService,
+    @Optional() private readonly aiRouting?: AiRoutingService,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -276,6 +278,31 @@ export class TicketsService {
         this.logger.warn(`Ticket classification failed for tenant ${tenantId}: ${err}`);
       }
     }
+    // AI fallback (only when the rules are unsure, and only with the company's own AI key)
+    let aiRoutingSuggestion: Record<string, unknown> | null = null;
+    if ((policy?.autoRouting ?? true) && this.aiRouting && routingMethod !== 'STAFF' && (routingConfidence ?? 0) < AI_ROUTING_BELOW) {
+      try {
+        const { departments, products } = await loadRoutingData(this.prisma as any, tenantId);
+        const ai = await this.aiRouting.suggest(tenantId, `${dto.title}
+${dto.description ?? ''}`, departments, products);
+        if (ai.suggestion) {
+          const combined = combineWithAi(
+            { departmentId: departmentId ?? null, method: routingMethod, confidence: routingConfidence },
+            ai.suggestion,
+            ai.trust,
+          );
+          departmentId = combined.departmentId ?? undefined;
+          routingMethod = combined.method;
+          routingConfidence = combined.confidence;
+          aiRoutingSuggestion = { ...ai.suggestion, used: combined.departmentId === ai.suggestion.departmentId };
+          autoNotes.push(`${combined.note} (confidence ${routingConfidence}%).`);
+        } else if (ai.attempted && ai.error) {
+          autoNotes.push(`AI routing skipped: ${ai.error}.`);
+        }
+      } catch (err) {
+        this.logger.warn(`AI routing failed for tenant ${tenantId}: ${err}`);
+      }
+    }
     priority = priority ?? 'MEDIUM';
 
     // Deadline depends on priority (company SLA settings), e.g. Critical 4h, Low 5 days
@@ -302,6 +329,7 @@ export class TicketsService {
           source: dto.source || 'PORTAL',
           routingMethod,
           routingConfidence,
+          ...(aiRoutingSuggestion && { aiRoutingSuggestion: aiRoutingSuggestion as any }),
           raisedByUserId: (actorUserId && actorUserId.length > 0) ? actorUserId : null,
           raisedForCustomerId: dto.raisedForCustomerId,
           customerBranchId: dto.customerBranchId,

@@ -17,7 +17,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { TicketsService } from './tickets.service';
 import {
@@ -44,6 +44,15 @@ import { TicketAutomationService } from './ticket-automation.service';
 import { TicketRoutingPreviewService } from './ticket-routing-preview.service';
 import { SendChatMessageDto, UPLOAD_OPTIONS } from './ticket-chat.controller';
 import { sendAttachment, UploadedFileLike } from './ticket-attachments.service';
+
+class KeywordSuggestionDto {
+  @IsUUID()
+  departmentId!: string;
+
+  @IsString()
+  @MaxLength(60)
+  keyword!: string;
+}
 
 class RoutingPreviewDto {
   @IsString()
@@ -132,6 +141,29 @@ export class TicketsController {
   @ApiOperation({ summary: 'Dry run: department, priority, deadline and assignee for a sample complaint (nothing is saved)' })
   async routingPreviewRun(@CurrentTenant() tenantCtx: TenantContext, @Body() dto: RoutingPreviewDto) {
     return this.routingPreview.preview(tenantCtx.tenantId, dto.text);
+  }
+
+  @Get('routing/keyword-suggestions')
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'Keywords to add, learned from tickets people moved to another department' })
+  async keywordSuggestions(@CurrentTenant() tenantCtx: TenantContext) {
+    return this.routingPreview.keywordSuggestions(tenantCtx.tenantId);
+  }
+
+  @Post('routing/keyword-suggestions/accept')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'Add a suggested keyword to its department' })
+  async acceptKeyword(@CurrentTenant() tenantCtx: TenantContext, @Body() dto: KeywordSuggestionDto) {
+    return this.routingPreview.acceptKeyword(tenantCtx.tenantId, dto.departmentId, dto.keyword);
+  }
+
+  @Post('routing/keyword-suggestions/dismiss')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'Stop suggesting a keyword for a department' })
+  async dismissKeyword(@CurrentTenant() tenantCtx: TenantContext, @Body() dto: KeywordSuggestionDto) {
+    return this.routingPreview.dismissKeyword(tenantCtx.tenantId, dto.departmentId, dto.keyword);
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -254,6 +286,15 @@ export class TicketsController {
   // ─────────────────────────────────────────────────────────────────────────
   // GET /api/v1/tickets/:id/assignees — who this user may (re)assign the ticket to
   // ─────────────────────────────────────────────────────────────────────────
+  @Get(':id/suggestions')
+  @RequirePermissions(PermissionCode.TICKET_ASSIGN)
+  @ApiOperation({ summary: 'Suggested technicians and departments for this ticket, with reasons' })
+  async ticketSuggestions(@CurrentTenant() tenantCtx: TenantContext, @Param('id') id: string) {
+    const scope = await this.scopeFor(tenantCtx);
+    await this.ticketsService.assertTicketAccess(tenantCtx.tenantId, id, scope);
+    return this.routingPreview.ticketSuggestions(tenantCtx.tenantId, id);
+  }
+
   @Get(':id/assignees')
   @RequirePermissions(PermissionCode.TICKET_ASSIGN)
   @ApiOperation({ summary: 'Staff this ticket can be assigned to, with workload and availability' })

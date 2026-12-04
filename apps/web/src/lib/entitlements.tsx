@@ -14,7 +14,8 @@ export type FeatureKey =
   | 'customSla'
   | 'bulkImportExport'
   | 'chatbot'
-  | 'aiChatbot';
+  | 'aiChatbot'
+  | 'aiRouting';
 
 export interface FeatureCatalogItem {
   key: FeatureKey;

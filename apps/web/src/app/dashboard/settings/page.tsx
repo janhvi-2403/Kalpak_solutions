@@ -73,6 +73,9 @@ interface TenantPolicy {
   hybridCriticalMode?: string;
   hybridHoldContract?: boolean;
   hybridHoldReopened?: boolean;
+  preferPreviousTechnician?: boolean;
+  aiRoutingEnabled?: boolean;
+  aiRoutingTrust?: boolean;
 }
 
 export default function SettingsPage() {
@@ -114,6 +117,9 @@ export default function SettingsPage() {
   const [hybridCriticalMode, setHybridCriticalMode] = useState('AUTO_NOTIFY_HEAD');
   const [hybridHoldContract, setHybridHoldContract] = useState(false);
   const [hybridHoldReopened, setHybridHoldReopened] = useState(true);
+  const [preferPreviousTechnician, setPreferPreviousTechnician] = useState(true);
+  const [aiRoutingEnabled, setAiRoutingEnabled] = useState(false);
+  const [aiRoutingTrust, setAiRoutingTrust] = useState(false);
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
 
   // MFA / 2FA State
@@ -163,6 +169,9 @@ export default function SettingsPage() {
       setHybridCriticalMode(data.hybridCriticalMode ?? 'AUTO_NOTIFY_HEAD');
       setHybridHoldContract(data.hybridHoldContract ?? false);
       setHybridHoldReopened(data.hybridHoldReopened ?? true);
+      setPreferPreviousTechnician(data.preferPreviousTechnician ?? true);
+      setAiRoutingEnabled(data.aiRoutingEnabled ?? false);
+      setAiRoutingTrust(data.aiRoutingTrust ?? false);
       const depts = await apiClient<{ id: string; name: string }[]>('/departments').catch(() => []);
       setDepartments(Array.isArray(depts) ? depts : []);
     } catch (err) {
@@ -321,6 +330,9 @@ export default function SettingsPage() {
           hybridCriticalMode,
           hybridHoldContract,
           hybridHoldReopened,
+          preferPreviousTechnician,
+          aiRoutingEnabled,
+          aiRoutingTrust,
         }),
       });
 
@@ -676,6 +688,64 @@ export default function SettingsPage() {
                   </p>
                 </div>
               )}
+
+              <label className="flex items-start gap-2 text-sm text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={preferPreviousTechnician}
+                  onChange={(e) => setPreferPreviousTechnician(e.target.checked)}
+                  className="mt-0.5 accent-indigo-600"
+                />
+                <span>
+                  <span className="font-medium">Prefer the technician who served this customer before</span>
+                  <span className="block text-xs text-slate-500">
+                    Automatic modes give a repeat call (same machine first, then same customer) to the technician who
+                    handled it last year, if they are available and have at most 2 more open tickets than the least busy.
+                  </span>
+                </span>
+              </label>
+
+              <div className="rounded-xl border border-violet-100 bg-violet-50/40 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-sm font-semibold text-slate-900">AI help for unclear tickets</p>
+                  {!can('aiRouting') && <UpgradeBadge plan={planFor('aiRouting')} />}
+                </div>
+                <label className="flex items-start gap-2 text-sm text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={aiRoutingEnabled}
+                    disabled={lockedUnlessCurrent(can('aiRouting'), policy?.aiRoutingEnabled === true)}
+                    onChange={(e) => setAiRoutingEnabled(e.target.checked)}
+                    className="mt-0.5 accent-violet-600"
+                  />
+                  <span>
+                    <span className="font-medium">Ask AI when the rules are unsure (below 50%)</span>
+                    <span className="block text-xs text-slate-500">
+                      Uses your own free AI key saved on the <a href="/dashboard/chatbot" className="text-violet-700 font-semibold underline">Chatbot</a> page
+                      (Google Gemini or Groq). Understands Hindi, Marathi and Hinglish (&ldquo;machine band ho gayi&rdquo;).
+                      The ticket text is sent to that AI provider. If the AI is slow, out of free quota or the key is
+                      missing, tickets are routed without it.
+                    </span>
+                  </span>
+                </label>
+                {aiRoutingEnabled && (
+                  <label className="flex items-start gap-2 text-sm text-slate-800 pl-6">
+                    <input
+                      type="checkbox"
+                      checked={aiRoutingTrust}
+                      onChange={(e) => setAiRoutingTrust(e.target.checked)}
+                      className="mt-0.5 accent-violet-600"
+                    />
+                    <span>
+                      <span className="font-medium">Trust a very sure AI answer</span>
+                      <span className="block text-xs text-slate-500">
+                        Off (recommended): the AI only suggests, and the head decides. On: when the AI is at least 80%
+                        sure, its department counts as 75% sure, so Hybrid can assign it automatically.
+                      </span>
+                    </span>
+                  </label>
+                )}
+              </div>
 
               <Select
                 id="default-dept"

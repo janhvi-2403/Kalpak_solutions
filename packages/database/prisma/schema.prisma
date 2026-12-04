@@ -52,6 +52,7 @@ model Tenant {
   ticketTimeline          TicketTimeline[]
   ticketAttachments       TicketAttachment[]
   cannedReplies           CannedReply[]
+  routingCorrections      RoutingCorrection[]
   platformSupportRequests PlatformSupportRequest[]
   whatsappConnection      WhatsAppConnection?
   chatbotSettings         ChatbotSettings?
@@ -311,6 +312,14 @@ model TenantPolicy {
   hybridHoldContract       Boolean          @default(false) @map("hybrid_hold_contract")
   /// Hybrid: tickets reopened twice or more go to the head
   hybridHoldReopened       Boolean          @default(true) @map("hybrid_hold_reopened")
+  /// Prefer the technician who last served the same machine/customer (if free and not much busier)
+  preferPreviousTechnician Boolean          @default(true) @map("prefer_previous_technician")
+  /// AI fallback for routing when the rules are unsure (company's own chatbot AI key)
+  aiRoutingEnabled         Boolean          @default(false) @map("ai_routing_enabled")
+  /// Trust a confident AI answer enough to auto-assign in hybrid mode (otherwise suggestion only)
+  aiRoutingTrust           Boolean          @default(false) @map("ai_routing_trust")
+  /// Keyword suggestions an admin dismissed, as "departmentId:keyword"
+  dismissedKeywordSuggestions String[]      @default([]) @map("dismissed_keyword_suggestions")
   defaultDepartmentId   String?             @map("default_department_id") @db.Uuid
   subscriptionStartsAt  DateTime            @default(now()) @map("subscription_starts_at") @db.Timestamptz(6)
   subscriptionEndsAt    DateTime?           @map("subscription_ends_at") @db.Timestamptz(6)
@@ -649,6 +658,8 @@ model ServiceTicket {
   routingConfidence   Int?                           @map("routing_confidence")
   /// Hybrid: why the ticket was left for the department head instead of auto-assigned
   assignmentHoldReason String?                       @map("assignment_hold_reason") @db.VarChar(500)
+  /// AI routing suggestion: {departmentId, departmentName, confidence, reason, language, provider}
+  aiRoutingSuggestion Json?                          @map("ai_routing_suggestion")
   emailMessages       EmailMessage[]
   inboundEmails       InboundEmail[]
   assignedTo          User?                          @relation("TicketAssignedTo", fields: [assignedToUserId], references: [id])
@@ -1716,4 +1727,25 @@ model ChatbotConversation {
 
   @@index([tenantId, updatedAt], map: "idx_chatbot_conversations_tenant")
   @@map("chatbot_conversations")
+}
+
+/// A person moved an automatically routed ticket to another department. Used to suggest new
+/// department keywords (learning from corrections).
+model RoutingCorrection {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  ticketId         String   @map("ticket_id") @db.Uuid
+  fromDepartmentId String?  @map("from_department_id") @db.Uuid
+  toDepartmentId   String   @map("to_department_id") @db.Uuid
+  /// How the wrong department had been chosen (KEYWORD, BUILT_IN, DEFAULT, AI ...)
+  fromMethod       String?  @map("from_method") @db.VarChar(20)
+  /// Ticket title and start of the description, for keyword mining
+  text             String   @db.VarChar(1200)
+  actorUserId      String?  @map("actor_user_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant           Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, ticketId, toDepartmentId], map: "uq_routing_corrections_ticket_to")
+  @@index([tenantId, createdAt], map: "idx_routing_corrections_tenant_created")
+  @@map("routing_corrections")
 }

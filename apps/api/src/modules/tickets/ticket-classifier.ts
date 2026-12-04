@@ -212,6 +212,57 @@ export function classifyTicket(
   return result(undefined, '', []);
 }
 
+export interface DepartmentCandidate {
+  departmentId: string;
+  departmentName: string;
+  method: RoutingMethod;
+  confidence: number;
+  reason: string;
+}
+
+/**
+ * Every department with any evidence for this ticket, strongest first (used to suggest other
+ * departments to the head). Same evidence and confidence as classifyTicket.
+ */
+export function rankDepartments(
+  input: ClassifyInput,
+  departments: RoutingDepartment[],
+  products: RoutingProduct[],
+): DepartmentCandidate[] {
+  const n = normalize(`${input.title ?? ''} ${input.description ?? ''}`);
+  const best = new Map<string, DepartmentCandidate>();
+  const offer = (dept: RoutingDepartment | undefined, method: RoutingMethod, reason: string) => {
+    if (!dept) return;
+    const confidence = ROUTING_CONFIDENCE[method];
+    const cur = best.get(dept.id);
+    if (!cur || confidence > cur.confidence) best.set(dept.id, { departmentId: dept.id, departmentName: dept.name, method, confidence, reason });
+  };
+  const byId = new Map(departments.map((d) => [d.id, d]));
+
+  if (input.productId) {
+    const product = products.find((p) => p.id === input.productId);
+    if (product?.departmentId) offer(byId.get(product.departmentId), 'PRODUCT', `product "${product.name}" belongs here`);
+  }
+  for (const p of products) {
+    if (!p.departmentId) continue;
+    const hit = [p.modelNumber, p.name].find((term) => term && term.trim().length >= 3 && containsTerm(n, term));
+    if (hit) offer(byId.get(p.departmentId), 'MODEL', `mentions product "${hit}"`);
+  }
+  for (const d of departments) {
+    const hits = (d.routingKeywords ?? []).filter((k) => containsTerm(n, k));
+    if (hits.length > 0) offer(d, hits.length >= 2 ? 'KEYWORDS' : 'KEYWORD', `keywords: ${hits.join(', ')}`);
+    if (d.name.trim().length >= 3 && containsTerm(n, d.name)) offer(d, 'NAME', `mentions "${d.name}"`);
+  }
+  for (const rule of BUILT_IN_RULES) {
+    const hits = rule.keywords.filter((k) => containsTerm(n, k));
+    if (hits.length === 0) continue;
+    for (const d of departments.filter((x) => rule.codes.includes(x.code.trim().toUpperCase()))) {
+      offer(d, 'BUILT_IN', `${rule.category}: ${hits.join(', ')}`);
+    }
+  }
+  return [...best.values()].sort((a, b) => b.confidence - a.confidence);
+}
+
 /** Loads what the classifier needs for one company (active departments and products). */
 export async function loadRoutingData(
   prisma: {

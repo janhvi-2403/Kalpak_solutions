@@ -28,6 +28,7 @@ import {
 import { WorkOrdersSection } from '@/features/tickets/components/work-orders-section';
 import { TicketPartsSection } from '@/features/tickets/components/ticket-parts-section';
 import { TicketTriagePanel } from '@/features/tickets/components/ticket-triage-panel';
+import { AssignmentSuggestionsPanel } from '@/features/tickets/components/assignment-suggestions-panel';
 import { TicketCustomerChat, loadStaffAttachment } from '@/features/tickets/components/ticket-customer-chat';
 import { checkChatFile, CHAT_FILE_EXTENSIONS } from '@/components/ticket-chat/ticket-chat';
 import { useAuth } from '@/lib/auth-context';
@@ -661,6 +662,15 @@ export default function TicketDetailPage() {
                 )}
               </div>
             </div>
+
+            {canTriage && !['CLOSED', 'CANCELLED', 'RESOLVED'].includes(ticket.status) && (
+              <AssignmentSuggestionsPanel
+                ticketId={ticket.id}
+                assignedToUserId={ticket.assignedTo?.id ?? null}
+                departmentId={ticket.department?.id ?? null}
+                onChanged={fetchTicket}
+              />
+            )}
 
             {canTriage && (
               <TicketTriagePanel

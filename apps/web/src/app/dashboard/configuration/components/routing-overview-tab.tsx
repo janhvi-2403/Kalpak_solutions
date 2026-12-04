@@ -16,6 +16,7 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { Button, Card, CardHeader, CardTitle, CardContent } from '@/components/ui';
+import { Lightbulb, Check, X, Bot } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 
 interface DeadlineRow {
@@ -34,6 +35,8 @@ interface RoutingOverview {
   acceptTimeoutMinutes: number;
   defaultDepartmentName: string | null;
   escalationEnabled: boolean;
+  preferPreviousTechnician: boolean;
+  ai: { enabled: boolean; trust: boolean; reason: string | null; provider: string | null };
   hybrid: { minConfidence: number; criticalMode: 'AUTO' | 'AUTO_NOTIFY_HEAD' | 'HEAD'; holdContract: boolean; holdReopened: boolean };
   deadlines: DeadlineRow[];
   departments: Array<{
@@ -55,6 +58,7 @@ interface PreviewResult {
   methodLabel: string | null;
   confidence: number;
   decision: 'AUTO' | 'HEAD' | 'NONE';
+  ai: { suggestion: { departmentName: string; confidence: number; reason: string; language: string | null; provider: string } | null; note: string | null; error: string | null } | null;
   priority: DeadlineRow['priority'];
   priorityReason: string;
   deadlineHours: number;
@@ -91,7 +95,12 @@ const confidenceStyle = (c: number) =>
 const hrs = (h: number | null) => (h === null ? 'off' : h < 1 ? `${Math.round(h * 60)} min` : `${h} h`);
 const title = (p: string) => p.charAt(0) + p.slice(1).toLowerCase();
 
-const EXAMPLES = ['VFD-200 tripping again, line stopped', 'Laptop cannot connect to wifi', 'Please send a quotation for spares'];
+const EXAMPLES = ['Laptop cannot connect to wifi', 'Please send a quotation for spares', 'machine band ho gayi, motor garam hai'];
+
+interface KeywordSuggestions {
+  corrections: number;
+  suggestions: Array<{ departmentId: string; departmentName: string; keyword: string; tickets: number; alsoKeywordOf: string | null }>;
+}
 
 export function RoutingOverviewTab() {
   const [data, setData] = useState<RoutingOverview | null>(null);
@@ -100,6 +109,29 @@ export function RoutingOverviewTab() {
   const [testing, setTesting] = useState(false);
   const [result, setResult] = useState<PreviewResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+  const [kw, setKw] = useState<KeywordSuggestions | null>(null);
+  const [kwBusy, setKwBusy] = useState<string | null>(null);
+
+  const loadKeywords = useCallback(async () => {
+    try {
+      setKw(await apiClient<KeywordSuggestions>('/tickets/routing/keyword-suggestions'));
+    } catch {
+      setKw(null);
+    }
+  }, []);
+
+  const actOnKeyword = async (action: 'accept' | 'dismiss', departmentId: string, keyword: string) => {
+    setKwBusy(`${departmentId}:${keyword}`);
+    try {
+      await apiClient(`/tickets/routing/keyword-suggestions/${action}`, {
+        method: 'POST',
+        body: JSON.stringify({ departmentId, keyword }),
+      });
+      await Promise.all([loadKeywords(), action === 'accept' ? load() : Promise.resolve()]);
+    } finally {
+      setKwBusy(null);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -112,7 +144,8 @@ export function RoutingOverviewTab() {
 
   useEffect(() => {
     void load();
-  }, [load]);
+    void loadKeywords();
+  }, [load, loadKeywords]);
 
   const runTest = async (sample?: string) => {
     const value = (sample ?? text).trim();
@@ -244,6 +277,12 @@ export function RoutingOverviewTab() {
                 </span>
                 <p className="text-xs text-slate-500 mt-1">{result.assignmentNote}</p>
               </div>
+              {result.ai && (
+                <div className="md:col-span-3 rounded-xl border border-violet-200 bg-violet-50/50 p-3 text-xs text-violet-900 flex items-start gap-2">
+                  <Bot className="w-4 h-4 shrink-0" />
+                  <span>{result.ai.note ?? `AI skipped: ${result.ai.error}`}</span>
+                </div>
+              )}
             </div>
           )}
         </CardContent>
@@ -266,6 +305,18 @@ export function RoutingOverviewTab() {
             <Info label="Default department (when nothing matches)" value={data.defaultDepartmentName ?? 'Not set — admins are alerted to route by hand'} />
             <Info label="Who assigns" value={STRATEGY_LABEL[data.strategy] ?? data.strategy} />
             <Info label="Limits" value={`Up to ${data.maxOpenTicketsPerAgent} open tickets per technician; reassigned if not accepted in ${data.acceptTimeoutMinutes} min`} />
+            <Info
+              label="Repeat customers"
+              value={data.preferPreviousTechnician ? 'Prefer the technician who served the same machine or customer before' : 'Off — no preference'}
+            />
+            <Info
+              label="AI help for unclear tickets"
+              value={
+                data.ai.enabled
+                  ? `On — ${data.ai.provider === 'GROQ' ? 'Groq' : 'Gemini'}, asked when the rules are below 50% sure${data.ai.trust ? '; very sure answers are trusted' : '; suggestions only'}`
+                  : `Off — ${data.ai.reason ?? 'not set up'}`
+              }
+            />
           </div>
           {data.strategy === 'HYBRID' && (
             <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-100 text-xs text-emerald-900 space-y-1">
@@ -313,6 +364,53 @@ export function RoutingOverviewTab() {
         </CardContent>
       </Card>
 
+      {/* ── Learned keywords ── */}
+      <Card className="border border-slate-200/80 shadow-xs">
+        <CardHeader className="pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2">
+            <Lightbulb className="w-4 h-4 text-orange-600" />
+            <CardTitle className="text-sm font-bold">Keywords learned from corrections</CardTitle>
+          </div>
+          <p className="text-xs text-slate-500 mt-0.5">
+            When people move automatically routed tickets to another department, Kalpak looks for words those tickets
+            share. A word seen in 3 or more moved tickets is suggested here. Nothing changes until you add it.
+          </p>
+        </CardHeader>
+        <CardContent className="pt-4">
+          {!kw ? (
+            <p className="text-xs text-slate-400">Loading…</p>
+          ) : kw.suggestions.length === 0 ? (
+            <p className="text-xs text-slate-500">
+              No suggestions yet ({kw.corrections} corrected ticket{kw.corrections === 1 ? '' : 's'} in the last 6 months).
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {kw.suggestions.map((sg) => {
+                const id = `${sg.departmentId}:${sg.keyword}`;
+                return (
+                  <div key={id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                    <span>
+                      Add <strong className="px-1.5 py-0.5 rounded bg-orange-50 border border-orange-100 text-orange-800">{sg.keyword}</strong> to{' '}
+                      <strong>{sg.departmentName}</strong>
+                      <span className="text-slate-500"> — in {sg.tickets} tickets moved there</span>
+                      {sg.alsoKeywordOf && <span className="text-amber-700"> (also a keyword of {sg.alsoKeywordOf}; consider removing it there)</span>}
+                    </span>
+                    <span className="flex gap-1.5">
+                      <Button size="sm" disabled={kwBusy !== null} onClick={() => void actOnKeyword('accept', sg.departmentId, sg.keyword)}>
+                        <Check className="w-3 h-3 mr-1" /> Add
+                      </Button>
+                      <Button size="sm" variant="outline" disabled={kwBusy !== null} onClick={() => void actOnKeyword('dismiss', sg.departmentId, sg.keyword)}>
+                        <X className="w-3 h-3 mr-1" /> Dismiss
+                      </Button>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* ── How the department is chosen ── */}
       <Card className="border border-slate-200/80 shadow-xs">
         <CardHeader className="pb-3 border-b border-slate-100">
@@ -329,6 +427,7 @@ export function RoutingOverviewTab() {
             <li>The text contains a department’s keywords (most matches wins).</li>
             <li>The text names a department.</li>
             <li>Built-in words (IT, electrical, mechanical …) matched to a department with that code.</li>
+            <li>If still unsure (below 50%) and AI help is on: the company&rsquo;s AI suggests a department (also in Hindi, Marathi, Hinglish).</li>
             <li>Otherwise the default department.</li>
           </ol>
         </CardContent>
