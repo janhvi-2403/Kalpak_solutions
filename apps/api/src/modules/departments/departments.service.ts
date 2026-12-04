@@ -1,10 +1,12 @@
 import {
+  Optional,
   Injectable,
   NotFoundException,
   ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import {
   CreateDepartmentDto,
   UpdateDepartmentDto,
@@ -27,7 +29,8 @@ function cleanKeywords(list: string[] | undefined): string[] {
 export class DepartmentsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly auditService: AuditService
+    private readonly auditService: AuditService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
 
   async listDepartments(tenantId: string, query?: DepartmentQueryDto) {
@@ -366,6 +369,10 @@ export class DepartmentsService {
     if (existing) {
       throw new ConflictException(`Department code '${dto.code}' is already registered`);
     }
+
+    await this.entitlements?.requireWithinLimit(tenantId, 'maxDepartments', () =>
+      this.prisma.department.count({ where: { tenantId, deletedAt: null } }),
+    );
 
     const department = await this.prisma.department.create({
       data: {

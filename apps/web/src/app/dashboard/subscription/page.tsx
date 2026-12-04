@@ -27,6 +27,21 @@ import { loadEntitlements } from '@/lib/entitlements';
 
 const PLAN_RANK: Record<string, number> = { STARTER: 0, PROFESSIONAL: 1, ENTERPRISE: 2 };
 
+/**
+ * Same rule as the server: a plan that costs more per month is an upgrade (starts now); the same
+ * plan is a renewal; a cheaper plan (or one at the same price) starts when the current one ends.
+ */
+function comparePlan(
+  to: { plan: string; monthlyPrice: number },
+  from: { plan: string; monthlyPrice?: number } | undefined,
+): number {
+  if (!from || to.plan === from.plan) return to.plan === from?.plan ? 0 : 1;
+  if (typeof from.monthlyPrice === 'number' && to.monthlyPrice !== from.monthlyPrice) {
+    return Math.sign(to.monthlyPrice - from.monthlyPrice);
+  }
+  return (PLAN_RANK[to.plan] ?? 0) > (PLAN_RANK[from.plan] ?? 0) ? 1 : -1;
+}
+
 /** Server's price for a plan change (GET /payments/quote). */
 interface PlanQuote {
   plan: string;
@@ -68,7 +83,13 @@ interface CurrentPlanData {
   basePrice: number;
   taxAmount: number;
   currency: string;
+  /** Free trial: when it ends and days left (0 when not on a trial) */
+  trialEndsAt?: string | null;
+  trialDaysLeft?: number;
 }
+
+/** 9999 or more means the plan has no limit. */
+const limitText = (n: number) => (n >= 9999 ? 'Unlimited' : n.toLocaleString('en-IN'));
 
 interface PlanOption {
   plan: string;
@@ -372,6 +393,9 @@ export default function SubscriptionHubPage() {
   }
 
   const { currentPlan, usageAndLimits, billingHistory, subscriptionHistory, expiryNotification, availablePlans } = data;
+  const currentListed = availablePlans.find((x) => x.plan === currentPlan.plan);
+  const compareToCurrent = (p: { plan: string; monthlyPrice: number }) =>
+    comparePlan(p, { plan: currentPlan.plan, monthlyPrice: currentListed?.monthlyPrice });
   const isExpired = currentPlan.isExpired;
 
   // Format currency in Indian Rupees
@@ -521,7 +545,7 @@ export default function SubscriptionHubPage() {
                   variant={currentPlan.isActive ? 'success' : 'destructive'}
                   className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5"
                 >
-                  {currentPlan.status}
+                  {currentPlan.status === 'TRIAL_ENDED' ? 'TRIAL ENDED' : currentPlan.status === 'TRIAL' ? 'FREE TRIAL' : currentPlan.status}
                 </Badge>
               </div>
 
@@ -532,6 +556,18 @@ export default function SubscriptionHubPage() {
                 </span>
               </div>
             </div>
+
+            {currentPlan.status === 'TRIAL' && currentPlan.trialEndsAt && (
+              <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900">
+                <strong>Free trial:</strong> {currentPlan.trialDaysLeft ?? 0} day{currentPlan.trialDaysLeft === 1 ? '' : 's'} left
+                (ends {formatDate(currentPlan.trialEndsAt)}). Every feature is on; choose a plan before it ends to keep them.
+              </div>
+            )}
+            {currentPlan.status === 'TRIAL_ENDED' && (
+              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                <strong>Your free trial has ended.</strong> You are on the Starter features until you choose a plan. Nothing was deleted.
+              </div>
+            )}
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-5 border-b border-slate-100 text-xs">
               <div>
@@ -688,7 +724,7 @@ export default function SubscriptionHubPage() {
             <div className="flex items-baseline justify-between text-xs">
               <span className="text-slate-500 font-medium">Used / Allowed</span>
               <span className="font-extrabold text-slate-900 font-mono">
-                {usageAndLimits.employees.used} / {usageAndLimits.employees.allowed}
+                {usageAndLimits.employees.used} / {limitText(usageAndLimits.employees.allowed)}
               </span>
             </div>
 
@@ -736,7 +772,7 @@ export default function SubscriptionHubPage() {
             <div className="flex items-baseline justify-between text-xs">
               <span className="text-slate-500 font-medium">Used / Allowed</span>
               <span className="font-extrabold text-slate-900 font-mono">
-                {usageAndLimits.departments.used} / {usageAndLimits.departments.allowed}
+                {usageAndLimits.departments.used} / {limitText(usageAndLimits.departments.allowed)}
               </span>
             </div>
 
@@ -766,7 +802,7 @@ export default function SubscriptionHubPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Layers className="w-4 h-4 text-purple-600" />
-                <span className="text-xs font-bold text-slate-800">Service Tickets</span>
+                <span className="text-xs font-bold text-slate-800">Tickets this month</span>
               </div>
               <span
                 className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded ${
@@ -784,7 +820,7 @@ export default function SubscriptionHubPage() {
             <div className="flex items-baseline justify-between text-xs">
               <span className="text-slate-500 font-medium">Used / Allowed</span>
               <span className="font-extrabold text-slate-900 font-mono">
-                {usageAndLimits.tickets.used} / {usageAndLimits.tickets.allowed}
+                {usageAndLimits.tickets.used} / {limitText(usageAndLimits.tickets.allowed)}
               </span>
             </div>
 
@@ -1267,12 +1303,12 @@ export default function SubscriptionHubPage() {
             </div>
 
             {/* Plans */}
-            <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
+            <div className={`grid grid-cols-1 gap-5 ${availablePlans.length >= 4 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
               {availablePlans.map((p) => {
                 const annual = upgradeCycle === 'ANNUAL';
                 const price = annual ? p.annualTotalPrice : p.monthlyPrice;
                 const active = currentPlan.isActive;
-                const diff = active ? (PLAN_RANK[p.plan] ?? 0) - (PLAN_RANK[currentPlan.plan] ?? 0) : 1;
+                const diff = active ? compareToCurrent(p) : 1;
                 const sameCycle = currentPlan.billingCycle === upgradeCycle;
                 const name = String(p.planName || p.plan).replace(/\s*Plan$/i, '');
                 const action = !active

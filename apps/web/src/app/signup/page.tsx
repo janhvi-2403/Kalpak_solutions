@@ -160,6 +160,7 @@ function SignupContent() {
           fullName: fullName.trim(),
           email: email.trim().toLowerCase(),
           password,
+          plan: plan || undefined,
         }),
       });
 

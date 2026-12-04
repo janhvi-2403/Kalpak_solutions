@@ -4,8 +4,10 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  Optional,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { AuditService } from '../audit/audit.service';
 import {
   CreateTicketDto,
@@ -113,6 +115,7 @@ export class TicketsService {
     private readonly auditService: AuditService,
     private readonly notificationsService: NotificationsService,
     private readonly assignmentService: TicketAssignmentService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -156,6 +159,32 @@ export class TicketsService {
     }
   }
 
+  /**
+   * Monthly new-ticket limit of the company's plan. Emails and WhatsApp messages from customers
+   * always become tickets (a customer's request is never dropped); everything else is refused
+   * once the month's tickets are used up.
+   */
+  private async checkMonthlyTicketLimit(tenantId: string, dto: CreateTicketDto) {
+    if (!this.entitlements) return;
+    const source = String(dto.source ?? '').toUpperCase();
+    if (source.startsWith('EMAIL') || source === 'WHATSAPP') return;
+    const monthStart = new Date();
+    monthStart.setDate(1);
+    monthStart.setHours(0, 0, 0, 0);
+    try {
+      await this.entitlements.requireWithinLimit(tenantId, 'maxTicketsMonthly', () =>
+        this.prisma.serviceTicket.count({ where: { tenantId, createdAt: { gte: monthStart } } }),
+      );
+    } catch (err) {
+      if (dto.raisedBy === 'CUSTOMER') {
+        throw new ForbiddenException(
+          'New requests cannot be raised online right now. Please contact the support team by email or phone.',
+        );
+      }
+      throw err;
+    }
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   // Create ticket with policy-aware intake validation
   // ─────────────────────────────────────────────────────────────────────────
@@ -177,6 +206,8 @@ export class TicketsService {
         throw new ForbiddenException('Tenant policy does not allow employees to raise tickets on behalf of customers');
       }
     }
+
+    await this.checkMonthlyTicketLimit(tenantId, dto);
 
     const ticketNumber = await this.generateTicketNumber(tenantId);
 

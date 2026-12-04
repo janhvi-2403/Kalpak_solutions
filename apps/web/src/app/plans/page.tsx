@@ -222,7 +222,11 @@ function PlansContent() {
         </div>
 
         {/* Pricing Cards Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-stretch max-w-6xl mx-auto">
+        <div
+          className={`grid grid-cols-1 gap-8 items-stretch mx-auto ${
+            plansList.length >= 4 ? 'md:grid-cols-2 xl:grid-cols-4 max-w-7xl' : 'lg:grid-cols-3 max-w-6xl'
+          }`}
+        >
           {plansList.map((plan) => {
             const isAnnual = billingCycle === 'ANNUAL';
             const displayPrice = isAnnual ? plan.annualMonthlyPrice : plan.monthlyPrice;

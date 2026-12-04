@@ -10,7 +10,8 @@ import crypto from 'crypto';
 import Razorpay from 'razorpay';
 import { PrismaService } from '../../core/database/prisma.service';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
-import { activateDueSubscriptions, PLAN_RANK, PLAN_USER_LIMIT, planLabel } from '../../core/billing/plan-schedule';
+import { activateDueSubscriptions } from '../../core/billing/plan-schedule';
+import { comparePlans, findPlan, planCodeOf, PlanInfo, planLabel, userQuotaOf } from '../../core/billing/plan-catalog';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 import { CreatePaymentOrderDto } from './dto/create-order.dto';
@@ -90,30 +91,21 @@ export class PaymentsService {
     return { keyId, keySecret, webhookSecret, isConfigured };
   }
 
-  /** Price of a plan: the super admin's plan record, or the built-in prices. */
-  private async priceFor(plan: string): Promise<PlanPricing> {
-    const code = String(plan).toUpperCase();
-    if (!(code in PLAN_RANK)) {
-      throw new BadRequestException(`Invalid subscription plan: '${plan}'`);
+  /** A plan that can be bought now: the super admin's record (built-in or custom), or the built-in prices. */
+  private async planFor(plan: string): Promise<PlanInfo> {
+    const code = String(plan ?? '').trim().toUpperCase();
+    const info = code ? await findPlan(this.prisma, code, { activeOnly: true }) : null;
+    if (!info) throw new BadRequestException(`The plan '${plan}' is not available.`);
+    if (info.monthlyPrice <= 0 || info.annualTotalPrice <= 0) {
+      throw new BadRequestException(`The plan '${info.name}' has no price yet. Contact support.`);
     }
-    let pricing: any = (PLAN_PRICING as any)[code];
-    try {
-      const dbPlan = await (this.prisma as any).subscriptionPlan.findFirst({ where: { code, status: 'ACTIVE' } });
-      if (dbPlan) {
-        const limits = (dbPlan.limits as any) || {};
-        pricing = {
-          plan: dbPlan.code,
-          monthlyPrice: Number(dbPlan.monthlyPrice),
-          annualMonthlyPrice: Number(dbPlan.annualMonthlyPrice),
-          annualTotalPrice: Number(dbPlan.annualTotalPrice),
-          discountPercent: dbPlan.discountPercent,
-          maxTechnicians: limits.maxUsers === 'Unlimited' ? 9999 : Number(limits.maxUsers || PLAN_USER_LIMIT[code] || 5),
-          features: dbPlan.highlights || [],
-        };
-      }
-    } catch {}
-    if (!pricing) throw new BadRequestException(`Unsupported plan: ${plan}`);
-    return pricing;
+    return info;
+  }
+
+  /** Name of the plan on a subscription or payment (custom plans keep their own name). */
+  private async nameOf(row: { plan?: string | null; planCode?: string | null }) {
+    const code = planCodeOf(row);
+    return (await findPlan(this.prisma, code))?.name ?? planLabel(code);
   }
 
   /**
@@ -128,7 +120,7 @@ export class PaymentsService {
   async quote(tenantId: string, plan: string, billingCycle: 'MONTHLY' | 'ANNUAL', now = new Date()) {
     const code = String(plan).toUpperCase();
     const cycle = billingCycle === 'MONTHLY' ? 'MONTHLY' : 'ANNUAL';
-    const pricing = await this.priceFor(code);
+    const target = await this.planFor(code);
     await activateDueSubscriptions(this.prisma, tenantId, now).catch(() => false);
 
     const [current, scheduled, employees] = await Promise.all([
@@ -140,11 +132,13 @@ export class PaymentsService {
       this.prisma.tenantMembership.count({ where: { tenantId, user: { isActive: true } } }),
     ]);
 
-    const price = cycle === 'ANNUAL' ? pricing.annualTotalPrice : pricing.monthlyPrice;
+    const price = cycle === 'ANNUAL' ? target.annualTotalPrice : target.monthlyPrice;
     const months = cycle === 'ANNUAL' ? 12 : 1;
     let type: 'NEW' | 'UPGRADE' | 'RENEWAL' | 'DOWNGRADE' = 'NEW';
+    const currentCode = current ? planCodeOf(current) : null;
+    const currentInfo = currentCode ? await findPlan(this.prisma, currentCode) : null;
     if (current) {
-      const diff = (PLAN_RANK[code] ?? 0) - (PLAN_RANK[current.plan] ?? 0);
+      const diff = currentInfo ? comparePlans(target, currentInfo) : currentCode === target.code ? 0 : 1;
       type = diff > 0 ? 'UPGRADE' : diff === 0 ? 'RENEWAL' : 'DOWNGRADE';
     }
 
@@ -163,13 +157,13 @@ export class PaymentsService {
     } else if (current && (type === 'RENEWAL' || type === 'DOWNGRADE')) {
       startsAt = current.endsAt;
       if (scheduled) {
-        blockedReason = `${planLabel(scheduled.plan)} (${scheduled.billingCycle === 'ANNUAL' ? 'yearly' : 'monthly'}) is already paid and starts on ${scheduled.startsAt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}. You can change again after it starts.`;
+        blockedReason = `${await this.nameOf(scheduled)} (${scheduled.billingCycle === 'ANNUAL' ? 'yearly' : 'monthly'}) is already paid and starts on ${scheduled.startsAt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}. You can change again after it starts.`;
       }
     }
 
-    const limit = pricing.maxTechnicians || PLAN_USER_LIMIT[code] || 5;
+    const limit = userQuotaOf(target);
     if (!blockedReason && limit < 9999 && employees > limit) {
-      blockedReason = `${planLabel(code)} allows ${limit} employees and you have ${employees}. Deactivate ${employees - limit} employee${employees - limit === 1 ? '' : 's'} first.`;
+      blockedReason = `${target.name} allows ${limit} employees and you have ${employees}. Deactivate ${employees - limit} employee${employees - limit === 1 ? '' : 's'} first.`;
     }
 
     const endsAt = new Date(startsAt);
@@ -178,11 +172,11 @@ export class PaymentsService {
     const gstAmount = Math.round(payableBase * GST_RATE);
 
     return {
-      plan: code,
-      planName: planLabel(code),
+      plan: target.code,
+      planName: target.name,
       billingCycle: cycle,
       type,
-      currentPlan: current?.plan ?? null,
+      currentPlan: currentCode,
       price,
       credit,
       baseAmount: payableBase,
@@ -207,11 +201,15 @@ export class PaymentsService {
       where: { tenantId: transaction.tenantId, status: 'ACTIVE', endsAt: { gt: now } },
       orderBy: { createdAt: 'desc' },
     });
-    const startsNow = !current || (PLAN_RANK[transaction.plan] ?? 0) > (PLAN_RANK[current.plan] ?? 0);
+    const boughtCode = planCodeOf(transaction);
+    const bought = await findPlan(tx, boughtCode);
+    const currentInfo = current ? await findPlan(tx, planCodeOf(current)) : null;
+    const startsNow =
+      !current || (bought && currentInfo ? comparePlans(bought, currentInfo) > 0 : boughtCode !== planCodeOf(current));
     const startsAt = startsNow ? now : new Date(current.endsAt);
     const endsAt = new Date(startsAt);
     endsAt.setMonth(endsAt.getMonth() + months);
-    const kind = !current ? 'NEW' : startsNow ? 'UPGRADE' : transaction.plan === current.plan ? 'RENEWAL' : 'DOWNGRADE';
+    const kind = !current ? 'NEW' : startsNow ? 'UPGRADE' : boughtCode === planCodeOf(current) ? 'RENEWAL' : 'DOWNGRADE';
 
     if (startsNow) {
       await tx.subscription.updateMany({
@@ -248,6 +246,7 @@ export class PaymentsService {
             ...data,
             tenantId: transaction.tenantId,
             plan: transaction.plan,
+            planCode: boughtCode,
             billingCycle: transaction.billingCycle,
             amount: transaction.amount,
             taxAmount: Math.round((Number(transaction.amount) * 0.18) / 1.18),
@@ -259,7 +258,7 @@ export class PaymentsService {
 
     await tx.tenant.update({ where: { id: transaction.tenantId }, data: { status: 'ACTIVE' } });
     if (startsNow) {
-      const limit = PLAN_USER_LIMIT[transaction.plan] ?? 5;
+      const limit = userQuotaOf(bought);
       await tx.tenantPolicy.upsert({
         where: { tenantId: transaction.tenantId },
         create: { tenantId: transaction.tenantId, subscriptionStartsAt: startsAt, subscriptionEndsAt: endsAt, maxUsersQuota: limit },
@@ -371,9 +370,9 @@ export class PaymentsService {
     const endsAt = new Date(now);
     endsAt.setMonth(endsAt.getMonth() + durationMonths);
 
-    const planTierEnum: PlanTier = (['STARTER', 'PROFESSIONAL', 'ENTERPRISE'].includes(String(dto.plan).toUpperCase())
-      ? String(dto.plan).toUpperCase()
-      : 'ENTERPRISE') as PlanTier;
+    // The plan column holds the built-in plan; a custom plan keeps its own code in planCode.
+    const boughtPlan = await this.planFor(quote.plan);
+    const planTierEnum: PlanTier = boughtPlan.tier as PlanTier;
 
     await this.prisma.$transaction(async (tx) => {
       // Create or update subscription record as PENDING_PAYMENT
@@ -381,6 +380,7 @@ export class PaymentsService {
         data: {
           tenantId,
           plan: planTierEnum,
+          planCode: boughtPlan.code,
           billingCycle: dto.billingCycle,
           status: 'PENDING_PAYMENT',
           amount: totalAmount,
@@ -390,7 +390,7 @@ export class PaymentsService {
           endsAt,
           gatewayOrderId: orderId,
           metadata: {
-            actualPlanCode: String(dto.plan).toUpperCase(),
+            actualPlanCode: boughtPlan.code,
             initiatedByUserId: userId,
             receipt,
             baseAmount,
@@ -411,9 +411,10 @@ export class PaymentsService {
           currency: 'INR',
           status: 'CREATED',
           plan: planTierEnum,
+          planCode: boughtPlan.code,
           billingCycle: dto.billingCycle,
           rawGatewayResponse: {
-            actualPlanCode: String(dto.plan).toUpperCase(),
+            actualPlanCode: boughtPlan.code,
             receipt,
             baseAmount,
             gstAmount,
@@ -486,7 +487,7 @@ export class PaymentsService {
           success: true,
           message: 'Payment has already been verified and processed.',
           subscriptionId: activeSub?.id || transaction.id,
-          plan: transaction.plan,
+          plan: planCodeOf(transaction),
           billingCycle: transaction.billingCycle,
           status: 'ACTIVE' as const,
           startsAt: activeSub?.startsAt.toISOString() || transaction.createdAt.toISOString(),
@@ -544,7 +545,7 @@ export class PaymentsService {
           resourceId: applied.sub.id,
           action: 'PURCHASE',
           metadata: {
-            plan: transaction.plan,
+            plan: planCodeOf(transaction),
             billingCycle: transaction.billingCycle,
             change: applied.kind,
             startsAt: applied.startsAt.toISOString(),
@@ -558,13 +559,13 @@ export class PaymentsService {
     });
 
     logger.info(
-      { tenantId, subscriptionId: result.sub.id, plan: transaction.plan, change: result.kind, startsAt: result.startsAt },
+      { tenantId, subscriptionId: result.sub.id, plan: planCodeOf(transaction), change: result.kind, startsAt: result.startsAt },
       'Subscription payment applied'
     );
     // New plan features apply immediately (not after the cache expires).
     this.entitlements?.invalidate(tenantId);
 
-    const name = planLabel(transaction.plan);
+    const name = await this.nameOf(transaction);
     const fmt = (d: Date) => d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
     return {
       success: true,
@@ -572,7 +573,7 @@ export class PaymentsService {
         ? `Payment verified. ${name} plan is now active.`
         : `Payment verified. ${name} plan starts on ${fmt(result.startsAt)}, when your current plan ends.`,
       subscriptionId: result.sub.id,
-      plan: transaction.plan,
+      plan: planCodeOf(transaction),
       billingCycle: transaction.billingCycle,
       status: result.sub.status,
       scheduled: !result.startsNow,
@@ -785,7 +786,7 @@ export class PaymentsService {
               eventType,
               orderId: transaction.orderId,
               paymentId,
-              plan: transaction.plan,
+              plan: planCodeOf(transaction),
               billingCycle: transaction.billingCycle,
               amount: transaction.amount.toString(),
             },
@@ -941,13 +942,26 @@ export class PaymentsService {
       ? Math.max(0, Math.ceil((new Date(activeSubscription.endsAt).getTime() - now.getTime()) / (1000 * 60 * 60 * 24)))
       : 0;
 
-    const currentPlanTier = activeSubscription?.plan || 'STARTER';
-    const planPricing = PLAN_PRICING[currentPlanTier] || PLAN_PRICING.STARTER;
+    // The company's plan (custom plans by their own code), its prices and its limits
+    const ent = this.entitlements ? await this.entitlements.get(tenantId).catch(() => null) : null;
+    const currentPlanTier = activeSubscription ? planCodeOf(activeSubscription) : (ent?.planCode ?? 'STARTER');
+    const currentInfo = (await findPlan(this.prisma, currentPlanTier)) ?? (await findPlan(this.prisma, 'STARTER'))!;
+    const planPricing = {
+      monthlyPrice: currentInfo.monthlyPrice,
+      annualTotalPrice: currentInfo.annualTotalPrice,
+      maxTechnicians: userQuotaOf(currentInfo),
+    };
+    const limits = ent?.limits ?? currentInfo.limits;
+    const isTrial = ent?.source === 'TRIAL';
+    const trialEndsAt = ent?.trialEndsAt ? new Date(ent.trialEndsAt) : null;
+    const trialDaysLeft = trialEndsAt ? Math.max(0, Math.ceil((trialEndsAt.getTime() - now.getTime()) / 86_400_000)) : 0;
 
     // Status string
-    let planStatus: 'ACTIVE' | 'EXPIRED' | 'TRIAL' | 'PENDING_PAYMENT' = 'TRIAL';
+    let planStatus: 'ACTIVE' | 'EXPIRED' | 'TRIAL' | 'TRIAL_ENDED' | 'PENDING_PAYMENT' = 'TRIAL';
     if (isSubscriptionActive) {
       planStatus = 'ACTIVE';
+    } else if (tenant?.status === 'TRIAL' && !isTrial && !activeSubscription) {
+      planStatus = 'TRIAL_ENDED';
     } else if (isExpired) {
       planStatus = 'EXPIRED';
     } else if (activeSubscription?.status === 'PENDING_PAYMENT') {
@@ -958,7 +972,13 @@ export class PaymentsService {
     let alertLevel: 'EXPIRED' | 'CRITICAL_1_DAY' | 'WARNING_3_DAYS' | 'NOTICE_7_DAYS' | 'PAYMENT_FAILED' | 'NONE' = 'NONE';
     let alertMessage = '';
 
-    if (isExpired) {
+    if (planStatus === 'TRIAL_ENDED') {
+      alertLevel = 'EXPIRED';
+      alertMessage = 'Your free trial has ended. You are on the Starter features until you choose a plan. All company data is safely preserved.';
+    } else if (isTrial && trialDaysLeft <= 3) {
+      alertLevel = trialDaysLeft <= 1 ? 'CRITICAL_1_DAY' : 'WARNING_3_DAYS';
+      alertMessage = `Your free trial ends in ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'}. Choose a plan to keep every feature.`;
+    } else if (isExpired) {
       alertLevel = 'EXPIRED';
       alertMessage = 'Your subscription has expired. Operational actions are restricted to read-only mode. All company data is safely preserved. Please renew your subscription to restore full access.';
     } else if (isSubscriptionActive) {
@@ -980,10 +1000,10 @@ export class PaymentsService {
         where: { tenantId, user: { isActive: true } },
       }),
       this.prisma.department.count({
-        where: { tenantId, isActive: true },
+        where: { tenantId, deletedAt: null },
       }),
       this.prisma.serviceTicket.count({
-        where: { tenantId, deletedAt: null },
+        where: { tenantId, createdAt: { gte: new Date(now.getFullYear(), now.getMonth(), 1) } },
       }),
       this.prisma.paymentTransaction.findMany({
         where: { tenantId },
@@ -1005,17 +1025,19 @@ export class PaymentsService {
     }
 
     // Plan Limits
-    const allowedEmployees = tenant?.policy?.maxUsersQuota || planPricing.maxTechnicians || 5;
-    const allowedDepartments = currentPlanTier === 'ENTERPRISE' ? 100 : currentPlanTier === 'PROFESSIONAL' ? 20 : 5;
-    const allowedTickets = currentPlanTier === 'ENTERPRISE' ? 100000 : currentPlanTier === 'PROFESSIONAL' ? 2000 : 200;
+    // 9999 = unlimited (shown as "Unlimited")
+    const allowedEmployees = Math.min(limits.maxUsers ?? 9999, tenant?.policy?.maxUsersQuota || 9999);
+    const allowedDepartments = limits.maxDepartments ?? 9999;
+    const allowedTickets = limits.maxTicketsMonthly ?? 9999;
     const allowedStorageMB = currentPlanTier === 'ENTERPRISE' ? 500000 : currentPlanTier === 'PROFESSIONAL' ? 50000 : 5000;
     
     // Estimated storage based on activity
     const estimatedStorageMB = Math.min(allowedStorageMB, Math.round(120 + ticketsCount * 0.5));
 
-    const empPercent = Math.min(100, Math.round((employeesCount / allowedEmployees) * 100));
-    const deptPercent = Math.min(100, Math.round((departmentsCount / allowedDepartments) * 100));
-    const ticketPercent = Math.min(100, Math.round((ticketsCount / allowedTickets) * 100));
+    const pct = (used: number, allowed: number) => (allowed >= 9999 ? 0 : Math.min(100, Math.round((used / Math.max(1, allowed)) * 100)));
+    const empPercent = pct(employeesCount, allowedEmployees);
+    const deptPercent = pct(departmentsCount, allowedDepartments);
+    const ticketPercent = pct(ticketsCount, allowedTickets);
     const storagePercent = Math.min(100, Math.round((estimatedStorageMB / allowedStorageMB) * 100));
 
     // Current plan object
@@ -1049,7 +1071,7 @@ export class PaymentsService {
             discountPercent: p.discountPercent || 20,
             maxTechnicians,
             features: Array.isArray(p.highlights) && p.highlights.length > 0 ? p.highlights : [],
-            isCurrent: isSubscriptionActive && p.code === currentPlanTier,
+            isCurrent: isSubscriptionActive && String(p.code).toUpperCase() === currentPlanTier,
           };
         });
       }
@@ -1089,7 +1111,7 @@ export class PaymentsService {
         paymentId: tx.paymentId,
         amount: Number(tx.amount),
         currency: tx.currency,
-        plan: tx.plan,
+        plan: planCodeOf(tx),
         billingCycle: tx.billingCycle,
         paymentStatus: tx.status,
         paymentMethod: tx.paymentMethod || 'Razorpay Online',
@@ -1098,11 +1120,15 @@ export class PaymentsService {
     });
 
     // Subscription history
+    const planNames = new Map<string, string>();
+    for (const code of new Set(allSubscriptions.map((x) => planCodeOf(x)))) {
+      planNames.set(code, (await findPlan(this.prisma, code))?.name ?? planLabel(code));
+    }
     const subscriptionHistory = allSubscriptions.map((s, idx) => {
       let type: 'NEW_PURCHASE' | 'RENEWAL' | 'UPGRADE' = 'NEW_PURCHASE';
       if (idx < allSubscriptions.length - 1) {
         const nextOlder = allSubscriptions[idx + 1];
-        if (nextOlder && nextOlder.plan !== s.plan) {
+        if (nextOlder && planCodeOf(nextOlder) !== planCodeOf(s)) {
           type = 'UPGRADE';
         } else {
           type = 'RENEWAL';
@@ -1110,8 +1136,8 @@ export class PaymentsService {
       }
       return {
         id: s.id,
-        plan: s.plan,
-        planName: `${s.plan.charAt(0) + s.plan.slice(1).toLowerCase()} Plan`,
+        plan: planCodeOf(s),
+        planName: `${planNames.get(planCodeOf(s)) ?? planLabel(planCodeOf(s))} Plan`,
         billingCycle: s.billingCycle,
         status: s.status,
         startsAt: s.startsAt.toISOString(),
@@ -1129,8 +1155,10 @@ export class PaymentsService {
       tenantStatus: tenant?.status || 'TRIAL',
       currentPlan: {
         plan: currentPlanTier,
-        planName: `${currentPlanTier.charAt(0) + currentPlanTier.slice(1).toLowerCase()} Plan`,
+        planName: `${currentInfo.name} Plan`,
         status: planStatus,
+        trialEndsAt: trialEndsAt ? trialEndsAt.toISOString() : null,
+        trialDaysLeft: isTrial ? trialDaysLeft : 0,
         isActive: isSubscriptionActive,
         isExpired,
         startsAt: activeSubscription?.startsAt.toISOString() || null,
@@ -1144,8 +1172,8 @@ export class PaymentsService {
       },
       scheduledChange: scheduledSubscription
         ? {
-            plan: scheduledSubscription.plan,
-            planName: planLabel(scheduledSubscription.plan),
+            plan: planCodeOf(scheduledSubscription),
+            planName: await this.nameOf(scheduledSubscription),
             billingCycle: scheduledSubscription.billingCycle,
             startsAt: scheduledSubscription.startsAt.toISOString(),
             endsAt: scheduledSubscription.endsAt.toISOString(),
@@ -1248,8 +1276,8 @@ export class PaymentsService {
       paymentId: transaction.paymentId,
       paymentDate: transaction.createdAt.toISOString(),
       paymentStatus: transaction.status,
-      plan: transaction.plan,
-      planName: `${transaction.plan.charAt(0) + transaction.plan.slice(1).toLowerCase()} Plan`,
+      plan: planCodeOf(transaction),
+      planName: `${await this.nameOf(transaction)} Plan`,
       billingCycle: transaction.billingCycle,
       currency: transaction.currency,
       baseAmount: base,

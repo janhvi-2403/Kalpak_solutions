@@ -525,6 +525,62 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     });
   });
 
+  describe('custom plans made by the super admin', () => {
+    const now = new Date('2027-01-01T00:00:00Z');
+    const custom = {
+      code: 'GROWTH',
+      name: 'Growth',
+      status: 'ACTIVE',
+      monthlyPrice: 9999,
+      annualMonthlyPrice: 7999,
+      annualTotalPrice: 95988,
+      limits: { maxUsers: 15, maxDepartments: 3, maxTicketsMonthly: 'Unlimited' },
+      features: {},
+    };
+    const byCode = (recs: any[]) =>
+      jest.fn().mockImplementation(({ where }: any) => Promise.resolve(recs.find((r) => r.code === where.code) ?? null));
+
+    it('can be bought: priced from its record, filed under the closest built-in plan', async () => {
+      prismaMock.subscriptionPlan = { findUnique: byCode([custom]) };
+      prismaMock.subscription.findFirst.mockResolvedValue(null);
+      const q = await service.quote('tenant-100', 'growth', 'MONTHLY', now);
+      expect(q).toMatchObject({ plan: 'GROWTH', planName: 'Growth', type: 'NEW', baseAmount: 9999, employeeLimit: 15 });
+    });
+
+    it('is ranked by price: from Professional it is an upgrade, from Enterprise a later switch', async () => {
+      prismaMock.subscriptionPlan = { findUnique: byCode([custom]) };
+      const pro = { plan: 'PROFESSIONAL', amount: 6999, taxAmount: 0, billingCycle: 'MONTHLY', startsAt: new Date('2026-12-20T00:00:00Z'), endsAt: new Date('2027-01-20T00:00:00Z') };
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(pro).mockResolvedValueOnce(null);
+      expect((await service.quote('tenant-100', 'GROWTH', 'ANNUAL', now)).type).toBe('UPGRADE');
+      const ent = { ...pro, plan: 'ENTERPRISE' };
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(ent).mockResolvedValueOnce(null);
+      expect((await service.quote('tenant-100', 'GROWTH', 'ANNUAL', now)).type).toBe('DOWNGRADE');
+      // Already on the custom plan: renewal
+      const own = { ...pro, plan: 'PROFESSIONAL', planCode: 'GROWTH' };
+      prismaMock.subscription.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce(own).mockResolvedValueOnce(null);
+      expect((await service.quote('tenant-100', 'GROWTH', 'ANNUAL', now)).type).toBe('RENEWAL');
+    });
+
+    it('a plan that is not on sale cannot be bought', async () => {
+      prismaMock.subscriptionPlan = { findUnique: byCode([{ ...custom, status: 'ARCHIVED' }]) };
+      await expect(service.quote('tenant-100', 'GROWTH', 'MONTHLY', now)).rejects.toThrow(/not available/);
+      await expect(service.quote('tenant-100', 'NOPE', 'MONTHLY', now)).rejects.toThrow(/not available/);
+    });
+
+    it('the order stores the custom code next to the built-in plan', async () => {
+      prismaMock.subscriptionPlan = { findUnique: byCode([custom]) };
+      prismaMock.subscription.findFirst.mockResolvedValue(null);
+      prismaMock.tenant.findUnique.mockResolvedValue(validTenant);
+      prismaMock.user.findUnique.mockResolvedValue(validUser);
+      mockOrdersCreate.mockResolvedValue({ id: 'order_growth_1' });
+      const res = await service.createOrder('admin-user-1', 'tenant-100', { plan: 'GROWTH', billingCycle: 'MONTHLY', agreedToTerms: true } as any);
+      expect(res.plan).toBe('GROWTH');
+      const sub = prismaMock.subscription.create.mock.calls[0][0].data;
+      expect(sub).toMatchObject({ plan: 'PROFESSIONAL', planCode: 'GROWTH' });
+      expect(prismaMock.paymentTransaction.create.mock.calls[0][0].data).toMatchObject({ plan: 'PROFESSIONAL', planCode: 'GROWTH' });
+    });
+  });
+
   it('a paid future plan switches on once the current plan has ended', async () => {
     const { activateDueSubscriptions } = await import('../src/core/billing/plan-schedule');
     prismaMock.subscription.findFirst.mockResolvedValueOnce({ id: 'sub-next', plan: 'STARTER', startsAt: new Date(Date.now() - 1000), endsAt: new Date(Date.now() + 86400000) });

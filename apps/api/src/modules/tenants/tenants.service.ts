@@ -16,7 +16,7 @@ import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invit
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
 import { AuditEventType, SystemRole, TenantStatus } from '@kalpak/types';
 import { generateSessionToken, hashToken } from '@kalpak/auth';
-import { PLAN_PRICING } from '../payments/payments.service';
+import { findPlan, planCodeOf, planLabel, userQuotaOf } from '../../core/billing/plan-catalog';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 
 /**
@@ -27,20 +27,27 @@ import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 export function currentPlanOf(
   t: { status: string; settings: unknown; subscriptions?: any[] },
   now = new Date(),
-): { plan: 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE'; sub: any | null; state: 'PAID' | 'TRIAL' | 'EXPIRED' | 'NONE' } {
-  const norm = (v: unknown) => {
+): {
+  /** The plan's own code (a custom plan keeps its code) */
+  plan: string;
+  /** Built-in plan it is filed under */
+  tier: 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE';
+  sub: any | null;
+  state: 'PAID' | 'TRIAL' | 'EXPIRED' | 'NONE';
+} {
+  const tierOf = (v: unknown) => {
     const p = String(v ?? '').toUpperCase();
     return (p === 'PROFESSIONAL' || p === 'ENTERPRISE' ? p : 'STARTER') as 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE';
   };
   const subs = t.subscriptions ?? [];
   const live = subs.find((s) => s.status === 'ACTIVE' && new Date(s.endsAt) > now);
-  if (live) return { plan: norm(live.plan), sub: live, state: 'PAID' };
+  if (live) return { plan: planCodeOf(live), tier: tierOf(live.plan), sub: live, state: 'PAID' };
   const last = subs.find((s) => s.status === 'ACTIVE' || s.status === 'EXPIRED');
   if (t.status === 'TRIAL' || !last) {
-    const chosen = ((t.settings as Record<string, any>) || {}).selectedPlan;
-    return { plan: norm(chosen), sub: null, state: t.status === 'TRIAL' ? 'TRIAL' : 'NONE' };
+    const chosen = String(((t.settings as Record<string, any>) || {}).selectedPlan || 'STARTER').toUpperCase();
+    return { plan: chosen, tier: tierOf(chosen), sub: null, state: t.status === 'TRIAL' ? 'TRIAL' : 'NONE' };
   }
-  return { plan: norm(last.plan), sub: last, state: 'EXPIRED' };
+  return { plan: planCodeOf(last), tier: tierOf(last.plan), sub: last, state: 'EXPIRED' };
 }
 
 @Injectable()
@@ -555,6 +562,8 @@ export class TenantsService {
           `Your organization has reached the ${maxQuota}-technician limit for your current subscription plan. Please upgrade to add more team members.`
         );
       }
+      // The plan's own staff limit (also covers trials and custom plans)
+      await this.entitlements?.requireWithinLimit(tenantId, 'maxUsers', currentActiveEmployees);
     }
 
     // 4. Invalidate existing pending invitations for this email in this tenant
@@ -1138,13 +1147,20 @@ export class TenantsService {
       (t) => t.status === TenantStatus.SUSPENDED || t.status === TenantStatus.CANCELLED
     ).length;
 
+    const planNames = new Map<string, string>(
+      ((await (this.prisma as any).subscriptionPlan.findMany({ select: { code: true, name: true } }).catch(() => [])) as any[]).map(
+        (p) => [String(p.code).toUpperCase(), String(p.name)],
+      ),
+    );
+    const nameOfPlan = (code: string) => planNames.get(code) ?? planLabel(code);
+
     // 2. Real Plan Breakdown
     let starterCount = 0;
     let professionalCount = 0;
     let enterpriseCount = 0;
 
     for (const tenant of dbTenants) {
-      const { plan } = currentPlanOf(tenant, now);
+      const { tier: plan } = currentPlanOf(tenant, now);
 
       if (plan === 'ENTERPRISE') {
         enterpriseCount++;
@@ -1270,7 +1286,7 @@ export class TenantsService {
     for (const t of dbTenants) {
       if (!recentActivity.some((a) => a.tenantSlug === t.slug)) {
         const cur = currentPlanOf(t, now);
-        const planName = cur.plan.charAt(0) + cur.plan.slice(1).toLowerCase();
+        const planName = nameOfPlan(cur.plan);
         const isTrial = t.status === TenantStatus.TRIAL;
 
         recentActivity.push({
@@ -1327,14 +1343,15 @@ export class TenantsService {
           contactPhone: adminUser?.phoneNumber || settings.phoneNumber || settings.phone || 'Not provided',
           status: t.status,
           plan,
+          planName: nameOfPlan(plan),
           planState: cur.state,
           billingCycle: sub?.billingCycle || 'ANNUAL',
-          amount: sub?.amount ? Number(sub.amount) : (plan === 'ENTERPRISE' ? 143988 : plan === 'PROFESSIONAL' ? 67188 : 28788),
+          amount: sub?.amount ? Number(sub.amount) : (cur.tier === 'ENTERPRISE' ? 143988 : cur.tier === 'PROFESSIONAL' ? 67188 : 28788),
           startsAt: sub?.startsAt || t.createdAt,
           endsAt: sub?.endsAt || (t.policy?.subscriptionEndsAt) || null,
           createdAt: t.createdAt,
           policy: t.policy,
-          maxUsersQuota: t.policy?.maxUsersQuota || (plan === 'ENTERPRISE' ? 9999 : plan === 'PROFESSIONAL' ? 25 : 5),
+          maxUsersQuota: t.policy?.maxUsersQuota || (cur.tier === 'ENTERPRISE' ? 9999 : cur.tier === 'PROFESSIONAL' ? 25 : 5),
           activeUsers: t.memberships?.length || 0,
           departmentsCount: t.departments?.length || 0,
           customersCount: t.customers?.length || 0,
@@ -1368,7 +1385,7 @@ export class TenantsService {
     tenantId: string,
     actorUserId: string,
     dto: {
-      plan: 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE';
+      plan: string;
       billingCycle?: 'MONTHLY' | 'ANNUAL';
       status?: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'CANCELLED';
       endsAt?: string;
@@ -1390,8 +1407,13 @@ export class TenantsService {
       throw new NotFoundException(`Tenant with id ${tenantId} not found`);
     }
 
-    const planLimits = PLAN_PRICING[dto.plan] || PLAN_PRICING.STARTER;
-    const maxTechnicians = dto.plan === 'ENTERPRISE' ? 9999 : dto.plan === 'PROFESSIONAL' ? 25 : 5;
+    // Any plan the super admin created, built-in or custom
+    const planInfo = await findPlan(this.prisma, dto.plan);
+    if (!planInfo) throw new BadRequestException(`Plan '${dto.plan}' does not exist.`);
+    dto = { ...dto, plan: planInfo.code };
+    const tier = planInfo.tier;
+    const planLimits = planInfo;
+    const maxTechnicians = userQuotaOf(planInfo);
     const billingCycle = dto.billingCycle || 'ANNUAL';
     const amount = billingCycle === 'ANNUAL' ? planLimits.annualTotalPrice : planLimits.monthlyPrice;
     const endsAt = dto.endsAt ? new Date(dto.endsAt) : new Date(Date.now() + 365 * 86400000);
@@ -1411,7 +1433,8 @@ export class TenantsService {
       await tx.subscription.create({
         data: {
           tenantId,
-          plan: dto.plan as any,
+          plan: tier as any,
+          planCode: planInfo.code,
           billingCycle: billingCycle as any,
           status,
           amount,
@@ -1427,14 +1450,14 @@ export class TenantsService {
       where: { tenantId },
       update: {
         maxUsersQuota: maxTechnicians,
-        assignmentStrategy: dto.plan === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'AUTO_SKILLS',
-        platformAccess: dto.plan === 'STARTER' ? 'WEB' : 'BOTH',
+        assignmentStrategy: tier === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'AUTO_SKILLS',
+        platformAccess: tier === 'STARTER' ? 'WEB' : 'BOTH',
       },
       create: {
         tenantId,
         maxUsersQuota: maxTechnicians,
-        assignmentStrategy: dto.plan === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'AUTO_SKILLS',
-        platformAccess: dto.plan === 'STARTER' ? 'WEB' : 'BOTH',
+        assignmentStrategy: tier === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'AUTO_SKILLS',
+        platformAccess: tier === 'STARTER' ? 'WEB' : 'BOTH',
       },
     });
 
@@ -1459,7 +1482,7 @@ export class TenantsService {
       resourceId: tenantId,
       action: 'SUPER_ADMIN_PLAN_CHANGE',
       metadata: {
-        previousPlan: existingSub?.plan || currentSettings.selectedPlan || 'STARTER',
+        previousPlan: (existingSub ? planCodeOf(existingSub) : null) || currentSettings.selectedPlan || 'STARTER',
         newPlan: dto.plan,
         billingCycle,
         maxUsersQuota: maxTechnicians,
@@ -1469,7 +1492,7 @@ export class TenantsService {
     this.entitlements?.invalidate(tenantId);
     return {
       success: true,
-      message: `Successfully updated tenant ${tenant.name} to ${dto.plan} (${billingCycle})`,
+      message: `Successfully updated tenant ${tenant.name} to ${planInfo.name} (${billingCycle})`,
       tenantId,
       plan: dto.plan,
       billingCycle,

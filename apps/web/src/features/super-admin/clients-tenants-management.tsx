@@ -34,7 +34,8 @@ import { apiClient } from '@/lib/api-client';
 // ── Types & Enums ─────────────────────────────────────────────────────────────
 
 export type TenantStatusType = 'Active' | 'Trial' | 'Pending' | 'Suspended' | 'Deactivated';
-export type PlanTierType = 'Starter' | 'Professional' | 'Enterprise';
+/** Built-in plan names, or the name of a custom plan made by the super admin */
+export type PlanTierType = 'Starter' | 'Professional' | 'Enterprise' | (string & {});
 
 export interface TenantMemberRecord {
   id: string;
@@ -55,6 +56,8 @@ export interface CompanyTenantRecord {
   clientAdminEmail: string;
   contactPhone: string;
   plan: PlanTierType;
+  /** Plan code (STARTER, PROFESSIONAL, ENTERPRISE or a custom plan's code) */
+  planCode?: string;
   registeredOn: string;
   planExpiry: string;
   activeUsers: number;
@@ -113,7 +116,13 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
 
     const rawPlan = (dbTenant.plan || '').toUpperCase();
     const mappedPlan: PlanTierType =
-      rawPlan === 'ENTERPRISE' ? 'Enterprise' : rawPlan === 'PROFESSIONAL' ? 'Professional' : 'Starter';
+      rawPlan === 'ENTERPRISE'
+        ? 'Enterprise'
+        : rawPlan === 'PROFESSIONAL'
+        ? 'Professional'
+        : rawPlan === 'STARTER' || !rawPlan
+        ? 'Starter'
+        : String(dbTenant.planName || rawPlan);
 
     // Map genuine registered members
     const realMembers: TenantMemberRecord[] = (dbTenant.members || []).map((m: any) => ({
@@ -148,6 +157,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
       clientAdminEmail: adminEmail,
       contactPhone: adminPhone,
       plan: mappedPlan,
+      planCode: rawPlan || 'STARTER',
       registeredOn: dbTenant.createdAt ? String(dbTenant.createdAt).substring(0, 10) : '2026-10-10',
       planExpiry: dbTenant.endsAt ? String(dbTenant.endsAt).substring(0, 10) : 'No expiration set',
       activeUsers: Number(dbTenant.activeUsers ?? realMembers.length ?? 0),

@@ -525,12 +525,13 @@ export class PlansService implements OnModuleInit {
     }
 
     // Check if tenants are subscribed to this plan code
+    const code = String(plan.code).toUpperCase();
+    const builtIn = ['STARTER', 'PROFESSIONAL', 'ENTERPRISE'].includes(code);
     const tenantCount = await this.prisma.subscription.count({
       where: {
-        plan: (['STARTER', 'PROFESSIONAL', 'ENTERPRISE'].includes(plan.code)
-          ? plan.code
-          : 'ENTERPRISE') as any,
-        status: { in: ['ACTIVE', 'TRIAL'] },
+        // Custom plans are stored by their own code; built-in plans by the plan column
+        ...(builtIn ? { plan: code as any, OR: [{ planCode: null }, { planCode: code }] } : { planCode: code }),
+        status: { in: ['ACTIVE', 'TRIAL', 'SCHEDULED'] as any },
       },
     });
 

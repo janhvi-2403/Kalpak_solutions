@@ -32,7 +32,6 @@ interface NavItem {
   clientAdminOnly?: boolean;
 }
 
-const EMPLOYEE_LIMIT: Record<string, string> = { STARTER: '5', PROFESSIONAL: '25', ENTERPRISE: 'Unlimited' };
 
 export function Sidebar() {
   // Real plan of this company (was hardcoded "Starter").
@@ -42,9 +41,17 @@ export function Sidebar() {
     : entitlements.source === 'TRIAL'
     ? 'Trial'
     : entitlements.source === 'EXPIRED'
-    ? 'Expired'
+    ? entitlements.trialEndsAt
+      ? 'Trial ended'
+      : 'Expired'
     : entitlements.planName;
-  const employeeLimit = entitlements && entitlements.source !== 'TRIAL' ? EMPLOYEE_LIMIT[entitlements.plan] : undefined;
+  // Staff limit of the plan (custom plans included); unknown until the plan has loaded
+  const employeeLimit =
+    entitlements && entitlements.source !== 'TRIAL' && entitlements.limits
+      ? entitlements.limits.maxUsers === null
+        ? 'Unlimited'
+        : String(entitlements.limits.maxUsers)
+      : undefined;
   const pathname = usePathname();
   const { activeTenant, activeRole, department } = useAuth();
 

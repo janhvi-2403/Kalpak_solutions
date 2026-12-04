@@ -25,12 +25,11 @@ import {
 import {
   CreatePaymentOrderResponse,
   VerifyPaymentResponse,
-  PlanTier,
   BillingCycle,
 } from '@kalpak/types';
 import { KALPAK_LOGO_DATA_URL } from '@/lib/kalpak-logo-base64';
 import { loadRazorpayScript } from '@/lib/razorpay';
-import { PlanDetails, useLivePlans } from '@/lib/plans';
+import { ALL_PLANS, PlanDetails, useLivePlans } from '@/lib/plans';
 
 declare global {
   interface Window {
@@ -45,17 +44,13 @@ function CheckoutContent() {
 
   // Read initial plan from searchParams (defaulting to STARTER)
   const initialPlanParam = searchParams?.get('plan')?.toUpperCase() || 'STARTER';
-  const initialPlanKey: PlanTier =
-    initialPlanParam === 'PROFESSIONAL'
-      ? 'PROFESSIONAL'
-      : initialPlanParam === 'ENTERPRISE'
-      ? 'ENTERPRISE'
-      : 'STARTER';
+  // Any plan on sale: built-in or a custom plan made by the super admin (checked against the live list below)
+  const initialPlanKey: string = initialPlanParam.replace(/[^A-Z0-9_-]/g, '') || 'STARTER';
 
   const initialCycleParam = searchParams?.get('billing')?.toUpperCase();
   const initialCycle: BillingCycle = initialCycleParam === 'MONTHLY' ? 'MONTHLY' : 'ANNUAL';
 
-  const [selectedPlanKey, setSelectedPlanKey] = useState<PlanTier>(initialPlanKey);
+  const [selectedPlanKey, setSelectedPlanKey] = useState<string>(initialPlanKey);
   // Prices as set by the super admin (the same ones Razorpay will charge)
   const livePlans = useLivePlans();
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(initialCycle);
@@ -97,7 +92,8 @@ function CheckoutContent() {
   const [checkingSubscription, setCheckingSubscription] = useState(true);
 
   // Active Plan Details
-  const activePlan: PlanDetails = livePlans[selectedPlanKey] ?? livePlans.STARTER;
+  const activePlan: PlanDetails =
+    livePlans[selectedPlanKey] ?? livePlans.STARTER ?? Object.values(livePlans)[0] ?? ALL_PLANS.STARTER;
 
   // Pricing calculations
   const basePrice = billingCycle === 'ANNUAL' ? activePlan.annualTotalPrice : activePlan.monthlyPrice;
@@ -171,7 +167,7 @@ function CheckoutContent() {
       const orderResponse = await apiClient<CreatePaymentOrderResponse>('/payments/create-order', {
         method: 'POST',
         body: JSON.stringify({
-          plan: selectedPlanKey,
+          plan: activePlan.key,
           billingCycle,
           gstin: gstin.trim() || undefined,
           billingAddress: {
@@ -933,10 +929,10 @@ function CheckoutContent() {
           <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-3">
             Selected Subscription Plan (Click to Switch):
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {(Object.keys(livePlans) as PlanTier[]).map((tierKey) => {
-              const p = livePlans[tierKey];
-              const isSelected = selectedPlanKey === tierKey;
+          <div className={`grid grid-cols-1 gap-3 ${Object.keys(livePlans).length >= 4 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+            {Object.keys(livePlans).map((tierKey) => {
+              const p = livePlans[tierKey]!;
+              const isSelected = activePlan.key === tierKey;
               return (
                 <button
                   key={tierKey}

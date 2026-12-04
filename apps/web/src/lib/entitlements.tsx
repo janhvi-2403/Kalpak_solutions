@@ -26,8 +26,15 @@ export interface FeatureCatalogItem {
 }
 
 export interface Entitlements {
+  /** Built-in plan it is filed under (STARTER, PROFESSIONAL, ENTERPRISE) */
   plan: string;
+  /** The company's own plan code (custom plans keep theirs) */
+  planCode?: string;
   planName: string;
+  /** Plan limits; null = unlimited */
+  limits?: { maxUsers: number | null; maxDepartments: number | null; maxTicketsMonthly: number | null };
+  /** End of the free trial (trial companies only) */
+  trialEndsAt?: string | null;
   source: 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
   features: Record<FeatureKey, boolean>;
   overrides: Partial<Record<FeatureKey, boolean>>;

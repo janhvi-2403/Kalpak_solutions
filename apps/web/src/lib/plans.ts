@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react';
 import { PlanTier } from '@kalpak/types';
 
 export interface PlanDetails {
-  key: PlanTier;
+  /** Plan code in capitals: a built-in plan (STARTER…) or a custom plan made by the super admin */
+  key: string;
   code: string;
   name: string;
   tagline: string;
@@ -99,52 +100,78 @@ export function getPlanDetails(tier?: string | null): PlanDetails {
 }
 
 /**
- * The plans as the super admin set them (GET /plans), on top of the built-in defaults above.
- * Prices shown on /plans and checkout then match what Razorpay charges.
+ * The plans on sale as the super admin set them (GET /plans), built-in and custom, in the
+ * super admin's order. Built-in defaults above fill any gap. Prices shown on /plans and checkout
+ * then match what Razorpay charges.
  */
-let livePlansPromise: Promise<Record<PlanTier, PlanDetails>> | null = null;
+export type LivePlans = Record<string, PlanDetails>;
 
-function mergeLive(list: any[]): Record<PlanTier, PlanDetails> {
-  const out = { ...ALL_PLANS } as Record<PlanTier, PlanDetails>;
-  for (const p of list ?? []) {
-    const key = String(p?.code ?? '').toUpperCase() as PlanTier;
-    const base = out[key];
-    if (!base) continue;
+let livePlansPromise: Promise<LivePlans> | null = null;
+
+const maxText = (max: number) => (max >= 9999 ? 'Unlimited Technicians' : `Up to ${max} Technician${max === 1 ? '' : 's'}`);
+
+function mergeLive(list: any[]): LivePlans {
+  if (!Array.isArray(list) || list.length === 0) return { ...ALL_PLANS };
+  const out: LivePlans = {};
+  for (const p of list) {
+    const key = String(p?.code ?? '').toUpperCase();
+    if (!key) continue;
+    const base: PlanDetails = (ALL_PLANS as Record<string, PlanDetails>)[key] ?? {
+      key,
+      code: key.toLowerCase(),
+      name: '',
+      tagline: p.badge || '',
+      badge: p.badge || undefined,
+      description: '',
+      monthlyPrice: 0,
+      annualMonthlyPrice: 0,
+      annualTotalPrice: 0,
+      discountPercent: 0,
+      maxTechnicians: 9999,
+      maxTechniciansText: maxText(9999),
+      features: [],
+    };
     const maxUsers = p.limits?.maxUsers;
-    const max = maxUsers === 'Unlimited' ? 9999 : Number(maxUsers) || base.maxTechnicians;
+    const max =
+      maxUsers === undefined || maxUsers === null || maxUsers === ''
+        ? base.maxTechnicians
+        : String(maxUsers).toLowerCase().startsWith('unlimited')
+          ? 9999
+          : Number(maxUsers) || base.maxTechnicians;
     const features: string[] = Array.isArray(p.highlights) && p.highlights.length ? p.highlights : base.features;
     out[key] = {
       ...base,
-      name: p.name ? `${String(p.name).replace(/\s*Plan$/i, '')} Plan` : base.name,
+      name: p.name ? `${String(p.name).replace(/\s*Plan$/i, '')} Plan` : base.name || key,
       description: p.description || base.description,
+      isPopular: p.isRecommended ?? base.isPopular,
       monthlyPrice: Number(p.monthlyPrice) || base.monthlyPrice,
       annualMonthlyPrice: Number(p.annualMonthlyPrice) || base.annualMonthlyPrice,
       annualTotalPrice: Number(p.annualTotalPrice) || base.annualTotalPrice,
       discountPercent: Number(p.discountPercent) || base.discountPercent,
       maxTechnicians: max,
-      maxTechniciansText: max >= 9999 ? 'Unlimited Technicians' : `Up to ${max} Technicians`,
+      maxTechniciansText: maxText(max),
       features,
     };
   }
-  return out;
+  return Object.keys(out).length ? out : { ...ALL_PLANS };
 }
 
-export function loadLivePlans(): Promise<Record<PlanTier, PlanDetails>> {
+export function loadLivePlans(): Promise<LivePlans> {
   if (!livePlansPromise) {
     livePlansPromise = fetch('/api/v1/plans')
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => mergeLive(json?.data ?? json))
       .catch(() => {
         livePlansPromise = null;
-        return ALL_PLANS;
+        return { ...ALL_PLANS };
       });
   }
   return livePlansPromise;
 }
 
 /** Built-in plans at first, replaced by the live ones as soon as they load. */
-export function useLivePlans(): Record<PlanTier, PlanDetails> {
-  const [plans, setPlans] = useState<Record<PlanTier, PlanDetails>>(ALL_PLANS);
+export function useLivePlans(): LivePlans {
+  const [plans, setPlans] = useState<LivePlans>(ALL_PLANS);
   useEffect(() => {
     let alive = true;
     loadLivePlans().then((p) => alive && setPlans(p));

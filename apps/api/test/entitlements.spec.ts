@@ -2,9 +2,11 @@ import { ForbiddenException } from '@nestjs/common';
 import { EntitlementsService } from '../src/core/entitlements/entitlements.service';
 import { TicketAssignmentService } from '../src/modules/tickets/ticket-assignment.service';
 
-function build(opts: { status?: string; sub?: any; planFeatures?: any; overrides?: any } = {}) {
+function build(opts: { status?: string; sub?: any; planFeatures?: any; overrides?: any; plans?: any[]; settings?: any; createdAt?: Date } = {}) {
   const prisma: any = {
-    tenant: { findUnique: jest.fn().mockResolvedValue({ status: opts.status ?? 'ACTIVE' }) },
+    tenant: {
+      findUnique: jest.fn().mockResolvedValue({ status: opts.status ?? 'ACTIVE', settings: opts.settings ?? {}, createdAt: opts.createdAt ?? new Date() }),
+    },
     subscription: { findFirst: jest.fn().mockResolvedValue(opts.sub ?? null) },
     tenantPolicy: {
       findUnique: jest.fn().mockImplementation(() => Promise.resolve({ featureOverrides: opts.overrides ?? {} })),
@@ -13,7 +15,13 @@ function build(opts: { status?: string; sub?: any; planFeatures?: any; overrides
         return Promise.resolve({});
       }),
     },
-    subscriptionPlan: { findUnique: jest.fn().mockResolvedValue(opts.planFeatures ? { features: opts.planFeatures } : null) },
+    subscriptionPlan: {
+      findUnique: jest.fn().mockImplementation(({ where }: any) => {
+        if (opts.plans) return Promise.resolve(opts.plans.find((p) => p.code === where.code) ?? null);
+        return Promise.resolve(opts.planFeatures ? { features: opts.planFeatures } : null);
+      }),
+      findMany: jest.fn().mockImplementation(() => Promise.resolve(opts.plans ?? [])),
+    },
   };
   return { svc: new EntitlementsService(prisma), prisma };
 }
@@ -70,6 +78,58 @@ describe('Plan features', () => {
     const { svc } = build({ sub: { plan: 'STARTER', endsAt: future } });
     await expect(svc.require('t1', 'whatsappNotifications')).rejects.toThrow(/Enterprise plan/);
     await expect(svc.require('t1', 'autoAssignment')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+});
+
+describe('Custom plans, limits and trial length', () => {
+  const growth = {
+    code: 'GROWTH',
+    name: 'Growth',
+    status: 'ACTIVE',
+    monthlyPrice: 9999,
+    annualTotalPrice: 95988,
+    limits: { maxUsers: 15, maxDepartments: 3, maxTicketsMonthly: 100 },
+    features: { whatsappNotifications: true },
+  };
+
+  it('a company on a custom plan gets the name, features and limits of that plan', async () => {
+    const { svc } = build({ sub: { plan: 'PROFESSIONAL', planCode: 'GROWTH', endsAt: future }, plans: [growth] });
+    const e = await svc.get('t1');
+    expect(e).toMatchObject({ planCode: 'GROWTH', planName: 'Growth', plan: 'PROFESSIONAL', source: 'SUBSCRIPTION' });
+    expect(e.limits).toEqual({ maxUsers: 15, maxDepartments: 3, maxTicketsMonthly: 100 });
+    expect(e.features.whatsappNotifications).toBe(true); // from the record
+    expect(e.features.autoAssignment).toBe(true); // Professional default
+  });
+
+  it('limits block the next one with an upgrade message; Unlimited never blocks', async () => {
+    const { svc } = build({ sub: { plan: 'PROFESSIONAL', planCode: 'GROWTH', endsAt: future }, plans: [growth] });
+    await expect(svc.requireWithinLimit('t1', 'maxDepartments', 2)).resolves.toBeUndefined();
+    await expect(svc.requireWithinLimit('t1', 'maxDepartments', 3)).rejects.toThrow('Your plan allows 3 departments. Upgrade under Subscription to add more.');
+    await expect(svc.requireWithinLimit('t1', 'maxTicketsMonthly', async () => 100)).rejects.toBeInstanceOf(ForbiddenException);
+    const open = build({ sub: { plan: 'ENTERPRISE', endsAt: future }, plans: [{ ...growth, code: 'ENTERPRISE', limits: { maxUsers: 'Unlimited', maxDepartments: 'Unlimited' } }] });
+    await expect(open.svc.requireWithinLimit('t1', 'maxDepartments', 5000)).resolves.toBeUndefined();
+  });
+
+  it('the trial lasts the trial days set on the plan, then falls back to Starter', async () => {
+    const pro = { ...growth, code: 'PROFESSIONAL', name: 'Professional', trialDays: 7, isFreeTrialAllowed: true };
+    const starter = { ...growth, code: 'STARTER', name: 'Starter', monthlyPrice: 2999, trialDays: 0, features: {} };
+    const day = 86400_000;
+    const running = build({ status: 'TRIAL', plans: [pro, starter], createdAt: new Date(Date.now() - 6 * day) });
+    const e = await running.svc.get('t1');
+    expect(e.source).toBe('TRIAL');
+    expect(e.limits.maxUsers).toBe(15); // limits of the plan being tried
+    const over = build({ status: 'TRIAL', plans: [pro, starter], createdAt: new Date(Date.now() - 8 * day) });
+    const o = await over.svc.get('t1');
+    expect(o).toMatchObject({ source: 'EXPIRED', planCode: 'STARTER' });
+    expect(o.features.autoAssignment).toBe(false);
+    // An end date saved at sign-up wins
+    const saved = build({ status: 'TRIAL', plans: [pro, starter], settings: { trialEndsAt: new Date(Date.now() + day).toISOString() }, createdAt: new Date(Date.now() - 30 * day) });
+    expect((await saved.svc.get('t1')).source).toBe('TRIAL');
+  });
+
+  it('no free trial on sale means no trial', async () => {
+    const { svc } = build({ status: 'TRIAL', plans: [{ ...growth, code: 'STARTER', trialDays: 0 }] });
+    expect((await svc.get('t1')).source).toBe('EXPIRED');
   });
 });
 

@@ -39,6 +39,12 @@ export class SignupDto {
   @IsOptional()
   timezone?: string;
 
+  @ApiPropertyOptional({ example: 'PROFESSIONAL', description: 'Plan picked on the pricing page (sets the free trial)' })
+  @IsString()
+  @IsOptional()
+  @MaxLength(50)
+  plan?: string;
+
   @ApiProperty({ example: 'Alice Johnson', description: 'Full name of the organization administrator' })
   @IsString()
   @IsNotEmpty({ message: 'Administrator full name is required' })

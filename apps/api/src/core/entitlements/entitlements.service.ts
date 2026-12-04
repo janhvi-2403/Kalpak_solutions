@@ -1,13 +1,29 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { activateDueSubscriptions } from '../billing/plan-schedule';
+import { findPlan, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
 import { defaultFeatureFor, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
 
 export type PlanSource = 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
 
+export type LimitKey = keyof PlanLimits;
+
+const LIMIT_TEXT: Record<LimitKey, (n: number) => string> = {
+  maxUsers: (n) => `Your plan allows ${n} staff member${n === 1 ? '' : 's'}.`,
+  maxDepartments: (n) => `Your plan allows ${n} department${n === 1 ? '' : 's'}.`,
+  maxTicketsMonthly: (n) => `Your plan allows ${n} new ticket${n === 1 ? '' : 's'} a month, and this month's are used up.`,
+};
+
 export interface Entitlements {
+  /** Built-in plan the company's plan is filed under (feature defaults) */
   plan: PlanCode;
+  /** The company's own plan code: a built-in plan or a custom plan */
+  planCode: string;
   planName: string;
+  /** Number limits of the plan; null = unlimited */
+  limits: PlanLimits;
+  /** End of the free trial (trial companies only) */
+  trialEndsAt: string | null;
   /** Where the plan comes from: a paid subscription, a trial (everything on), or none / expired (Starter) */
   source: PlanSource;
   features: Record<FeatureKey, boolean>;
@@ -23,7 +39,8 @@ const CACHE_MS = 60_000;
  *
  * - Active, unexpired subscription → that plan's features (plan record in the database, falling
  *   back to built-in defaults for features the record does not mention).
- * - Trial company without a paid subscription → every feature (so they can try everything).
+ * - Trial company without a paid subscription, until the trial ends → every feature (so they can
+ *   try everything), with the limits of the plan being tried.
  * - Expired or no subscription on a non-trial company → Starter.
  * - Super admin overrides per company win over all of the above.
  */
@@ -41,33 +58,43 @@ export class EntitlementsService {
     // A plan paid in advance starts once the previous one has ended.
     await activateDueSubscriptions(this.prisma, tenantId, now).catch(() => false);
     const [tenant, subscription, policy] = await Promise.all([
-      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { status: true } }),
+      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { status: true, settings: true, createdAt: true } }),
       this.prisma.subscription.findFirst({
         where: { tenantId, status: 'ACTIVE' },
         orderBy: { createdAt: 'desc' },
-        select: { plan: true, endsAt: true },
+        select: { plan: true, planCode: true, endsAt: true },
       }),
       this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { featureOverrides: true } }),
     ]);
 
-    let plan: PlanCode = 'STARTER';
     let source: PlanSource = 'NONE';
     let allOn = false;
+    let info: PlanInfo | null = null;
+    let trialEndsAt: Date | null = null;
     if (subscription && subscription.endsAt > now) {
-      plan = subscription.plan as PlanCode;
+      info = await findPlan(this.prisma, planCodeOf(subscription));
       source = 'SUBSCRIPTION';
     } else if (tenant?.status === 'TRIAL') {
-      plan = 'ENTERPRISE';
-      source = 'TRIAL';
-      allOn = true;
+      // Free trial: every feature, with the limits of the plan being tried, until the trial ends.
+      trialEndsAt = await trialEndsAtOf(this.prisma, tenant);
+      if (trialEndsAt > now) {
+        const s = (tenant.settings ?? {}) as Record<string, unknown>;
+        info = (await trialPlanFor(this.prisma, typeof s.selectedPlan === 'string' ? s.selectedPlan : null)).plan;
+        source = 'TRIAL';
+        allOn = true;
+      } else {
+        source = 'EXPIRED'; // the free trial is over
+      }
     } else if (subscription) {
       source = 'EXPIRED';
     }
+    // No running plan (trial over, expired, never paid): Starter.
+    if (!info && source !== 'TRIAL') info = await findPlan(this.prisma, 'STARTER');
+    const plan: PlanCode = info?.tier ?? (allOn ? 'ENTERPRISE' : 'STARTER');
+    const planCode = info?.code ?? plan;
+    const limits: PlanLimits = info?.limits ?? { maxUsers: null, maxDepartments: null, maxTicketsMonthly: null };
 
-    const planRecord = allOn
-      ? null
-      : await this.prisma.subscriptionPlan.findUnique({ where: { code: plan }, select: { features: true } }).catch(() => null);
-    const recordFeatures = (planRecord?.features ?? {}) as Record<string, unknown>;
+    const recordFeatures = (allOn ? {} : (info?.features ?? {})) as Record<string, unknown>;
 
     const overrides: Partial<Record<FeatureKey, boolean>> = {};
     for (const [k, v] of Object.entries((policy?.featureOverrides ?? {}) as Record<string, unknown>)) {
@@ -81,7 +108,16 @@ export class EntitlementsService {
       features[key] = overrides[key] ?? base;
     }
 
-    const value: Entitlements = { plan, planName: PLAN_NAMES[plan] ?? plan, source, features, overrides };
+    const value: Entitlements = {
+      plan,
+      planCode,
+      planName: info?.name ?? PLAN_NAMES[plan] ?? plan,
+      limits,
+      trialEndsAt: trialEndsAt ? trialEndsAt.toISOString() : null,
+      source,
+      features,
+      overrides,
+    };
     this.cache.set(tenantId, { at: Date.now(), value });
     if (this.cache.size > 2000) this.cache.delete(this.cache.keys().next().value!);
     return value;
@@ -94,6 +130,19 @@ export class EntitlementsService {
   /** Throws a clear "upgrade" error when the company's plan does not include the feature. */
   async require(tenantId: string, feature: FeatureKey): Promise<void> {
     if (!(await this.has(tenantId, feature))) throw new ForbiddenException(upgradeMessage(feature));
+  }
+
+  /**
+   * Throws a clear "upgrade" error when adding one more would go past the plan's limit.
+   * `used` is how many the company has now (or this month, for tickets).
+   */
+  async requireWithinLimit(tenantId: string, key: LimitKey, used: number | (() => Promise<number>)): Promise<void> {
+    const max = (await this.get(tenantId)).limits[key];
+    if (max === null) return;
+    const count = typeof used === 'function' ? await used() : used;
+    if (count >= max) {
+      throw new ForbiddenException(`${LIMIT_TEXT[key](max)} Upgrade under Subscription to add more.`);
+    }
   }
 
   /** Call after a plan or override change so it applies immediately. */

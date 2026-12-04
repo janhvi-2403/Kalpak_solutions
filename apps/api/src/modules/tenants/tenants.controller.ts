@@ -347,7 +347,7 @@ export class TenantsController {
     @Param('id') tenantId: string,
     @CurrentUser() user: UserPrincipal,
     @Body() dto: {
-      plan: 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE';
+      plan: string;
       billingCycle?: 'MONTHLY' | 'ANNUAL';
       status?: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'CANCELLED';
       endsAt?: string;

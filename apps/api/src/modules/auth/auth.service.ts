@@ -7,6 +7,7 @@ import {
   BadRequestException,
   InternalServerErrorException,
 } from '@nestjs/common';
+import { trialPlanFor } from '../../core/billing/plan-catalog';
 import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../../core/mail/mail.service';
@@ -406,6 +407,11 @@ export class AuthService {
       throw new InternalServerErrorException('System role CLIENT_ADMIN could not be initialized');
     }
 
+    // Free trial: the plan picked on the pricing page when it offers one, otherwise the longest
+    // free trial on sale. The trial ends after that plan's trial days.
+    const trial = await trialPlanFor(this.prisma, dto.plan ?? null).catch(() => ({ plan: null, days: 0 }));
+    const trialEndsAt = new Date(Date.now() + trial.days * 86_400_000);
+
     // 8. Create Tenant, User, and Membership inside transaction with P2002 collision safety
     let creationResult: { tenant: any; user: any; token: string };
     try {
@@ -420,6 +426,8 @@ export class AuthService {
               phoneNumber: normalizedPhone,
               country: dto.country || null,
               timezone: timezoneToSave,
+              selectedPlan: (trial.plan?.code ?? (dto.plan ? String(dto.plan).toUpperCase() : null)) || null,
+              trialEndsAt: trialEndsAt.toISOString(),
               onboarding: {
                 completed: false,
                 currentStep: 1,

@@ -1,12 +1,7 @@
 import { logger } from '@kalpak/logger';
+import { findPlan, planCodeOf, userQuotaOf } from './plan-catalog';
 
-/** Order of the plans, lowest first. Paying for a higher plan is an upgrade. */
-export const PLAN_RANK: Record<string, number> = { STARTER: 0, PROFESSIONAL: 1, ENTERPRISE: 2 };
-
-/** Employee limit per plan (same as PLAN_PRICING.maxTechnicians). */
-export const PLAN_USER_LIMIT: Record<string, number> = { STARTER: 5, PROFESSIONAL: 25, ENTERPRISE: 9999 };
-
-export const planLabel = (plan: string) => plan.charAt(0) + plan.slice(1).toLowerCase();
+export { PLAN_RANK, planLabel } from './plan-catalog';
 
 /**
  * A plan paid in advance (renewal, or a switch to another plan) waits as SCHEDULED until the
@@ -20,6 +15,7 @@ export async function activateDueSubscriptions(prisma: any, tenantId: string, no
     orderBy: { startsAt: 'asc' },
   });
   if (!due) return false;
+  const plan = await findPlan(prisma, planCodeOf(due));
 
   await prisma.$transaction(async (tx: any) => {
     await tx.subscription.updateMany({
@@ -32,10 +28,10 @@ export async function activateDueSubscriptions(prisma: any, tenantId: string, no
       data: {
         subscriptionStartsAt: due.startsAt,
         subscriptionEndsAt: due.endsAt,
-        maxUsersQuota: PLAN_USER_LIMIT[due.plan] ?? 5,
+        maxUsersQuota: userQuotaOf(plan),
       },
     });
   });
-  logger.info({ tenantId, subscriptionId: due.id, plan: due.plan }, 'Scheduled plan started');
+  logger.info({ tenantId, subscriptionId: due.id, plan: planCodeOf(due) }, 'Scheduled plan started');
   return true;
 }

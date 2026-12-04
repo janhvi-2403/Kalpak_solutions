@@ -626,7 +626,9 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
 
       showToast(
         'success',
-        `Client "${planChangeTarget.tenant.name}" successfully upgraded/changed to ${planChangeTarget.targetPlanId}!`
+        `Client "${planChangeTarget.tenant.name}" is now on ${
+          plans.find((p) => planKey(p) === planChangeTarget.targetPlanId)?.name ?? planChangeTarget.targetPlanId
+        }.`
       );
       setPlanChangeTarget(null);
 
@@ -1620,34 +1622,12 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Currency</label>
-                    <select
-                      value={editingPlan.currency}
-                      onChange={(e) => setEditingPlan({ ...editingPlan, currency: e.target.value })}
-                      className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800"
-                    >
-                      <option value="INR">INR (₹) - Indian Rupee</option>
-                      <option value="USD">USD ($) - US Dollar</option>
-                      <option value="EUR">EUR (€) - Euro</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Price Change Effective Date</label>
-                    <Input
-                      type="date"
-                      value={editingPlan.effectiveDate === 'Immediate' ? new Date().toISOString().slice(0, 10) : editingPlan.effectiveDate}
-                      onChange={(e) => setEditingPlan({ ...editingPlan, effectiveDate: e.target.value })}
-                    />
-                  </div>
-                </div>
-
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600 space-y-1">
-                  <span className="font-bold text-slate-800 block text-[11px]">Notice on Price Adjustments:</span>
+                  <span className="font-bold text-slate-800 block text-[11px]">How these settings apply</span>
                   <p className="text-[11px] leading-relaxed">
-                    Existing clients retain their grandfathered contract rate until scheduled annual renewal, protecting customer trust.
+                    Prices are in Indian Rupees (₹) and apply from the next payment. Companies keep what they already paid for until
+                    their current period ends. The free trial starts when a company signs up and lasts the number of days set here
+                    (the longest free trial on sale is used when a company did not pick a plan).
                   </p>
                 </div>
               </div>
@@ -1659,7 +1639,9 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                 <div>
                   <span className="font-bold text-slate-800 block">Numeric Capacity &amp; Resource Quotas</span>
                   <p className="text-[11px] text-slate-500 mt-0.5">
-                    Define maximum staff, department, storage, and ticket quotas enforced for organizations on this tier.
+                    Staff, departments and new tickets per month are enforced: a company on this plan cannot add more once it
+                    reaches the number, and is asked to upgrade. Use Unlimited (or 0) for no limit. Emails and WhatsApp messages
+                    from customers always become tickets.
                   </p>
                 </div>
 
@@ -1739,7 +1721,9 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                   </div>
 
                   <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/50 space-y-2">
-                    <label className="text-xs font-bold text-slate-800 block">Cloud Storage (GB)</label>
+                    <label className="text-xs font-bold text-slate-800 block">
+                      Cloud Storage (GB) <span className="font-normal text-slate-500">· shown on the pricing page only</span>
+                    </label>
                     <Input
                       value={String(editingPlan.limits.storageGb)}
                       onChange={(e) =>
@@ -2253,8 +2237,8 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                   onChange={(e) => setPlanChangeTarget({ ...planChangeTarget, targetPlanId: e.target.value })}
                   className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-900"
                 >
-                  {plans.map((p) => (
-                    <option key={p.id} value={p.id}>
+                  {plans.filter((p) => p.status === 'ACTIVE' || planKey(p) === planChangeTarget.targetPlanId).map((p) => (
+                    <option key={p.id} value={planKey(p)}>
                       {p.name} ({p.badge}) - {formatINR(p.annualMonthlyPrice)}/mo
                     </option>
                   ))}
@@ -2280,7 +2264,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
             {(() => {
               const currentPlanId = (planChangeTarget.tenant.plan || 'STARTER').toUpperCase();
               const currentPlan: PlanDefinition = plans.find((p) => p.id === currentPlanId) || INITIAL_CANONICAL_PLANS[0]!;
-              const targetPlan: PlanDefinition = plans.find((p) => p.id === planChangeTarget.targetPlanId) || INITIAL_CANONICAL_PLANS[0]!;
+              const targetPlan: PlanDefinition = plans.find((p) => planKey(p) === planChangeTarget.targetPlanId) || INITIAL_CANONICAL_PLANS[0]!;
               const isUpgrade = targetPlan.displayOrder > currentPlan.displayOrder;
 
               return (
