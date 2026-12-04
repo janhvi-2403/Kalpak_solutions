@@ -1,4 +1,4 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiHideProperty, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsString,
   IsNotEmpty,
@@ -130,4 +130,11 @@ export class CreatePlanDto {
   @IsOptional()
   @IsArray()
   highlights?: string[];
+
+  // Sent by older versions of the plan form; accepted and ignored (not stored).
+  @ApiHideProperty() @IsOptional() id?: unknown;
+  @ApiHideProperty() @IsOptional() billingIntervals?: unknown;
+  @ApiHideProperty() @IsOptional() effectiveDate?: unknown;
+  @ApiHideProperty() @IsOptional() createdAt?: unknown;
+  @ApiHideProperty() @IsOptional() updatedAt?: unknown;
 }
