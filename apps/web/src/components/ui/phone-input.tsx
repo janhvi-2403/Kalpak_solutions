@@ -1,13 +1,13 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useId } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import {
   getSupportedCountries,
   normalizePhoneNumber,
   CountryCallingCodeOption,
   CountryCode,
 } from '@kalpak/validation';
-import { Search, ChevronDown, Check } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 
 export interface PhoneInputProps {
   id?: string;
@@ -38,12 +38,8 @@ export function PhoneInput({
   const [countries, setCountries] = useState<CountryCallingCodeOption[]>([]);
   const [selectedCountryCode, setSelectedCountryCode] = useState<CountryCode>(defaultCountry);
   const [nationalNumber, setNationalNumber] = useState('');
-  const [isCountryOpen, setIsCountryOpen] = useState(false);
-  const [countrySearchQuery, setCountrySearchQuery] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  const containerRef = useRef<HTMLDivElement>(null);
-  const countrySearchRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setCountries(getSupportedCountries());
@@ -76,37 +72,10 @@ export function PhoneInput({
       flag: '🇮🇳',
     };
 
-  // Filter countries for search
-  const filteredCountries = countries.filter((c) => {
-    if (!countrySearchQuery.trim()) return true;
-    const q = countrySearchQuery.toLowerCase().trim();
-    return (
-      c.name.toLowerCase().includes(q) ||
-      c.dialCode.toLowerCase().includes(q) ||
-      c.code.toLowerCase().includes(q)
-    );
-  });
-
-  // Close dropdown on outside click
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setIsCountryOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
-
-  // Focus search input when country dropdown opens
-  useEffect(() => {
-    if (isCountryOpen) {
-      setCountrySearchQuery('');
-      setTimeout(() => {
-        countrySearchRef.current?.focus();
-      }, 50);
-    }
-  }, [isCountryOpen]);
+  // Country list in alphabetical order for the dropdown (India first)
+  const sortedCountries = [...countries].sort((a, b) =>
+    a.code === 'IN' ? -1 : b.code === 'IN' ? 1 : a.name.localeCompare(b.name),
+  );
 
   // Handle phone number input changes
   const handlePhoneChange = (inputVal: string, country = selectedCountryCode) => {
@@ -129,123 +98,64 @@ export function PhoneInput({
     }
   };
 
-  const handleCountrySelect = (newCountry: CountryCallingCodeOption) => {
-    setSelectedCountryCode(newCountry.code);
-    setIsCountryOpen(false);
+  const handleCountrySelect = (code: CountryCode) => {
+    setSelectedCountryCode(code);
     if (nationalNumber) {
-      handlePhoneChange(nationalNumber, newCountry.code);
+      handlePhoneChange(nationalNumber, code);
     }
   };
 
   const displayError = error || validationError;
 
+  const boxBorder = displayError
+    ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
+    : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100';
+
   return (
-    <div className="w-full relative" ref={containerRef}>
+    <div className="w-full">
       {label && (
         <label htmlFor={`${id}-phone`} className="block text-sm font-medium text-slate-700 mb-1.5">
           {label} {required && <span className="text-red-500">*</span>}
         </label>
       )}
 
-      <div className="relative flex rounded-xl shadow-xs">
-        {/* Country Selector Dropdown Button */}
-        <button
-          type="button"
-          id={`${id}-country-btn`}
-          onClick={() => setIsCountryOpen(!isCountryOpen)}
-          aria-haspopup="listbox"
-          aria-expanded={isCountryOpen}
-          aria-label={`Select country code. Current: ${selectedCountry.name} (${selectedCountry.dialCode})`}
-          className={`shrink-0 z-10 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs font-medium text-slate-800 bg-slate-50 border rounded-l-xl transition-colors hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-100 ${
-            displayError ? 'border-red-300' : 'border-slate-300 border-r-0'
+      <div className="flex gap-2">
+        {/* Country code: shows the flag and code; the browser's own list opens on click */}
+        <div
+          className={`relative shrink-0 rounded-lg border bg-white focus-within:ring-2 ${
+            displayError ? 'border-red-300 focus-within:ring-red-200' : 'border-slate-300 focus-within:border-orange-500 focus-within:ring-orange-100'
           }`}
         >
-          <span className="text-base leading-none" aria-hidden="true">
-            {selectedCountry.flag}
-          </span>
-          <span className="font-semibold text-slate-900">{selectedCountry.dialCode}</span>
-          <ChevronDown
-            className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isCountryOpen ? 'rotate-180' : ''}`}
-          />
-        </button>
-
-        {/* Phone Input Box */}
-        <div className="relative w-full">
-          <input
-            type="tel"
-            id={`${id}-phone`}
-            value={nationalNumber}
-            onChange={(e) => handlePhoneChange(e.target.value)}
-            placeholder={placeholder}
-            className={`w-full px-3.5 py-2.5 bg-white border rounded-r-xl text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 focus:ring-offset-0 disabled:bg-slate-50 ${
-              displayError
-                ? 'border-red-300 focus:border-red-500 focus:ring-red-200'
-                : 'border-slate-300 focus:border-orange-500 focus:ring-orange-100'
-            }`}
-          />
+          <div className="pointer-events-none flex h-full items-center gap-1.5 px-3 py-2.5 text-sm text-slate-900" aria-hidden="true">
+            <span className="text-base leading-none">{selectedCountry.flag}</span>
+            <span className="font-semibold">{selectedCountry.dialCode}</span>
+            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+          </div>
+          <select
+            id={`${id}-country`}
+            value={selectedCountryCode}
+            onChange={(e) => handleCountrySelect(e.target.value as CountryCode)}
+            aria-label={`Country code. Current: ${selectedCountry.name} (${selectedCountry.dialCode})`}
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+          >
+            {sortedCountries.map((c) => (
+              <option key={c.code} value={c.code}>
+                {c.name} ({c.dialCode})
+              </option>
+            ))}
+          </select>
         </div>
 
-        {/* Country Selector Popover */}
-        {isCountryOpen && (
-          <div className="absolute top-full left-0 z-50 mt-1.5 w-72 sm:w-80 bg-white border border-slate-200 rounded-xl shadow-xl shadow-slate-200/50 overflow-hidden">
-            {/* Search Country Input */}
-            <div className="p-2 border-b border-slate-100 bg-slate-50/50">
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  ref={countrySearchRef}
-                  type="text"
-                  value={countrySearchQuery}
-                  onChange={(e) => setCountrySearchQuery(e.target.value)}
-                  placeholder="Search country or code (e.g. India, +1, Japan)"
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-orange-500 focus:ring-1 focus:ring-orange-500"
-                />
-              </div>
-            </div>
-
-            {/* Country List */}
-            <ul
-              role="listbox"
-              id={`${id}-country-listbox`}
-              className="max-h-56 overflow-y-auto py-1 text-xs divide-y divide-slate-50"
-            >
-              {filteredCountries.length === 0 ? (
-                <li className="px-4 py-5 text-center text-slate-400">
-                  <p className="font-medium">No countries found</p>
-                </li>
-              ) : (
-                filteredCountries.map((c) => {
-                  const isSelected = c.code === selectedCountryCode;
-                  return (
-                    <li
-                      key={c.code}
-                      role="option"
-                      aria-selected={isSelected}
-                      onClick={() => handleCountrySelect(c)}
-                      className={`px-3 py-2 cursor-pointer flex items-center justify-between transition-colors ${
-                        isSelected
-                          ? 'bg-orange-50 text-orange-950 font-semibold'
-                          : 'text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 pr-2">
-                        <span className="text-base leading-none shrink-0" aria-hidden="true">
-                          {c.flag}
-                        </span>
-                        <span className="truncate">{c.name}</span>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="font-mono text-slate-400 text-[11px]">{c.dialCode}</span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-orange-600" />}
-                      </div>
-                    </li>
-                  );
-                })
-              )}
-            </ul>
-          </div>
-        )}
+        {/* Phone number: same look as the other text fields */}
+        <input
+          type="tel"
+          id={`${id}-phone`}
+          value={nationalNumber}
+          onChange={(e) => handlePhoneChange(e.target.value)}
+          placeholder={placeholder}
+          required={required}
+          className={`w-full min-w-0 px-3.5 py-2.5 bg-white border rounded-lg text-sm text-slate-900 transition-colors placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-offset-0 disabled:bg-slate-50 ${boxBorder}`}
+        />
       </div>
 
       {displayError ? (
