@@ -10,6 +10,21 @@ export interface PlanLimits {
   maxUsers: number | null;
   maxDepartments: number | null;
   maxTicketsMonthly: number | null;
+  /** AI calls included per month (routing + chatbot); 0 = no AI, null = unlimited */
+  aiCallsMonthly: number | null;
+}
+
+/** AI calls a month included in each built-in plan when the plan record does not say. */
+export const AI_CALLS_MONTHLY_DEFAULT: Record<PlanTierCode, number> = { STARTER: 0, PROFESSIONAL: 1000, ENTERPRISE: 5000 };
+
+/** AI allowance from a plan record: unlike the other limits, 0 means "no AI" (not unlimited). */
+export function aiLimit(value: unknown, tier: PlanTierCode): number | null {
+  if (value === null || value === undefined || value === '') return AI_CALLS_MONTHLY_DEFAULT[tier];
+  if (typeof value === 'string' && value.trim().toLowerCase().startsWith('unlimited')) return null;
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n)) return AI_CALLS_MONTHLY_DEFAULT[tier];
+  if (n >= UNLIMITED) return null;
+  return Math.max(0, n);
 }
 
 /** Everything the billing and limit checks need to know about one plan. */
@@ -46,12 +61,13 @@ export function limitNumber(value: unknown): number | null {
   return n;
 }
 
-export function readLimits(raw: unknown): PlanLimits {
+export function readLimits(raw: unknown, tier: PlanTierCode = 'STARTER'): PlanLimits {
   const l = (raw ?? {}) as Record<string, unknown>;
   return {
     maxUsers: limitNumber(l.maxUsers),
     maxDepartments: limitNumber(l.maxDepartments),
     maxTicketsMonthly: limitNumber(l.maxTicketsMonthly),
+    aiCallsMonthly: aiLimit(l.aiCallsMonthly, tier),
   };
 }
 
@@ -70,10 +86,11 @@ export function tierFor(code: string, monthlyPrice: number): PlanTierCode {
 
 function fromRecord(p: any): PlanInfo {
   const monthlyPrice = Number(p.monthlyPrice) || 0;
+  const tier = tierFor(p.code || p.id, monthlyPrice);
   return {
     code: String(p.code || p.id).toUpperCase(),
     name: String(p.name || p.code),
-    tier: tierFor(p.code || p.id, monthlyPrice),
+    tier,
     status: String(p.status || 'ACTIVE'),
     monthlyPrice,
     annualMonthlyPrice: Number(p.annualMonthlyPrice) || 0,
@@ -81,7 +98,7 @@ function fromRecord(p: any): PlanInfo {
     discountPercent: Number(p.discountPercent) || 0,
     trialDays: Math.max(0, Math.floor(Number(p.trialDays) || 0)),
     isFreeTrialAllowed: Boolean(p.isFreeTrialAllowed),
-    limits: readLimits(p.limits),
+    limits: readLimits(p.limits, tier),
     features: (p.features ?? {}) as Record<string, unknown>,
     highlights: Array.isArray(p.highlights) ? p.highlights : [],
   };

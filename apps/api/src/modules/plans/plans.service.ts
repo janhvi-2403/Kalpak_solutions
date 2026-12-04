@@ -36,6 +36,7 @@ export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
       maxTicketsMonthly: 'Unlimited',
       storageGb: 5,
       maxIntegrations: 0,
+      aiCallsMonthly: 0,
     },
     features: {
       ticketManagement: true,
@@ -93,6 +94,7 @@ export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
       maxTicketsMonthly: 'Unlimited',
       storageGb: 25,
       maxIntegrations: 5,
+      aiCallsMonthly: 1000,
     },
     features: {
       ticketManagement: true,
@@ -152,6 +154,7 @@ export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
       maxTicketsMonthly: 'Unlimited',
       storageGb: 'Unlimited',
       maxIntegrations: 'Unlimited',
+      aiCallsMonthly: 5000,
     },
     features: {
       ticketManagement: true,

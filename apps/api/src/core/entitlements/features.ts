@@ -29,8 +29,8 @@ export const FEATURES = {
   customSla: { label: 'Custom deadlines and escalation rules', minPlan: 'ENTERPRISE' },
   bulkImportExport: { label: 'Bulk import and export', minPlan: 'PROFESSIONAL' },
   chatbot: { label: 'Customer chatbot', minPlan: 'PROFESSIONAL' },
-  aiChatbot: { label: 'AI answers in the chatbot', minPlan: 'ENTERPRISE' },
-  aiRouting: { label: 'AI ticket routing (Indian languages, unclear tickets)', minPlan: 'ENTERPRISE' },
+  aiChatbot: { label: 'AI answers in the chatbot', minPlan: 'PROFESSIONAL' },
+  aiRouting: { label: 'AI ticket routing (Indian languages, unclear tickets)', minPlan: 'PROFESSIONAL' },
 } satisfies Record<string, FeatureInfo>;
 
 export type FeatureKey = keyof typeof FEATURES;

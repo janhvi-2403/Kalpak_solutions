@@ -10,6 +10,7 @@ export enum NotificationType {
   SLA_BREACH = 'SLA_BREACH',
   TICKET_RESOLVED = 'TICKET_RESOLVED',
   TICKET_CLOSED = 'TICKET_CLOSED',
+  SYSTEM_ALERT = 'SYSTEM_ALERT',
 }
 
 export enum NotificationDeliveryChannel {

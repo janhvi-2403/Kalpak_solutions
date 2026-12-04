@@ -39,6 +39,8 @@ export interface PlanLimits {
   maxTicketsMonthly: number | 'Unlimited';
   storageGb: number | 'Unlimited';
   maxIntegrations: number | 'Unlimited';
+  /** AI calls included per month (Kalpak AI); 0 = no AI; missing = built-in default */
+  aiCallsMonthly?: number | 'Unlimited';
 }
 
 export interface PlanFeatures {
@@ -154,6 +156,7 @@ export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
       maxTicketsMonthly: 'Unlimited',
       storageGb: 5,
       maxIntegrations: 1,
+      aiCallsMonthly: 0,
     },
     features: {
       ticketManagement: true,
@@ -211,6 +214,7 @@ export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
       maxTicketsMonthly: 'Unlimited',
       storageGb: 50,
       maxIntegrations: 5,
+      aiCallsMonthly: 1000,
     },
     features: {
       ticketManagement: true,
@@ -269,6 +273,7 @@ export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
       maxTicketsMonthly: 'Unlimited',
       storageGb: 'Unlimited',
       maxIntegrations: 'Unlimited',
+      aiCallsMonthly: 5000,
     },
     features: {
       ticketManagement: true,
@@ -456,6 +461,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
         maxTicketsMonthly: 'Unlimited',
         storageGb: 20,
         maxIntegrations: 3,
+        aiCallsMonthly: 1000,
       },
       features: {
         ticketManagement: true,
@@ -1825,6 +1831,43 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl border border-violet-200 bg-violet-50/40 space-y-2">
+                    <label className="text-xs font-bold text-slate-800 block">AI Calls per Month (Kalpak AI)</label>
+                    <Input
+                      value={editingPlan.limits.aiCallsMonthly === undefined ? '' : String(editingPlan.limits.aiCallsMonthly)}
+                      placeholder="Plan default"
+                      onChange={(e) => {
+                        const v = e.target.value.trim();
+                        setEditingPlan({
+                          ...editingPlan,
+                          limits: {
+                            ...editingPlan.limits,
+                            aiCallsMonthly: v === '' ? undefined : v.toLowerCase().startsWith('unl') ? 'Unlimited' : Math.max(0, Number(v) || 0),
+                          },
+                        });
+                      }}
+                      className="bg-white font-mono font-bold"
+                    />
+                    <div className="flex gap-1 pt-1">
+                      {['0', '1000', '5000', 'Unlimited'].map((val) => (
+                        <button
+                          key={val}
+                          type="button"
+                          onClick={() =>
+                            setEditingPlan({
+                              ...editingPlan,
+                              limits: { ...editingPlan.limits, aiCallsMonthly: val === 'Unlimited' ? 'Unlimited' : Number(val) },
+                            })
+                          }
+                          className="px-2 py-0.5 rounded text-[10px] bg-white border border-slate-200 hover:border-violet-400 hover:text-violet-600 font-bold"
+                        >
+                          {val}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[10px] text-slate-500">Ticket routing + chatbot answers. 0 = no AI. When used up, the company carries on with rules until next month.</p>
                   </div>
                 </div>
               </div>

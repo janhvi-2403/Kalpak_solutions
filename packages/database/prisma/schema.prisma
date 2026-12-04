@@ -53,6 +53,7 @@ model Tenant {
   ticketAttachments       TicketAttachment[]
   cannedReplies           CannedReply[]
   routingCorrections      RoutingCorrection[]
+  aiUsageAlerts AiUsageAlert[]
   aiUsage                 AiUsage[]
   platformSupportRequests PlatformSupportRequest[]
   whatsappConnection      WhatsAppConnection?
@@ -287,6 +288,8 @@ model TenantPolicy {
   pushNotifications     Boolean             @default(true) @map("push_notifications")
   maxUsersQuota         Int                 @default(25) @map("max_users_quota")
   maxOpenTicketsPerAgent Int                @default(10) @map("max_open_tickets_per_agent")
+  /// AI calls a month set by the super admin for this company only; null = the plan's allowance
+  aiMonthlyAllowance    Int?                @map("ai_monthly_allowance")
   acceptTimeoutMinutes  Int                 @default(120) @map("accept_timeout_minutes")
   allowSelfAssign       Boolean             @default(true) @map("allow_self_assign")
   autoCloseResolvedDays Int                 @default(3) @map("auto_close_resolved_days")
@@ -1394,6 +1397,8 @@ enum NotificationType {
   SLA_BREACH
   TICKET_RESOLVED
   TICKET_CLOSED
+  /// Account notices (e.g. AI allowance used up)
+  SYSTEM_ALERT
 }
 
 enum NotificationDeliveryChannel {
@@ -1759,14 +1764,31 @@ model AiUsage {
   routingCalls Int      @default(0) @map("routing_calls")
   chatbotCalls Int      @default(0) @map("chatbot_calls")
   failures     Int      @default(0)
-  /// Calls refused because the daily limit was reached
+  /// Calls refused because the daily limit or the monthly allowance was reached
   limited      Int      @default(0)
+  /// Tokens sent to and received from the AI (what the provider bills on)
+  inputTokens  Int      @default(0) @map("input_tokens")
+  outputTokens Int      @default(0) @map("output_tokens")
   updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@unique([tenantId, day], map: "uq_ai_usage_tenant_day")
   @@index([day], map: "idx_ai_usage_day")
   @@map("ai_usage")
+}
+
+/// One row per alert sent to a company about its monthly AI allowance (80% and 100%), so each is sent once.
+model AiUsageAlert {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId  String   @map("tenant_id") @db.Uuid
+  /// IST month, e.g. 2026-12
+  month     String   @db.VarChar(7)
+  threshold Int
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, month, threshold], map: "uq_ai_usage_alerts")
+  @@map("ai_usage_alerts")
 }
 
 /// Platform-wide settings changed by the super admin, e.g. key "ai" = {"enabled": true, "dailyLimitPerCompany": 200}

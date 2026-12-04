@@ -1,10 +1,10 @@
 import { Global, Module } from '@nestjs/common';
-import { PlatformAiController } from './platform-ai.controller';
+import { CompanyAiController, PlatformAiController } from './platform-ai.controller';
 import { PlatformAiService } from './platform-ai.service';
 
 @Global()
 @Module({
-  controllers: [PlatformAiController],
+  controllers: [PlatformAiController, CompanyAiController],
   providers: [PlatformAiService],
   exports: [PlatformAiService],
 })

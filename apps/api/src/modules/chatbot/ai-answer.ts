@@ -47,13 +47,28 @@ export function buildPrompt(ctx: AiContext): { system: string; user: string } {
 /**
  * One call to the company's AI provider. Throws with a readable reason (bad key, quota, timeout).
  * json: ask the provider for a JSON object answer.
+ * onUsage: receives the tokens the provider counted (what it bills on), when it reports them.
  */
+export interface AiTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface AiCallOptions {
+  maxTokens?: number;
+  timeoutMs?: number;
+  json?: boolean;
+  onUsage?: (usage: AiTokenUsage) => void;
+}
+
+const toInt = (v: unknown) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
+
 export async function callLlm(
   provider: AiProvider,
   apiKey: string,
   model: string | null | undefined,
   prompt: { system: string; user: string },
-  opts: { maxTokens?: number; timeoutMs?: number; json?: boolean } = {},
+  opts: AiCallOptions = {},
 ): Promise<string> {
   const m = model?.trim() || AI_PROVIDERS[provider].defaultModel;
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? 20_000);
@@ -78,6 +93,9 @@ export async function callLlm(
     if (!res.ok) throw new Error(json?.error?.message || `Gemini returned HTTP ${res.status}`);
     const text = (json?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p?.text ?? '').join('').trim();
     if (!text) throw new Error('Gemini returned an empty answer');
+    const u = json?.usageMetadata;
+    // Thinking tokens are billed as output.
+    if (u) opts.onUsage?.({ inputTokens: toInt(u.promptTokenCount), outputTokens: toInt(u.candidatesTokenCount) + toInt(u.thoughtsTokenCount) });
     return text;
   }
 
@@ -100,6 +118,7 @@ export async function callLlm(
   if (!res.ok) throw new Error(json?.error?.message || `Groq returned HTTP ${res.status}`);
   const text = String(json?.choices?.[0]?.message?.content ?? '').trim();
   if (!text) throw new Error('Groq returned an empty answer');
+  if (json?.usage) opts.onUsage?.({ inputTokens: toInt(json.usage.prompt_tokens), outputTokens: toInt(json.usage.completion_tokens) });
   return text;
 }
 

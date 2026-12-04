@@ -756,6 +756,24 @@ export default function HomePage() {
                             {limits.maxTicketsMonthly || 'Unlimited Tickets & Calls'}
                           </strong>
                         </div>
+                        {(() => {
+                          // Older plan records have no AI allowance: the built-in plan's default applies.
+                          const builtIn: Record<string, number> = { STARTER: 0, PROFESSIONAL: 1000, ENTERPRISE: 5000 };
+                          const raw = (limits as { aiCallsMonthly?: number | 'Unlimited' }).aiCallsMonthly ?? builtIn[String(plan.code).toUpperCase()];
+                          if (raw === undefined) return null;
+                          const text =
+                            raw === 'Unlimited' || Number(raw) >= 9999
+                              ? 'Unlimited'
+                              : Number(raw) > 0
+                                ? `${Number(raw).toLocaleString('en-IN')} / month`
+                                : 'Not included';
+                          return (
+                            <div className="flex justify-between">
+                              <span className="text-slate-500">AI Assist:</span>
+                              <strong className={Number(raw) === 0 ? 'text-slate-400' : 'text-violet-600'}>{text}</strong>
+                            </div>
+                          );
+                        })()}
                         <div className="flex justify-between">
                           <span className="text-slate-500">Storage:</span>
                           <strong className="text-slate-900">

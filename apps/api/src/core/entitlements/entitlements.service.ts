@@ -1,7 +1,7 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { activateDueSubscriptions } from '../billing/plan-schedule';
-import { findPlan, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
+import { AI_CALLS_MONTHLY_DEFAULT, findPlan, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
 import { defaultFeatureFor, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
 
 export type PlanSource = 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
@@ -12,6 +12,7 @@ const LIMIT_TEXT: Record<LimitKey, (n: number) => string> = {
   maxUsers: (n) => `Your plan allows ${n} staff member${n === 1 ? '' : 's'}.`,
   maxDepartments: (n) => `Your plan allows ${n} department${n === 1 ? '' : 's'}.`,
   maxTicketsMonthly: (n) => `Your plan allows ${n} new ticket${n === 1 ? '' : 's'} a month, and this month's are used up.`,
+  aiCallsMonthly: (n) => `Your plan includes ${n} AI call${n === 1 ? '' : 's'} a month, and this month's are used up.`,
 };
 
 export interface Entitlements {
@@ -92,7 +93,7 @@ export class EntitlementsService {
     if (!info && source !== 'TRIAL') info = await findPlan(this.prisma, 'STARTER');
     const plan: PlanCode = info?.tier ?? (allOn ? 'ENTERPRISE' : 'STARTER');
     const planCode = info?.code ?? plan;
-    const limits: PlanLimits = info?.limits ?? { maxUsers: null, maxDepartments: null, maxTicketsMonthly: null };
+    const limits: PlanLimits = info?.limits ?? { maxUsers: null, maxDepartments: null, maxTicketsMonthly: null, aiCallsMonthly: AI_CALLS_MONTHLY_DEFAULT[plan] };
 
     const recordFeatures = (allOn ? {} : (info?.features ?? {})) as Record<string, unknown>;
 

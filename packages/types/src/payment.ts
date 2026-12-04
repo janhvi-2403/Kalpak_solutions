@@ -86,6 +86,8 @@ export interface PlanLimits {
   maxTicketsMonthly: number | 'Unlimited';
   storageGb: number | 'Unlimited';
   maxIntegrations: number | 'Unlimited';
+  /** AI calls included per month; 0 = no AI */
+  aiCallsMonthly?: number | 'Unlimited';
 }
 
 export interface PlanFeatures {

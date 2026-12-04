@@ -38,6 +38,7 @@ import {
   Skeleton,
   Dialog,
 } from '@/components/ui';
+import { AiUsageMeter } from '@/features/ai/ai-usage-meter';
 
 interface TenantPolicy {
   id: string;
@@ -744,6 +745,7 @@ export default function SettingsPage() {
                     </span>
                   </label>
                 )}
+                {can('aiRouting') && <AiUsageMeter />}
               </div>
 
               <Select

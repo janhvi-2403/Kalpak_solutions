@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { PageHeader } from '@/components/ui/page-header';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 import { UpgradeBadge } from '@/lib/entitlements';
+import { AiUsageMeter } from '@/features/ai/ai-usage-meter';
 
 interface SettingsView {
   plan: { chatbot: boolean; aiChatbot: boolean };
@@ -160,13 +161,14 @@ function SetupTab() {
         <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/40 p-4">
           <div className="flex items-center justify-between gap-2">
             <p className="text-sm font-semibold text-slate-900">AI answers (optional)</p>
-            {!view.plan.aiChatbot && <UpgradeBadge plan="Enterprise" />}
+            {!view.plan.aiChatbot && <UpgradeBadge plan="Professional" />}
           </div>
           <p className="text-xs text-slate-600">
             Without AI the bot shows the best matching part of your articles. With AI it writes a short answer from your articles only (it never
             makes things up; if your articles do not cover it, it offers a ticket). The AI is provided by Kalpak — nothing to set up. Customer
             questions are read by Google Gemini.
           </p>
+          {view.plan.aiChatbot && <AiUsageMeter />}
           {view.plan.aiChatbot && !view.aiAvailable && (
             <p className="text-xs text-amber-900">AI is not available right now: {view.aiUnavailableReason}. The bot keeps answering from your articles.</p>
           )}

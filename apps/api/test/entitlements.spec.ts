@@ -96,7 +96,8 @@ describe('Custom plans, limits and trial length', () => {
     const { svc } = build({ sub: { plan: 'PROFESSIONAL', planCode: 'GROWTH', endsAt: future }, plans: [growth] });
     const e = await svc.get('t1');
     expect(e).toMatchObject({ planCode: 'GROWTH', planName: 'Growth', plan: 'PROFESSIONAL', source: 'SUBSCRIPTION' });
-    expect(e.limits).toEqual({ maxUsers: 15, maxDepartments: 3, maxTicketsMonthly: 100 });
+    // No AI allowance on the record: the Professional default applies
+    expect(e.limits).toEqual({ maxUsers: 15, maxDepartments: 3, maxTicketsMonthly: 100, aiCallsMonthly: 1000 });
     expect(e.features.whatsappNotifications).toBe(true); // from the record
     expect(e.features.autoAssignment).toBe(true); // Professional default
   });

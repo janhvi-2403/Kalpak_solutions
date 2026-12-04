@@ -134,6 +134,8 @@ export function NotificationDropdown() {
     switch (type) {
       case 'SLA_BREACH':
         return <AlertTriangle className="w-4 h-4 text-red-600" />;
+      case 'SYSTEM_ALERT':
+        return <AlertTriangle className="w-4 h-4 text-amber-600" />;
       case 'TICKET_ASSIGNED':
         return <UserCheck className="w-4 h-4 text-indigo-600" />;
       case 'TICKET_RESOLVED':
