@@ -665,47 +665,50 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
           <div className="space-y-1.5 max-w-3xl">
             <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-orange-500/20 text-orange-400 text-[11px] font-black uppercase tracking-wider border border-orange-500/30">
               <Shield className="w-3 h-3" />
-              Company Lifecycle & Access Control Rules
+              Company access
             </div>
-            <h2 className="text-base font-extrabold text-white">
-              Platform Status Definitions & Governance Principles
-            </h2>
+            <h2 className="text-base font-extrabold text-white">What each action does</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 text-xs">
-              <div className="p-2.5 rounded-xl bg-slate-800/80 border border-emerald-500/30">
-                <span className="font-extrabold text-emerald-400 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Activate
-                </span>
-                <p className="text-[11px] text-slate-300 mt-1">
-                  Enables a company eligible to use the platform. Logins, technician tools, and portals are active.
-                </p>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-800/80 border border-amber-500/30">
-                <span className="font-extrabold text-amber-400 flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5" /> Suspend
-                </span>
-                <p className="text-[11px] text-slate-300 mt-1">
-                  Temporarily restricts company access due to policy violation, security concern, or unpaid billing.
-                </p>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-800/80 border border-slate-600">
-                <span className="font-extrabold text-slate-400 flex items-center gap-1.5">
-                  <Power className="w-3.5 h-3.5" /> Deactivate
-                </span>
-                <p className="text-[11px] text-slate-300 mt-1">
-                  Administratively disables company with recorded reason. Reactivation requires explicit authorization.
-                </p>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-800/80 border border-purple-500/30">
-                <span className="font-extrabold text-purple-400 flex items-center gap-1.5">
-                  <Database className="w-3.5 h-3.5" /> Data Archival
-                </span>
-                <p className="text-[11px] text-slate-300 mt-1">
-                  Permanent deletion is excluded from standard workflow. Records and audit trails are preserved.
-                </p>
-              </div>
+              {[
+                {
+                  icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+                  title: 'Activate',
+                  color: 'text-emerald-400 border-emerald-500/30',
+                  what: 'The company can use Kalpak normally.',
+                  when: 'New company, or turning a company back on.',
+                },
+                {
+                  icon: <AlertTriangle className="w-3.5 h-3.5" />,
+                  title: 'Suspend',
+                  color: 'text-amber-400 border-amber-500/30',
+                  what: 'Short pause. Staff can sign in but cannot open anything. All data is kept.',
+                  when: 'Unpaid bill or a problem to check. Activate again any time.',
+                },
+                {
+                  icon: <Power className="w-3.5 h-3.5" />,
+                  title: 'Deactivate',
+                  color: 'text-slate-300 border-slate-600',
+                  what: 'Company is closed. Nobody can sign in and its web address stops working. All data is kept.',
+                  when: 'The customer has left. Can still be activated again later.',
+                },
+                {
+                  icon: <Database className="w-3.5 h-3.5" />,
+                  title: 'Delete (bin icon)',
+                  color: 'text-rose-400 border-rose-500/40',
+                  what: 'Removes the company, all its data and its logins forever. Cannot be undone.',
+                  when: 'Fake, test or wrong sign-ups only.',
+                },
+              ].map((x) => (
+                <div key={x.title} className={`p-2.5 rounded-xl bg-slate-800/80 border ${x.color.split(' ')[1]}`}>
+                  <span className={`font-extrabold flex items-center gap-1.5 ${x.color.split(' ')[0]}`}>
+                    {x.icon} {x.title}
+                  </span>
+                  <p className="text-[11px] text-slate-200 mt-1">{x.what}</p>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    <span className="font-semibold text-slate-300">Use when:</span> {x.when}
+                  </p>
+                </div>
+              ))}
             </div>
           </div>
 
