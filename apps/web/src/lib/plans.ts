@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { PlanTier } from '@kalpak/types';
+import { CANONICAL_PLANS, PlanTier } from '@kalpak/types';
+
+const builtIn = (code: string) => CANONICAL_PLANS.find((p) => p.code === code)!;
 
 export interface PlanDetails {
   /** Plan code in capitals: a built-in plan (STARTER…) or a custom plan made by the super admin */
@@ -26,69 +28,45 @@ export const ALL_PLANS: Record<PlanTier, PlanDetails> = {
     name: 'Starter Plan',
     tagline: 'Core Service Management',
     badge: 'Starter Friendly',
-    description: 'Perfect for small teams and workshops establishing structured field service workflows.',
+    description: builtIn('STARTER').description ?? '',
     monthlyPrice: 2999,
     annualMonthlyPrice: 2399,
     annualTotalPrice: 28788,
     discountPercent: 20,
     maxTechnicians: 5,
     maxTechniciansText: 'Up to 5 Technicians',
-    features: [
-      'Up to 5 Technicians / Staff',
-      'Unlimited Tickets & Service Calls',
-      'Customer Profiles & Equipment History',
-      'Centralized Status & SLA Tracking',
-      'Standard SLA Escalation Rules',
-      '2FA Security & Audit Logs',
-      'Email Alerts & Real-Time Notifications',
-    ],
+    features: builtIn('STARTER').highlights,
   },
   PROFESSIONAL: {
     key: 'PROFESSIONAL',
     code: 'professional',
     name: 'Professional Plan',
-    tagline: 'Automated Routing & Scale',
+    tagline: 'Automation & AI',
     badge: 'Most Popular',
     isPopular: true,
-    description: 'Ideal for growing service networks needing automated routing and precision SLA control.',
+    description: builtIn('PROFESSIONAL').description ?? '',
     monthlyPrice: 6999,
     annualMonthlyPrice: 5599,
     annualTotalPrice: 67188,
     discountPercent: 20,
     maxTechnicians: 25,
     maxTechniciansText: 'Up to 25 Technicians',
-    features: [
-      'Up to 25 Technicians / Staff',
-      'Everything in Starter Plan',
-      'Automatic Skill & Dept Ticket Routing',
-      'Technician Workload Balancing & Aging Alerts',
-      'Multi-Tier SLA Escalations & Alerts',
-      'Department-Level Analytics & Reports',
-      'Priority Email & Chat Support',
-    ],
+    features: builtIn('PROFESSIONAL').highlights,
   },
   ENTERPRISE: {
     key: 'ENTERPRISE',
     code: 'enterprise',
     name: 'Enterprise Plan',
-    tagline: 'Enterprise Fleet & Multi-Org',
+    tagline: 'No Limits & WhatsApp',
     badge: 'Maximum Scale',
-    description: 'For large enterprises and multi-location field operations requiring dedicated scale.',
+    description: builtIn('ENTERPRISE').description ?? '',
     monthlyPrice: 14999,
     annualMonthlyPrice: 11999,
     annualTotalPrice: 143988,
     discountPercent: 20,
     maxTechnicians: 9999,
     maxTechniciansText: 'Unlimited Technicians',
-    features: [
-      'Unlimited Technicians & Fleet',
-      'Everything in Professional Plan',
-      'Multi-Location & Multi-Org Hierarchy',
-      'Custom ERP, Webhooks & REST API Integrations',
-      'Dedicated Account Manager & SLA Guarantee',
-      'Custom Role & Permission Matrix',
-      '24/7 Dedicated Priority Phone Support',
-    ],
+    features: builtIn('ENTERPRISE').highlights,
   },
 };
 

@@ -30,6 +30,7 @@ import {
 import { KalpakLogo } from '@/components/KalpakLogo';
 import { RotatingAnnouncementBar } from '@/components/RotatingAnnouncementBar';
 import { useAuth } from '@/lib/auth-context';
+import { CANONICAL_PLANS } from '@kalpak/types';
 
 export default function HomePage() {
   const { user, logout } = useAuth();
@@ -287,7 +288,7 @@ export default function HomePage() {
               </div>
               <h2 className="text-base font-bold text-slate-900">14-Day Free Trial</h2>
               <p className="text-xs text-slate-600 mt-1">
-                Full-featured access for your team. Zero commitment, no credit card required to start.
+                Every feature for your team, once per business. No commitment, no card needed to start.
               </p>
             </div>
 
@@ -450,7 +451,7 @@ export default function HomePage() {
                   <span>⚡ Smart Ticket Assignment</span>
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Automatically assign tickets based on department, role, skills, or workload, with manual assignment when needed.
+                  Manual, Automatic or Hybrid: tickets reach the right department and technician by skills and workload, and the head decides whenever the system is not sure. AI helps with unclear and Indian-language tickets (Professional and Enterprise).
                 </p>
               </div>
               <div className="mt-6 pt-4 border-t border-slate-200/70 flex items-center text-xs font-bold text-amber-600">
@@ -473,7 +474,7 @@ export default function HomePage() {
                   <span>🔔 Multi-Channel Notifications</span>
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Keep customers and support teams informed through Email, WhatsApp, and Push Notifications.
+                  Keep customers and support teams informed through e-mail and in-app notifications, plus WhatsApp on Enterprise.
                 </p>
               </div>
               <div className="mt-6 pt-4 border-t border-slate-200/70 flex items-center text-xs font-bold text-emerald-600">
@@ -643,7 +644,7 @@ export default function HomePage() {
               Simple, Transparent Pricing for Every Service Team
             </h2>
             <p className="mt-3 text-base text-slate-600">
-              Pick the right plan for your service operations. Every plan comes with our <strong>14-Day Free Trial</strong> — no credit card required to start.
+              Pick the right plan for your service operations. New businesses can try Kalpak <strong>free for 14 days</strong> with every feature — no card needed, one free trial per business.
             </p>
 
             {/* Simple Positioning Summary */}
@@ -691,8 +692,7 @@ export default function HomePage() {
 
           {/* Pricing Cards Grid */}
           <div className={`grid grid-cols-1 ${dbPlans.length > 3 ? 'md:grid-cols-2 lg:grid-cols-4' : 'lg:grid-cols-3'} gap-8 items-stretch max-w-7xl mx-auto`}>
-            {dbPlans.length > 0 ? (
-              dbPlans.map((plan: any) => {
+            {(dbPlans.length > 0 ? dbPlans : CANONICAL_PLANS).map((plan: any) => {
                 const isPro = plan.code === 'PROFESSIONAL' || plan.isRecommended;
                 const price = billingCycle === 'annual' ? plan.annualMonthlyPrice : plan.monthlyPrice;
                 const limits = plan.limits || {};
@@ -775,9 +775,11 @@ export default function HomePage() {
                           );
                         })()}
                         <div className="flex justify-between">
-                          <span className="text-slate-500">Storage:</span>
+                          <span className="text-slate-500">Departments:</span>
                           <strong className="text-slate-900">
-                            {limits.storageGb ? `${limits.storageGb} GB Storage` : 'Standard Storage'}
+                            {limits.maxDepartments === 'Unlimited' || Number(limits.maxDepartments) >= 9999 || !limits.maxDepartments
+                              ? 'Unlimited'
+                              : `Up to ${limits.maxDepartments}`}
                           </strong>
                         </div>
                       </div>
@@ -828,323 +830,7 @@ export default function HomePage() {
                     </div>
                   </div>
                 );
-              })
-            ) : (
-              <>
-                {/* 1. Starter Plan (Starter -> Manage) */}
-                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-8 flex flex-col justify-between hover:border-slate-300 transition-all shadow-xs">
-                  <div>
-                    <div className="flex items-center justify-between mb-3">
-                      <div>
-                        <h3 className="text-2xl font-black text-slate-950">Starter</h3>
-                        <span className="text-xs font-extrabold text-orange-600 tracking-wide uppercase">
-                          Starter &rarr; Manage
-                        </span>
-                      </div>
-                      <span className="text-xs font-bold px-2.5 py-1 bg-slate-200/80 text-slate-700 rounded-md">
-                        Up to 5 Technicians
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-600 mb-5 leading-relaxed">
-                      Manage service calls, customer history, and support team operations from one centralized system.
-                    </p>
-
-                    {/* Plan Limits Box */}
-                    <div className="bg-white p-3 rounded-xl border border-slate-200/80 mb-6 text-xs space-y-1 text-slate-700">
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Staff Limit:</span>
-                        <strong className="text-slate-900">Up to 5 Technicians / Staff</strong>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Service Tickets:</span>
-                        <strong className="text-emerald-600">Unlimited Tickets & Calls</strong>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-slate-500">Workspaces:</span>
-                        <strong className="text-slate-900">1 Organization Workspace</strong>
-                      </div>
-                    </div>
-
-                <div className="mb-6">
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-3xl sm:text-4xl font-extrabold text-slate-950">
-                      {billingCycle === 'annual' ? '₹2,399' : '₹2,999'}
-                    </span>
-                    <span className="text-sm font-medium text-slate-500">/month</span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {billingCycle === 'annual'
-                      ? 'Billed annually (₹28,788/yr)'
-                      : 'Billed monthly'}
-                  </p>
-                </div>
-
-                {/* Starter Features List */}
-                <div className="pt-5 border-t border-slate-200 space-y-2.5 text-xs text-slate-700">
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Ticket & Service Call Management</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Customer & Employee Management</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Manual Assignment & Status Tracking</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Comments, Attachments & Ticket History</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Email Notifications</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Basic Dashboard & Reports</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Web Access & Basic Role Management</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 font-semibold text-slate-900">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>2FA Security (Two-Factor Authentication)</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-8 pt-4">
-                <Link
-                  href={starterCheckoutUrl}
-                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-slate-900 bg-white border border-slate-300 hover:bg-slate-100 hover:border-orange-400 hover:text-orange-600 transition-all shadow-xs"
-                >
-                  <span>Buy Now</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-                <p className="text-[11px] text-center text-slate-500 mt-2">
-                  Instant activation • Get started in minutes
-                </p>
-              </div>
-            </div>
-
-            {/* 2. Professional Plan (Professional -> Automate) */}
-            <div className="rounded-2xl bg-white border-2 border-orange-500 p-8 flex flex-col justify-between shadow-xl relative scale-100 lg:-translate-y-2">
-              <div className="absolute -top-3.5 left-1/2 -translate-x-1/2 bg-gradient-to-r from-orange-500 to-amber-600 text-white text-xs font-bold uppercase tracking-wider px-4 py-1 rounded-full shadow-sm whitespace-nowrap">
-                Most Popular • Automate
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-3 mt-2">
-                  <div>
-                    <h3 className="text-2xl font-black text-slate-950">Professional</h3>
-                    <span className="text-xs font-extrabold text-orange-600 tracking-wide uppercase">
-                      Professional &rarr; Automate
-                    </span>
-                  </div>
-                  <span className="text-xs font-bold px-2.5 py-1 bg-orange-100 text-orange-800 rounded-md">
-                    Up to 25 Technicians
-                  </span>
-                </div>
-                <p className="text-xs text-slate-600 mb-5 leading-relaxed">
-                  Automate ticket assignments, SLA escalations, and technician workloads across departments.
-                </p>
-
-                {/* Plan Limits Box */}
-                <div className="bg-orange-50/60 p-3 rounded-xl border border-orange-200/70 mb-6 text-xs space-y-1 text-slate-800">
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">Staff Limit:</span>
-                    <strong className="text-slate-950">Up to 25 Technicians & Dispatchers</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">Assignment:</span>
-                    <strong className="text-orange-700 font-bold">Role, Skill & Workload Based</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-600">SLA Monitoring:</span>
-                    <strong className="text-emerald-700">Real-Time Aging & Alerts</strong>
-                  </div>
-                </div>
-
-                <div className="mb-6">
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-3xl sm:text-4xl font-extrabold text-slate-950">
-                      {billingCycle === 'annual' ? '₹5,599' : '₹6,999'}
-                    </span>
-                    <span className="text-sm font-medium text-slate-500">/month</span>
-                  </div>
-                  <p className="text-xs text-orange-700 font-medium mt-1">
-                    {billingCycle === 'annual'
-                      ? 'Save ₹16,800/yr with annual billing • 14-Day Free Trial'
-                      : 'Billed monthly • 14-Day Free Trial'}
-                  </p>
-                </div>
-
-                {/* Professional Features List */}
-                <div className="pt-5 border-t border-slate-100 space-y-2.5 text-xs text-slate-700">
-                  <div className="text-xs font-bold text-orange-600 uppercase tracking-wider mb-1">
-                    Everything in Starter, plus:
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Automatic Assignment — Role, Department & Skills</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Equal Ticket Distribution (Workload Balancing)</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Employee-on-Behalf Ticket Creation</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Mobile + Web Access</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Email + Push Notifications</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Ticket Aging & Escalation Alerts</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Advanced Dashboards & Reports</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Bulk Import/Export & API Integration</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 font-semibold text-slate-900">
-                    <CheckCircle2 className="w-4 h-4 text-orange-600 shrink-0" />
-                    <span>Advanced Roles & Permissions</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-8 pt-4">
-                <Link
-                  href="/signup?plan=professional"
-                  className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-bold text-white bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-600 hover:to-amber-700 shadow-md hover:shadow-lg transition-all"
-                >
-                  <span>Start Trial</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-                <p className="text-[11px] text-center text-slate-500 mt-2">
-                  Instant activation • 14 days full access
-                </p>
-              </div>
-            </div>
-
-            {/* 3. Enterprise Plan (Enterprise -> Scale) */}
-            <div className="rounded-2xl bg-slate-50 border border-slate-200 p-8 flex flex-col justify-between hover:border-slate-300 transition-all shadow-xs">
-              <div>
-                <div className="flex items-center justify-between mb-3">
-                  <div>
-                    <h3 className="text-2xl font-black text-slate-950">Enterprise</h3>
-                    <span className="text-xs font-extrabold text-orange-600 tracking-wide uppercase">
-                      Enterprise &rarr; Scale
-                    </span>
-                  </div>
-                  <span className="text-xs font-bold px-2.5 py-1 bg-slate-200/80 text-slate-700 rounded-md">
-                    Unlimited Scale
-                  </span>
-                </div>
-                <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1">
-                  For large & multi-location organizations
-                </div>
-                <p className="text-xs text-slate-600 mb-5 leading-relaxed">
-                  Scale across multiple branches, territories, and integrate with custom ERP and CRM systems.
-                </p>
-
-                {/* Plan Limits Box */}
-                <div className="bg-white p-3 rounded-xl border border-slate-200/80 mb-6 text-xs space-y-1 text-slate-700">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">User Limits:</span>
-                    <strong className="text-slate-950">Unlimited Technicians & Admins</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Multi-Location:</span>
-                    <strong className="text-emerald-600">Multi-Org & Branch Support</strong>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Support Level:</span>
-                    <strong className="text-slate-900">Dedicated Account Manager</strong>
-                  </div>
-                </div>
-
-                <div className="mb-6">
-                  <div className="flex items-baseline gap-1">
-                    <span className="text-3xl sm:text-4xl font-extrabold text-slate-950">
-                      {billingCycle === 'annual' ? '₹11,999' : '₹14,999'}
-                    </span>
-                    <span className="text-sm font-medium text-slate-500">/month</span>
-                  </div>
-                  <p className="text-xs text-slate-500 mt-1">
-                    Custom scale or unlimited seats available
-                  </p>
-                </div>
-
-                {/* Enterprise Features List */}
-                <div className="pt-5 border-t border-slate-200 space-y-2.5 text-xs text-slate-700">
-                  <div className="text-xs font-bold text-orange-600 uppercase tracking-wider mb-1">
-                    Everything in Professional, plus:
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Multi-Location & Multi-Organization Management</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 font-semibold text-slate-900">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Email + WhatsApp + Push Notifications</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Advanced Workflow & Routing Configuration</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Flexible Closure & Client Configurations</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Enterprise API Integrations</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Advanced Analytics & Reporting</span>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Custom Limits, Configuration & Enterprise Support</span>
-                  </div>
-                  <div className="flex items-center gap-2.5 font-semibold text-slate-900">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Subscription & Payment Management</span>
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-8 pt-4">
-                <Link
-                  href="#contact"
-                  className="w-full inline-flex items-center justify-center gap-2.5 py-3.5 px-5 rounded-xl font-bold text-white bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 hover:from-orange-600 hover:to-amber-600 border border-slate-700/80 hover:border-orange-500 shadow-md hover:shadow-xl hover:shadow-orange-500/20 transition-all duration-300 group"
-                >
-                  <Mail className="w-4 h-4 text-orange-400 group-hover:text-white transition-colors shrink-0" />
-                  <span>Contact Us</span>
-                  <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-white group-hover:translate-x-1 transition-all shrink-0" />
-                </Link>
-                <p className="text-[11px] text-center text-slate-500 mt-2">
-                  Talk to our solutions team • Custom deployment
-                </p>
-              </div>
-            </div>
-          </>
-        )}
+              })}
           </div>
         </div>
       </section>
@@ -1439,7 +1125,7 @@ export default function HomePage() {
                   14-Day Free Trial Guarantee:
                 </span>
                 <span className="text-xs text-slate-400">
-                  Explore full features with your field technicians. No credit card required.
+                  Explore every feature with your field technicians, once per business. No card needed.
                 </span>
               </div>
             </div>

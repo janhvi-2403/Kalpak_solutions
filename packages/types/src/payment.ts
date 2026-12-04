@@ -90,28 +90,19 @@ export interface PlanLimits {
   aiCallsMonthly?: number | 'Unlimited';
 }
 
+/** Plan feature switches; see PLAN_FEATURE_LABELS (plans.ts) for the full list. */
 export interface PlanFeatures {
-  ticketManagement: boolean;
-  customerPortal: boolean;
-  manualAssignment: boolean;
-  autoAssignment: boolean;
-  workloadBalancing: boolean;
-  employeeOnBehalf: boolean;
-  ticketAgingAlerts: boolean;
-  emailNotifications: boolean;
-  pushNotifications: boolean;
-  whatsappNotifications: boolean;
-  mobileAccess: boolean;
-  basicReports: boolean;
-  advancedReports: boolean;
-  apiIntegration: boolean;
-  bulkImportExport: boolean;
-  customWorkflows: boolean;
-  customSla: boolean;
-  multiLocation: boolean;
-  ssoSaml: boolean;
-  dedicatedManager: boolean;
-  slaUptime999: boolean;
+  autoAssignment?: boolean;
+  workloadBalancing?: boolean;
+  employeeOnBehalf?: boolean;
+  ticketAgingAlerts?: boolean;
+  whatsappNotifications?: boolean;
+  advancedReports?: boolean;
+  customSla?: boolean;
+  bulkImportExport?: boolean;
+  chatbot?: boolean;
+  aiChatbot?: boolean;
+  aiRouting?: boolean;
   [key: string]: boolean | string | undefined;
 }
 

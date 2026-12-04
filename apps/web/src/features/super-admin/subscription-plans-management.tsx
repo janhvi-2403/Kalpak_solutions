@@ -28,6 +28,7 @@ import { Button, Input, Dialog } from '@/components/ui';
 import { apiClient } from '@/lib/api-client';
 import { CompanyFeaturesDialog } from './company-features-dialog';
 import { FeaturesEntitlementsManagement } from './entitlements-management';
+import { CANONICAL_PLANS, PLAN_FEATURE_LABELS, type PlanFeatures as SharedPlanFeatures } from '@kalpak/types';
 
 // ── Types & Interfaces ─────────────────────────────────────────────────────────
 
@@ -43,54 +44,9 @@ export interface PlanLimits {
   aiCallsMonthly?: number | 'Unlimited';
 }
 
-export interface PlanFeatures {
-  ticketManagement: boolean;
-  customerPortal: boolean;
-  manualAssignment: boolean;
-  autoAssignment: boolean;
-  workloadBalancing: boolean;
-  employeeOnBehalf: boolean;
-  ticketAgingAlerts: boolean;
-  emailNotifications: boolean;
-  pushNotifications: boolean;
-  whatsappNotifications: boolean;
-  mobileAccess: boolean;
-  basicReports: boolean;
-  advancedReports: boolean;
-  apiIntegration: boolean;
-  bulkImportExport: boolean;
-  customWorkflows: boolean;
-  customSla: boolean;
-  multiLocation: boolean;
-  ssoSaml: boolean;
-  dedicatedManager: boolean;
-  slaUptime999: boolean;
-  [key: string]: boolean | string | undefined;
-}
+export type PlanFeatures = SharedPlanFeatures;
 
-export const STANDARD_FEATURE_LABELS: Record<string, string> = {
-  ticketManagement: 'Ticket Management & Calls',
-  customerPortal: 'Customer Self-Service Portal',
-  manualAssignment: 'Manual Assignment & Dispatch',
-  autoAssignment: 'Automatic Assignment Engine',
-  workloadBalancing: 'Technician Workload Balancing',
-  employeeOnBehalf: 'Employee-on-Behalf Ticket Creation',
-  ticketAgingAlerts: 'SLA Aging & Escalation Alerts',
-  emailNotifications: 'Email Notifications & Alerts',
-  pushNotifications: 'Push Notifications & Web Alerts',
-  whatsappNotifications: 'WhatsApp Instant Alerts',
-  mobileAccess: 'Mobile Technician Field Access',
-  basicReports: 'Basic Operational Dashboards',
-  advancedReports: 'Advanced Analytics & Exports',
-  apiIntegration: 'Public REST API Keys',
-  bulkImportExport: 'Bulk Data Import & CSV Export',
-  customWorkflows: 'Custom Workflow & Ticket Builder',
-  customSla: 'Custom SLA Escalation Rules',
-  multiLocation: 'Multi-Location Support',
-  ssoSaml: 'SSO / SAML Enterprise Auth',
-  dedicatedManager: 'Dedicated Account Manager',
-  slaUptime999: '99.9% Platform Uptime SLA',
-};
+export const STANDARD_FEATURE_LABELS: Record<string, string> = PLAN_FEATURE_LABELS;
 
 export interface PlanDefinition {
   id: string; // 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE' | custom string
@@ -132,184 +88,29 @@ export interface ClientTenant {
 
 // ── Canonical Home Page Plans Data (Exact 1:1 Match) ──────────────────────────
 
-export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = [
-  {
-    id: 'STARTER',
-    name: 'Starter',
-    badge: 'Starter → Manage',
-    description: 'Manage service calls, customer history, and support team operations from one centralized system.',
-    monthlyPrice: 2999,
-    annualMonthlyPrice: 2399,
-    annualTotalPrice: 28788,
-    discountPercent: 20,
-    currency: 'INR',
-    billingIntervals: ['MONTHLY', 'ANNUAL'],
-    trialDays: 0,
-    isFreeTrialAllowed: false,
-    effectiveDate: 'Immediate',
-    status: 'ACTIVE',
-    isRecommended: false,
-    displayOrder: 1,
-    limits: {
-      maxUsers: 5,
-      maxDepartments: 1,
-      maxTicketsMonthly: 'Unlimited',
-      storageGb: 5,
-      maxIntegrations: 1,
-      aiCallsMonthly: 0,
-    },
-    features: {
-      ticketManagement: true,
-      customerPortal: true,
-      manualAssignment: true,
-      autoAssignment: false,
-      workloadBalancing: false,
-      employeeOnBehalf: false,
-      ticketAgingAlerts: false,
-      emailNotifications: true,
-      pushNotifications: false,
-      whatsappNotifications: false,
-      mobileAccess: false,
-      basicReports: true,
-      advancedReports: false,
-      apiIntegration: false,
-      bulkImportExport: false,
-      customWorkflows: false,
-      customSla: false,
-      multiLocation: false,
-      ssoSaml: false,
-      dedicatedManager: false,
-      slaUptime999: false,
-    },
-    highlights: [
-      'Up to 5 Technicians / Staff',
-      'Unlimited Tickets & Calls',
-      '1 Organization Workspace',
-      'Manual Assignment & Status Tracking',
-      'Email Notifications',
-      'Basic Dashboard & Reports',
-      '2FA Security & Audit Logs',
-    ],
-  },
-  {
-    id: 'PROFESSIONAL',
-    name: 'Professional',
-    badge: 'Professional → Automate',
-    description: 'Automate ticket assignments, SLA escalations, and technician workloads across departments.',
-    monthlyPrice: 6999,
-    annualMonthlyPrice: 5599,
-    annualTotalPrice: 67188,
-    discountPercent: 20,
-    currency: 'INR',
-    billingIntervals: ['MONTHLY', 'ANNUAL'],
-    trialDays: 14,
-    isFreeTrialAllowed: true,
-    effectiveDate: 'Immediate',
-    status: 'ACTIVE',
-    isRecommended: true,
-    displayOrder: 2,
-    limits: {
-      maxUsers: 25,
-      maxDepartments: 5,
-      maxTicketsMonthly: 'Unlimited',
-      storageGb: 50,
-      maxIntegrations: 5,
-      aiCallsMonthly: 1000,
-    },
-    features: {
-      ticketManagement: true,
-      customerPortal: true,
-      manualAssignment: true,
-      autoAssignment: true,
-      workloadBalancing: true,
-      employeeOnBehalf: true,
-      ticketAgingAlerts: true,
-      emailNotifications: true,
-      pushNotifications: true,
-      whatsappNotifications: false,
-      mobileAccess: true,
-      basicReports: true,
-      advancedReports: true,
-      apiIntegration: true,
-      bulkImportExport: true,
-      customWorkflows: false,
-      customSla: false,
-      multiLocation: false,
-      ssoSaml: false,
-      dedicatedManager: false,
-      slaUptime999: false,
-    },
-    highlights: [
-      'Up to 25 Technicians & Dispatchers',
-      'Automatic Assignment (Role, Skill & Dept)',
-      'Workload Balancing (Equal Distribution)',
-      'Employee-on-Behalf Ticket Creation',
-      'Mobile + Web Access & Push Alerts',
-      'Ticket Aging & Escalation Alerts',
-      'Bulk Import/Export & API Integration',
-      '14-Day Free Trial Full Access',
-    ],
-  },
-  {
-    id: 'ENTERPRISE',
-    name: 'Enterprise',
-    badge: 'Enterprise → Scale',
-    description: 'Scale across multiple branches, territories, and integrate with custom ERP and CRM systems.',
-    monthlyPrice: 14999,
-    annualMonthlyPrice: 11999,
-    annualTotalPrice: 143988,
-    discountPercent: 20,
-    currency: 'INR',
-    billingIntervals: ['MONTHLY', 'ANNUAL'],
-    trialDays: 14,
-    isFreeTrialAllowed: true,
-    effectiveDate: 'Immediate',
-    status: 'ACTIVE',
-    isRecommended: false,
-    displayOrder: 3,
-    limits: {
-      maxUsers: 'Unlimited',
-      maxDepartments: 'Unlimited',
-      maxTicketsMonthly: 'Unlimited',
-      storageGb: 'Unlimited',
-      maxIntegrations: 'Unlimited',
-      aiCallsMonthly: 5000,
-    },
-    features: {
-      ticketManagement: true,
-      customerPortal: true,
-      manualAssignment: true,
-      autoAssignment: true,
-      workloadBalancing: true,
-      employeeOnBehalf: true,
-      ticketAgingAlerts: true,
-      emailNotifications: true,
-      pushNotifications: true,
-      whatsappNotifications: true,
-      mobileAccess: true,
-      basicReports: true,
-      advancedReports: true,
-      apiIntegration: true,
-      bulkImportExport: true,
-      customWorkflows: true,
-      customSla: true,
-      multiLocation: true,
-      ssoSaml: true,
-      dedicatedManager: true,
-      slaUptime999: true,
-    },
-    highlights: [
-      'Unlimited Technicians & Admins (9,999)',
-      'Multi-Location & Multi-Organization Support',
-      'Email + WhatsApp + Push Notifications',
-      'Custom SLA Policies & Priority Rules',
-      'Custom Ticket Fields & Workflow Builder',
-      'Dedicated Account Manager & 99.9% Uptime SLA',
-      'Unlimited Storage & Custom Data Retention',
-      'SSO / SAML Enterprise Authentication',
-    ],
-  },
-];
+export const INITIAL_CANONICAL_PLANS: PlanDefinition[] = CANONICAL_PLANS.map((p) => ({
+  ...p,
+  badge: p.badge ?? '',
+  description: p.description ?? '',
+  billingIntervals: p.billingIntervals ?? ['MONTHLY', 'ANNUAL'],
+  effectiveDate: p.effectiveDate ?? 'Immediate',
+}));
+
+/**
+ * Whether a plan includes a feature. Plan records saved before a feature existed do not
+ * mention it: the built-in plan of the same level decides then (as the API does).
+ */
+export function planHasFeature(p: PlanDefinition, key: string): boolean {
+  const v = (p.features as Record<string, unknown>)?.[key];
+  if (v !== undefined) return v === true || (typeof v === 'string' && !['false', 'no', ''].includes(v.toLowerCase()));
+  const code = String(p.code || p.id).toUpperCase();
+  const price = Number(p.monthlyPrice) || 0;
+  const tier =
+    CANONICAL_PLANS.find((c) => c.code === code) ??
+    [...CANONICAL_PLANS].reverse().find((c) => price >= c.monthlyPrice) ??
+    CANONICAL_PLANS[0]!;
+  return Boolean(tier.features[key]);
+}
 
 interface Props {
   tenants: ClientTenant[];
@@ -463,30 +264,9 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
         maxIntegrations: 3,
         aiCallsMonthly: 1000,
       },
-      features: {
-        ticketManagement: true,
-        customerPortal: true,
-        manualAssignment: true,
-        autoAssignment: true,
-        workloadBalancing: true,
-        employeeOnBehalf: true,
-        ticketAgingAlerts: true,
-        emailNotifications: true,
-        pushNotifications: true,
-        whatsappNotifications: false,
-        mobileAccess: true,
-        basicReports: true,
-        advancedReports: false,
-        apiIntegration: true,
-        bulkImportExport: true,
-        customWorkflows: false,
-        customSla: false,
-        multiLocation: false,
-        ssoSaml: false,
-        dedicatedManager: false,
-        slaUptime999: false,
-      },
-      highlights: ['Custom tailored quotas', 'Includes Auto Assignment', 'Email & Push Notifications'],
+      features: { ...CANONICAL_PLANS[1]!.features },
+
+      highlights: ['Custom staff and department limits', 'Automatic and Hybrid assignment', 'Customer chatbot with AI answers'],
     };
     setEditingPlan(blankPlan);
     setIsCreatingNew(true);
@@ -1219,12 +999,14 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                     </td>
                   </tr>
                   {[
-                    { key: 'autoAssignment', label: 'Automatic Skill & Department Assignment' },
+                    { key: 'autoAssignment', label: 'Automatic & Hybrid Assignment (Department, Skill)' },
                     { key: 'workloadBalancing', label: 'Equal Ticket Distribution & Workload Balancing' },
                     { key: 'employeeOnBehalf', label: 'Employee-on-Behalf Ticket Creation' },
-                    { key: 'ticketAgingAlerts', label: 'Real-Time SLA Aging & Escalation Alerts' },
-                    { key: 'customWorkflows', label: 'Custom Ticket Fields & Workflow Engine' },
-                    { key: 'customSla', label: 'Custom SLA Policies & Priority Rules' },
+                    { key: 'ticketAgingAlerts', label: 'Overdue Escalation to Heads & Admins' },
+                    { key: 'customSla', label: 'Custom Deadlines & Escalation Rules' },
+                    { key: 'chatbot', label: 'Customer Chatbot' },
+                    { key: 'aiChatbot', label: 'AI Answers in the Chatbot' },
+                    { key: 'aiRouting', label: 'AI Ticket Routing (Indian Languages)' },
                   ].map((row) => (
                     <tr key={row.key} className="hover:bg-slate-50/50">
                       <td className="p-3.5 font-semibold text-slate-800 flex items-center gap-2">
@@ -1241,7 +1023,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                         )}
                       </td>
                       {plans.map((p) => {
-                        const hasFeat = (p.features as any)[row.key];
+                        const hasFeat = planHasFeature(p, row.key);
                         return (
                           <td key={p.id} className="p-3.5 text-center border-l border-slate-100">
                             {hasFeat ? (
@@ -1258,25 +1040,20 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                   {/* Category: Channels & Security */}
                   <tr className="bg-slate-50/80 font-black text-[11px] text-slate-700 uppercase tracking-wider">
                     <td colSpan={plans.length + 1} className="px-4 py-2">
-                      4. Channels, APIs, Analytics &amp; Enterprise Governance
+                      4. Notifications, Data &amp; Reports
                     </td>
                   </tr>
                   {[
-                    { key: 'emailNotifications', label: 'Email Notifications & Custom SMTP' },
-                    { key: 'pushNotifications', label: 'Technician Push Notifications' },
-                    { key: 'mobileAccess', label: 'Mobile + Web Platform Access' },
-                    { key: 'whatsappNotifications', label: 'WhatsApp Customer Instant Notifications' },
-                    { key: 'bulkImportExport', label: 'Bulk Customer & Asset Import/Export (CSV/Excel)' },
-                    { key: 'apiIntegration', label: 'Public REST API Keys & Webhooks' },
-                    { key: 'advancedReports', label: 'Executive Analytics & Drilldown Dashboards' },
-                    { key: 'multiLocation', label: 'Multi-Location & Branch Support' },
-                    { key: 'ssoSaml', label: 'SSO / SAML Enterprise Authentication' },
-                    { key: 'dedicatedManager', label: 'Dedicated Account Manager & 99.9% SLA' },
+                    { key: 'emailNotifications', label: 'E-mail Notifications' },
+                    { key: 'pushNotifications', label: 'In-App Notifications' },
+                    { key: 'whatsappNotifications', label: 'WhatsApp Notifications' },
+                    { key: 'bulkImportExport', label: 'Bulk Import & Export' },
+                    { key: 'advancedReports', label: 'Advanced Reports' },
                   ].map((row) => (
                     <tr key={row.key} className="hover:bg-slate-50/50">
                       <td className="p-3.5 font-semibold text-slate-800">{row.label}</td>
                       {plans.map((p) => {
-                        const hasFeat = (p.features as any)[row.key];
+                        const hasFeat = planHasFeature(p, row.key);
                         return (
                           <td key={p.id} className="p-3.5 text-center border-l border-slate-100">
                             {hasFeat ? (
@@ -2082,9 +1859,12 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
 
                   {/* List of Feature Options */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 max-h-64 overflow-y-auto pr-1">
-                    {Object.entries(editingPlan.features || {}).map(([key, val]) => {
-                      const isIncluded =
-                        val === true || (typeof val === 'string' && val.toLowerCase() !== 'false' && val.toLowerCase() !== 'no');
+                    {[
+                      ...Object.keys(STANDARD_FEATURE_LABELS),
+                      ...Object.keys(editingPlan.features || {}).filter((k) => !STANDARD_FEATURE_LABELS[k]),
+                    ].map((key) => {
+                      const val = (editingPlan.features || {})[key];
+                      const isIncluded = planHasFeature(editingPlan, key);
                       const label =
                         STANDARD_FEATURE_LABELS[key] ||
                         key.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());

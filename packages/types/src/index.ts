@@ -14,6 +14,4 @@ export * from './payment';
 export * from './support-email';
 export * from './incoming-email';
 export * from './outgoing-email';
-
-
-
+export * from './plans';

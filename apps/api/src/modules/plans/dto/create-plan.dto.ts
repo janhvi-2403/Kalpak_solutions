@@ -100,27 +100,17 @@ export class CreatePlanDto {
 
   @ApiPropertyOptional({
     example: {
-      ticketManagement: true,
-      customerPortal: true,
-      manualAssignment: true,
       autoAssignment: true,
       workloadBalancing: true,
       employeeOnBehalf: true,
       ticketAgingAlerts: true,
-      emailNotifications: true,
-      pushNotifications: true,
-      whatsappNotifications: false,
-      mobileAccess: true,
-      basicReports: true,
-      advancedReports: false,
-      apiIntegration: true,
+      advancedReports: true,
       bulkImportExport: true,
-      customWorkflows: false,
+      chatbot: true,
+      aiChatbot: true,
+      aiRouting: true,
+      whatsappNotifications: false,
       customSla: false,
-      multiLocation: false,
-      ssoSaml: false,
-      dedicatedManager: false,
-      slaUptime999: false,
     },
   })
   @IsOptional()
