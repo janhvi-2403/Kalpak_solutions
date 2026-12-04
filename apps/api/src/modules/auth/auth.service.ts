@@ -6,8 +6,11 @@ import {
   ConflictException,
   BadRequestException,
   InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
 import { trialPlanFor } from '../../core/billing/plan-catalog';
+import { recordTrialClaim, trialIdsFor, trialUsedBefore } from '../../core/billing/trial-guard';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../../core/mail/mail.service';
@@ -50,12 +53,14 @@ import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 @Injectable()
 export class AuthService {
   private readonly config = getConfig();
+  private readonly logger = logger;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
     private readonly mailService: MailService,
-    private readonly subdomainResolver: SubdomainResolverService
+    private readonly subdomainResolver: SubdomainResolverService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
 
 
@@ -410,7 +415,11 @@ export class AuthService {
     // Free trial: the plan picked on the pricing page when it offers one, otherwise the longest
     // free trial on sale. The trial ends after that plan's trial days.
     const trial = await trialPlanFor(this.prisma, dto.plan ?? null).catch(() => ({ plan: null, days: 0 }));
-    const trialEndsAt = new Date(Date.now() + trial.days * 86_400_000);
+    // One free trial per business: same admin e-mail, phone or company domain as an earlier trial
+    // means no trial (the company can still sign up and buy a plan).
+    const trialIds = trialIdsFor({ adminEmail: email, businessEmail: dto.businessEmail, phone: normalizedPhone });
+    const trialDenied = trial.days > 0 && (await trialUsedBefore(this.prisma, trialIds));
+    const trialEndsAt = new Date(Date.now() + (trialDenied ? 0 : trial.days) * 86_400_000);
 
     // 8. Create Tenant, User, and Membership inside transaction with P2002 collision safety
     let creationResult: { tenant: any; user: any; token: string };
@@ -428,6 +437,7 @@ export class AuthService {
               timezone: timezoneToSave,
               selectedPlan: (trial.plan?.code ?? (dto.plan ? String(dto.plan).toUpperCase() : null)) || null,
               trialEndsAt: trialEndsAt.toISOString(),
+              ...(trialDenied && { trialDenied: 'USED_BEFORE' }),
               onboarding: {
                 completed: false,
                 currentStep: 1,
@@ -574,6 +584,33 @@ export class AuthService {
     };
   }
 
+  /**
+   * The free trial starts counting for the business when its admin verifies the e-mail. If another
+   * company of the same business claimed a trial in the meantime, this one gets none.
+   */
+  private async claimFreeTrial(tenant: { id: string; status: string; settings: unknown }, adminEmail: string) {
+    const s = (tenant.settings ?? {}) as Record<string, unknown>;
+    if (tenant.status !== 'TRIAL' || s.trialClaimed || s.trialDenied) return;
+    const endsAt = s.trialEndsAt ? new Date(String(s.trialEndsAt)) : null;
+    if (!endsAt || endsAt.getTime() <= Date.now()) return; // no trial was given
+    try {
+      const ids = trialIdsFor({
+        adminEmail,
+        businessEmail: typeof s.businessEmail === 'string' ? s.businessEmail : null,
+        phone: typeof s.phoneNumber === 'string' ? s.phoneNumber : null,
+      });
+      const used = await trialUsedBefore(this.prisma, ids, tenant.id);
+      const settings = used
+        ? { ...s, trialDenied: 'USED_BEFORE', trialEndsAt: new Date().toISOString() }
+        : { ...s, trialClaimed: true };
+      if (!used) await recordTrialClaim(this.prisma, tenant.id, ids);
+      await this.prisma.tenant.update({ where: { id: tenant.id }, data: { settings: settings as any } });
+      this.entitlements?.invalidate(tenant.id);
+    } catch (err) {
+      this.logger.warn(`Free trial claim failed for tenant ${tenant.id}: ${err}`);
+    }
+  }
+
   async verifyEmail(dto: VerifyEmailDto, ipAddress?: string, userAgent?: string) {
     const inputToken = (dto.token || '').trim();
     const tokenHash = hashToken(inputToken);
@@ -639,6 +676,7 @@ export class AuthService {
     const memberships = tokenRecord.user.memberships || [];
     const defaultM = memberships.find((m) => m.isDefault) || memberships[0];
     const activeTenantId = defaultM?.tenantId || null;
+    if (defaultM?.tenant) await this.claimFreeTrial(defaultM.tenant, tokenRecord.user.email);
 
     // 2. Issue authenticated session token so user can configure 2FA immediately
     const rawToken = generateSessionToken();

@@ -28,6 +28,7 @@ import {
   Info,
   UserCheck,
   Trash2,
+  Gift,
 } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 
@@ -242,6 +243,29 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
 
   // Permanent delete
   const [deleteTarget, setDeleteTarget] = useState<CompanyTenantRecord | null>(null);
+  // Give a company a free trial (one per business is the rule; this is the super admin's exception)
+  const [trialTarget, setTrialTarget] = useState<CompanyTenantRecord | null>(null);
+  const [trialDays, setTrialDays] = useState('14');
+  const [isGrantingTrial, setIsGrantingTrial] = useState(false);
+  const grantTrial = async () => {
+    if (!trialTarget) return;
+    const days = Math.floor(Number(trialDays));
+    if (!Number.isFinite(days) || days < 1 || days > 90) {
+      showToast('Trial days must be between 1 and 90', 'error');
+      return;
+    }
+    setIsGrantingTrial(true);
+    try {
+      const res = await apiClient<{ message: string }>(`/tenants/${trialTarget.id}/trial`, { method: 'POST', body: JSON.stringify({ days }) });
+      setCompanies((prev) => prev.map((c) => (c.id === trialTarget.id ? { ...c, status: 'Trial' } : c)));
+      showToast(res?.message || 'Free trial given', 'success');
+      setTrialTarget(null);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not give the trial', 'error');
+    } finally {
+      setIsGrantingTrial(false);
+    }
+  };
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -1196,6 +1220,21 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
+
+                          {/* Give / extend a free trial */}
+                          {(c.status === 'Active' || c.status === 'Trial') && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrialTarget(c);
+                                setTrialDays('14');
+                              }}
+                              title="Give this company a free trial or more trial days"
+                              className="p-1.5 rounded-xl text-slate-500 hover:text-orange-700 hover:bg-orange-50 transition-colors"
+                            >
+                              <Gift className="w-3.5 h-3.5" />
+                            </button>
+                          )}
 
                           {/* Quick Status Action Menu */}
                           {c.status === 'Active' || c.status === 'Trial' ? (
@@ -2264,6 +2303,59 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
           </div>
         </div>
       )}
+      {trialTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => !isGrantingTrial && setTrialTarget(null)} />
+          <div role="dialog" aria-modal="true" className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-100 text-orange-700">
+                <Gift className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Give a free trial</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  <strong>{trialTarget.name}</strong> ({trialTarget.clientAdminEmail})
+                </p>
+              </div>
+            </div>
+            <ul className="mt-4 space-y-1.5 rounded-xl bg-orange-50 p-4 text-sm text-orange-900">
+              <li>• Every feature is on from now until the end of the trial.</li>
+              <li>• Use it for a genuine business whose trial was refused, or for a special deal.</li>
+              <li>• Not possible while the company has a running paid plan. This is recorded in the audit log.</li>
+            </ul>
+            <label className="mt-4 block text-sm font-medium text-slate-700">
+              Trial days (1–90)
+              <input
+                type="number"
+                min={1}
+                max={90}
+                value={trialDays}
+                onChange={(e) => setTrialDays(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setTrialTarget(null)}
+                disabled={isGrantingTrial}
+                className="px-4 py-2 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void grantTrial()}
+                disabled={isGrantingTrial}
+                className="px-4 py-2 rounded-xl text-sm font-bold text-white bg-orange-600 hover:bg-orange-700 disabled:opacity-60"
+              >
+                {isGrantingTrial ? 'Saving…' : 'Give trial'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {deleteTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => !isDeleting && setDeleteTarget(null)} />

@@ -232,6 +232,8 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
 
     const alerts = new AlertBatch(this.notificationsService);
     for (const tenant of tenants) {
+      // Paused companies (trial or plan ended without payment): no reminders or escalations.
+      if (this.entitlements && (await this.entitlements.get(tenant.id).catch(() => null))?.access === 'BLOCKED') continue;
       summary.companies++;
       const policy: PolicyView = {
         assignmentStrategy: await this.assignmentService.effectiveStrategy(tenant.id, tenant.policy?.assignmentStrategy),

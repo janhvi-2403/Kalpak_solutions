@@ -15,13 +15,14 @@ export default function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { isAuthenticated, isLoading, user, activeTenant, subdomainSlug, logout } = useAuth();
+  const { isAuthenticated, isLoading, user, activeTenant, activeRole, subdomainSlug, logout } = useAuth();
   const router = useRouter();
   const [showLoginFallback, setShowLoginFallback] = useState(false);
   const [expiryAlert, setExpiryAlert] = useState<{
     alertLevel: string;
     alertMessage: string;
     isExpired: boolean;
+    blocked?: boolean;
   } | null>(null);
 
   // Smooth redirect when unauthenticated
@@ -167,6 +168,33 @@ export default function DashboardLayout({
     );
   }
 
+  // Trial or plan ended without payment: only the company admin may use the account (read-only,
+  // and to pay). Everyone else sees why the account is paused.
+  if (expiryAlert?.blocked && activeRole !== 'CLIENT_ADMIN' && !user?.isSuperAdmin) {
+    return (
+      <div className="flex h-screen bg-slate-100/90 items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl border border-amber-200 shadow-2xl p-7 flex flex-col items-center gap-4 text-center">
+          <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600">
+            <AlertTriangle className="w-7 h-7" />
+          </div>
+          <h2 className="text-lg font-bold text-slate-900">Account paused</h2>
+          <p className="text-sm text-slate-600 leading-relaxed">
+            {activeTenant?.name ?? 'Your company'}&apos;s Kalpak plan has ended. Please ask your company administrator to choose a plan.
+            Nothing has been deleted; everything is back as soon as the plan is active.
+          </p>
+          <button
+            onClick={logout}
+            className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
+          >
+            <LogOut className="w-3.5 h-3.5 text-slate-500" />
+            Sign out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const urgent = Boolean(expiryAlert?.blocked || expiryAlert?.isExpired);
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50">
       <Sidebar />
@@ -174,34 +202,26 @@ export default function DashboardLayout({
         <Header />
         {expiryAlert && (
           <div
-            className={`px-6 py-2 text-xs flex items-center justify-between border-b ${
-              expiryAlert.isExpired
+            className={`px-6 py-2 text-xs flex items-center justify-between gap-3 border-b ${
+              urgent
                 ? 'bg-rose-50 border-rose-200 text-rose-900 font-medium'
                 : 'bg-amber-50 border-amber-200 text-amber-900 font-medium'
             }`}
           >
             <div className="flex items-center gap-2">
               <AlertTriangle
-                className={`w-4 h-4 shrink-0 ${
-                  expiryAlert.isExpired ? 'text-rose-600' : 'text-amber-600'
-                }`}
+                className={`w-4 h-4 shrink-0 ${urgent ? 'text-rose-600' : 'text-amber-600'}`}
               />
-              <span>
-                {expiryAlert.isExpired
-                  ? 'Subscription Expired: Operational write actions are restricted to read-only mode. All company data is safely preserved.'
-                  : expiryAlert.alertMessage}
-              </span>
+              <span>{expiryAlert.alertMessage}</span>
             </div>
             <Link
               href="/dashboard/subscription"
               className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-bold text-white transition-colors ${
-                expiryAlert.isExpired
-                  ? 'bg-rose-600 hover:bg-rose-700'
-                  : 'bg-orange-600 hover:bg-orange-700'
+                urgent ? 'bg-rose-600 hover:bg-rose-700' : 'bg-orange-600 hover:bg-orange-700'
               }`}
             >
               <RefreshCw className="w-3 h-3" />
-              Renew Now
+              {expiryAlert.blocked && !expiryAlert.isExpired ? 'Choose a plan' : 'Renew now'}
             </Link>
           </div>
         )}

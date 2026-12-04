@@ -972,15 +972,23 @@ export class PaymentsService {
     let alertLevel: 'EXPIRED' | 'CRITICAL_1_DAY' | 'WARNING_3_DAYS' | 'NOTICE_7_DAYS' | 'PAYMENT_FAILED' | 'NONE' = 'NONE';
     let alertMessage = '';
 
-    if (planStatus === 'TRIAL_ENDED') {
+    const graceEndsAt = ent?.graceEndsAt ? new Date(ent.graceEndsAt) : null;
+    if (ent?.trialDenied && !isSubscriptionActive && ent.access === 'BLOCKED') {
       alertLevel = 'EXPIRED';
-      alertMessage = 'Your free trial has ended. You are on the Starter features until you choose a plan. All company data is safely preserved.';
+      alertMessage = 'This business has already used its free trial. Choose a plan to start using Kalpak.';
+    } else if (planStatus === 'TRIAL_ENDED') {
+      alertLevel = 'EXPIRED';
+      alertMessage = 'Your free trial has ended, so your account is read-only. Choose a plan to continue. All company data is safely preserved.';
+    } else if (ent?.access === 'GRACE' && graceEndsAt) {
+      const left = Math.max(1, Math.ceil((graceEndsAt.getTime() - now.getTime()) / 86_400_000));
+      alertLevel = 'CRITICAL_1_DAY';
+      alertMessage = `Your plan has ended. Everything keeps working for ${left} more day${left === 1 ? '' : 's'}; renew now to avoid your account being paused.`;
     } else if (isTrial && trialDaysLeft <= 3) {
       alertLevel = trialDaysLeft <= 1 ? 'CRITICAL_1_DAY' : 'WARNING_3_DAYS';
       alertMessage = `Your free trial ends in ${trialDaysLeft} day${trialDaysLeft === 1 ? '' : 's'}. Choose a plan to keep every feature.`;
     } else if (isExpired) {
       alertLevel = 'EXPIRED';
-      alertMessage = 'Your subscription has expired. Operational actions are restricted to read-only mode. All company data is safely preserved. Please renew your subscription to restore full access.';
+      alertMessage = 'Your subscription has expired, so your account is read-only. All company data is safely preserved. Renew to restore full access.';
     } else if (isSubscriptionActive) {
       if (daysRemaining <= 1) {
         alertLevel = 'CRITICAL_1_DAY';
@@ -1152,6 +1160,11 @@ export class PaymentsService {
     return {
       hasActiveSubscription: isSubscriptionActive,
       isExpired,
+      /** FULL, GRACE (plan ended, renew within graceEndsAt) or BLOCKED (read-only until a plan is bought) */
+      access: ent?.access ?? 'FULL',
+      graceEndsAt: ent?.graceEndsAt ?? null,
+      /** USED_BEFORE when this business already had its free trial */
+      trialDenied: ent?.trialDenied ?? null,
       tenantStatus: tenant?.status || 'TRIAL',
       currentPlan: {
         plan: currentPlanTier,
@@ -1231,6 +1244,8 @@ export class PaymentsService {
         alertMessage,
         daysRemaining,
         isExpired,
+        /** Read-only until a plan is bought (trial over / plan ended / trial refused) */
+        blocked: ent?.access === 'BLOCKED',
         latestPaymentFailed,
       },
       policy: tenant?.policy

@@ -36,7 +36,12 @@ export interface Entitlements {
   limits?: { maxUsers: number | null; maxDepartments: number | null; maxTicketsMonthly: number | null; aiCallsMonthly?: number | null };
   /** End of the free trial (trial companies only) */
   trialEndsAt?: string | null;
-  source: 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
+  source: 'SUBSCRIPTION' | 'GRACE' | 'TRIAL' | 'EXPIRED' | 'NONE';
+  /** FULL, GRACE (plan ended, renew soon) or BLOCKED (read-only until a plan is bought) */
+  access?: 'FULL' | 'GRACE' | 'BLOCKED';
+  graceEndsAt?: string | null;
+  /** USED_BEFORE when this business already had its free trial */
+  trialDenied?: string | null;
   features: Record<FeatureKey, boolean>;
   overrides: Partial<Record<FeatureKey, boolean>>;
   catalog: FeatureCatalogItem[];

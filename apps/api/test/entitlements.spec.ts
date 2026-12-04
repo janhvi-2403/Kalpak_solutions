@@ -56,11 +56,39 @@ describe('Plan features', () => {
     expect(Object.values(e.features).every(Boolean)).toBe(true);
   });
 
-  it('an expired subscription falls back to Starter', async () => {
+  it('a plan that ended yesterday keeps working for the grace days', async () => {
     const { svc } = build({ sub: { plan: 'ENTERPRISE', endsAt: past } });
     const e = await svc.get('t1');
-    expect(e).toMatchObject({ plan: 'STARTER', source: 'EXPIRED' });
+    expect(e).toMatchObject({ plan: 'ENTERPRISE', source: 'GRACE', access: 'GRACE' });
+    expect(new Date(e.graceEndsAt!).getTime()).toBe(past.getTime() + 3 * 86400_000);
+    expect(e.features.whatsappNotifications).toBe(true);
+  });
+
+  it('after the grace days the company is blocked (Starter features shown)', async () => {
+    const longAgo = new Date(Date.now() - 4 * 86400_000);
+    const { svc } = build({ sub: { plan: 'ENTERPRISE', endsAt: longAgo } });
+    const e = await svc.get('t1');
+    expect(e).toMatchObject({ plan: 'STARTER', source: 'EXPIRED', access: 'BLOCKED' });
     expect(e.features.whatsappNotifications).toBe(false);
+  });
+
+  it('a paid plan or a running trial has full access', async () => {
+    expect((await build({ sub: { plan: 'STARTER', endsAt: future } }).svc.get('t1')).access).toBe('FULL');
+    expect((await build({ status: 'TRIAL' }).svc.get('t1')).access).toBe('FULL');
+  });
+
+  it('a trial that ended without payment is blocked', async () => {
+    const { svc } = build({ status: 'TRIAL', settings: { trialEndsAt: past.toISOString() } });
+    expect(await svc.get('t1')).toMatchObject({ source: 'EXPIRED', access: 'BLOCKED' });
+  });
+
+  it('a company that never paid and is not on trial is blocked', async () => {
+    expect((await build({ status: 'ACTIVE' }).svc.get('t1')).access).toBe('BLOCKED');
+  });
+
+  it('reports when the business already used its free trial', async () => {
+    const { svc } = build({ status: 'TRIAL', settings: { trialEndsAt: past.toISOString(), trialDenied: 'USED_BEFORE' } });
+    expect(await svc.get('t1')).toMatchObject({ access: 'BLOCKED', trialDenied: 'USED_BEFORE' });
   });
 
   it('super admin overrides win, and apply immediately', async () => {

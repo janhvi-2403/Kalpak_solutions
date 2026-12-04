@@ -54,6 +54,7 @@ model Tenant {
   cannedReplies           CannedReply[]
   routingCorrections      RoutingCorrection[]
   aiUsageAlerts AiUsageAlert[]
+  trialClaims   TrialClaim[]
   aiUsage                 AiUsage[]
   platformSupportRequests PlatformSupportRequest[]
   whatsappConnection      WhatsAppConnection?
@@ -1798,4 +1799,20 @@ model PlatformSetting {
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("platform_settings")
+}
+
+/// Who has had a free trial: hashed admin e-mail, phone and company e-mail domain. Kept when a
+/// company is deleted, so deleting and signing up again does not give a second free trial.
+model TrialClaim {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// EMAIL, PHONE or DOMAIN
+  kind      String   @db.VarChar(10)
+  /// SHA-256 of the normalised value (the value itself is not stored)
+  valueHash String   @map("value_hash") @db.VarChar(64)
+  tenantId  String?  @map("tenant_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  tenant    Tenant?  @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@unique([kind, valueHash], map: "uq_trial_claims_kind_value")
+  @@map("trial_claims")
 }

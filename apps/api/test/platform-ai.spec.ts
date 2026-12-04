@@ -65,7 +65,9 @@ const ok = (text: string, usage?: any) => ({
 });
 const fail = (status: number, message: string) => ({ ok: false, status, json: async () => ({ error: { message } }) });
 const PROMPT = { system: 's', user: 'u' };
-const flush = () => new Promise((r) => setTimeout(r, 0));
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+};
 
 describe('Platform AI (Kalpak provides the AI)', () => {
   afterEach(() => jest.restoreAllMocks());

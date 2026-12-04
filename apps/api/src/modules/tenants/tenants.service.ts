@@ -1568,6 +1568,42 @@ export class TenantsService {
   }
 
   /**
+   * Super Admin: give a company a free trial (or more trial days), e.g. a genuine business whose
+   * trial was refused, or a special deal. The company gets every feature until the new end date.
+   */
+  async grantTrial(tenantId: string, actorUserId: string, days: number) {
+    const d = Math.floor(Number(days));
+    if (!Number.isFinite(d) || d < 1 || d > 90) throw new BadRequestException('Trial days must be between 1 and 90.');
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { id: true, name: true, status: true, settings: true, deletedAt: true } });
+    if (!tenant || tenant.deletedAt) throw new NotFoundException('Company not found');
+    if (tenant.status === 'SUSPENDED' || tenant.status === 'CANCELLED') {
+      throw new BadRequestException(`${tenant.name} is ${tenant.status.toLowerCase()}. Activate it first.`);
+    }
+    const now = new Date();
+    const paid = await this.prisma.subscription.findFirst({ where: { tenantId, status: 'ACTIVE', endsAt: { gt: now } }, select: { id: true } });
+    if (paid) throw new BadRequestException(`${tenant.name} already has a running paid plan.`);
+
+    const s = { ...((tenant.settings ?? {}) as Record<string, unknown>) };
+    const previousEnd = typeof s.trialEndsAt === 'string' ? s.trialEndsAt : null;
+    const trialEndsAt = new Date(now.getTime() + d * 86_400_000);
+    delete s.trialDenied;
+    Object.assign(s, { trialEndsAt: trialEndsAt.toISOString(), trialClaimed: true, trialGrantedBy: actorUserId, trialGrantedAt: now.toISOString(), billingReminders: [] });
+    await this.prisma.tenant.update({ where: { id: tenantId }, data: { status: 'TRIAL', settings: s as any } });
+    this.entitlements?.invalidate(tenantId);
+
+    await this.auditService.record({
+      tenantId,
+      actorId: actorUserId,
+      eventType: AuditEventType.TENANT_UPDATED,
+      resourceType: 'TENANT_TRIAL',
+      resourceId: tenantId,
+      action: 'SUPER_ADMIN_TRIAL_GRANTED',
+      metadata: { days: d, previousTrialEndsAt: previousEnd, trialEndsAt: trialEndsAt.toISOString(), previousStatus: tenant.status },
+    });
+    return { success: true, tenantId, trialEndsAt: trialEndsAt.toISOString(), message: `${tenant.name} has a free trial until ${trialEndsAt.toDateString()}.` };
+  }
+
+  /**
    * Super Admin: Completely wipe all test data (tenants, customers, users, tickets, sessions)
    * to allow fresh end-to-end testing from scratch.
    */
@@ -1649,7 +1685,8 @@ export class TenantsService {
       where: { isSuperAdmin: false },
     });
 
-    // 12. Delete audit events and all tenants
+    // 12. Delete audit events and all tenants (and the free-trial record, so test sign-ups get a trial again)
+    await this.prisma.trialClaim.deleteMany({}).catch(() => undefined);
     await this.prisma.auditEvent.deleteMany({});
     await this.prisma.tenant.deleteMany({});
 

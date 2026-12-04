@@ -28,6 +28,7 @@ import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
 import { classifyTicket, loadRoutingData } from './ticket-classifier';
 import { AI_ROUTING_BELOW, AiRoutingService, combineWithAi } from './ai-routing';
 import { createRatingToken, RATING_LINK_TTL_MS } from './ticket-rating-token';
+import { BLOCKED_INTAKE_MESSAGE } from '../../core/billing/access-policy';
 
 export type CustomerMessageChannel = 'EMAIL' | 'PORTAL' | 'CHAT' | 'WHATSAPP';
 
@@ -197,6 +198,11 @@ export class TicketsService {
     /** routingReason: why the caller already picked dto.departmentId (e.g. email routing), noted on the ticket */
     opts: { routingReason?: string; routingMethod?: string; routingConfidence?: number } = {},
   ) {
+    // A company whose trial or plan ended without payment takes no new tickets on any channel.
+    if (this.entitlements && (await this.entitlements.get(tenantId).catch(() => null))?.access === 'BLOCKED') {
+      throw new ForbiddenException(BLOCKED_INTAKE_MESSAGE);
+    }
+
     // Load policy for intake permission checks
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
 

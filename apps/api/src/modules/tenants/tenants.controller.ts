@@ -356,6 +356,18 @@ export class TenantsController {
     return this.tenantsService.updateTenantSubscription(tenantId, user.id, dto);
   }
 
+  @Post(':id/trial')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: give a company a free trial or more trial days (1-90)' })
+  async grantTrial(
+    @Param('id', ParseUUIDPipe) tenantId: string,
+    @CurrentUser() user: UserPrincipal,
+    @Body() dto: { days: number },
+  ) {
+    return this.tenantsService.grantTrial(tenantId, user.id, dto?.days);
+  }
+
   @Patch(':id/status')
   @UseGuards(PermissionsGuard)
   @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)

@@ -19,6 +19,7 @@ import {
   LogOut,
 } from 'lucide-react';
 import { useLivePlans } from '@/lib/plans';
+import { Entitlements, loadEntitlements } from '@/lib/entitlements';
 import { BillingCycle } from '@kalpak/types';
 
 function PlansContent() {
@@ -38,7 +39,15 @@ function PlansContent() {
   } | null>(null);
   const [checkingSubscription, setCheckingSubscription] = useState(true);
   const [isEnteringDashboard, setIsEnteringDashboard] = useState(false);
+  const [plan, setPlan] = useState<Entitlements | null>(null);
   const livePlans = useLivePlans();
+
+  // Free trial state (running, used before, or over) for companies without a paid plan
+  useEffect(() => {
+    if (activeTenant && !user?.isSuperAdmin) loadEntitlements(true).then(setPlan).catch(() => undefined);
+  }, [activeTenant, user]);
+  const trialRunning = plan?.source === 'TRIAL' && plan.trialEndsAt ? new Date(plan.trialEndsAt) : null;
+  const trialDays = trialRunning ? Math.max(1, Math.ceil((trialRunning.getTime() - Date.now()) / 86_400_000)) : 0;
 
   // A paid organization whose onboarding flag never got saved (e.g. the company setup step failed)
   // would otherwise bounce between /dashboard and /plans forever. Finalize onboarding first.
@@ -174,6 +183,61 @@ function PlansContent() {
               </div>
             </div>
           )}
+
+        {/* Free trial: start it, or explain why there is none */}
+        {!existingSubscription?.hasActiveSubscription && plan && (
+          <div
+            className={`mb-10 p-5 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-4 ${
+              trialRunning ? 'bg-orange-50 border-orange-200 text-orange-950' : 'bg-slate-50 border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-white border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5" />
+              </div>
+              <div>
+                {trialRunning ? (
+                  <>
+                    <h3 className="text-sm font-black">
+                      Your {trialDays}-day free trial is ready — every feature included
+                    </h3>
+                    <p className="text-xs mt-0.5 text-orange-800">
+                      No payment needed now. Try Hybrid assignment, AI routing, WhatsApp and more until{' '}
+                      {trialRunning.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}, then pick a plan.
+                    </p>
+                  </>
+                ) : plan.trialDenied ? (
+                  <>
+                    <h3 className="text-sm font-black">This business has already used its free trial</h3>
+                    <p className="text-xs mt-0.5 text-slate-600">
+                      Free trials are one per business (same e-mail, phone or company domain). Choose a plan below to start.
+                      If you think this is wrong, contact Kalpak support.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h3 className="text-sm font-black">Your free trial has ended</h3>
+                    <p className="text-xs mt-0.5 text-slate-600">
+                      Your data is safe. Choose a plan below to continue; until then the account is read-only.
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleGoToDashboard}
+              disabled={isEnteringDashboard}
+              className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap disabled:opacity-60 transition-colors ${
+                trialRunning
+                  ? 'text-white bg-orange-600 hover:bg-orange-700 shadow-sm'
+                  : 'text-slate-700 bg-white border border-slate-300 hover:bg-slate-100'
+              }`}
+            >
+              {isEnteringDashboard ? 'Opening…' : trialRunning ? <>Start free trial &rarr;</> : 'Look at my data (read-only)'}
+            </button>
+          </div>
+        )}
 
         {/* Hero Section */}
         <div className="text-center max-w-3xl mx-auto mb-12 sm:mb-16">

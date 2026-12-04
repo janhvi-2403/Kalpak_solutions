@@ -7,9 +7,10 @@ import type { Entitlements, FeatureKey } from '@/lib/entitlements';
 
 const SOURCE_TEXT: Record<Entitlements['source'], string> = {
   SUBSCRIPTION: 'from their paid subscription',
+  GRACE: 'from their paid plan, which has ended (renewal days running)',
   TRIAL: 'trial: every feature is on',
-  EXPIRED: 'subscription expired: Starter features',
-  NONE: 'no subscription: Starter features',
+  EXPIRED: 'trial or plan ended without payment: account paused (admin read-only)',
+  NONE: 'no plan bought: account paused (admin read-only)',
 };
 
 /**

@@ -4,7 +4,17 @@ import { activateDueSubscriptions } from '../billing/plan-schedule';
 import { AI_CALLS_MONTHLY_DEFAULT, findPlan, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
 import { defaultFeatureFor, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
 
-export type PlanSource = 'SUBSCRIPTION' | 'TRIAL' | 'EXPIRED' | 'NONE';
+export type PlanSource = 'SUBSCRIPTION' | 'GRACE' | 'TRIAL' | 'EXPIRED' | 'NONE';
+
+/**
+ * FULL: paid plan or free trial. GRACE: a paid plan ended less than GRACE_DAYS ago (everything
+ * still works, renew now). BLOCKED: trial over or plan ended without payment: the company admin can
+ * sign in, look at the data and pay; nothing else works until a plan is bought.
+ */
+export type AccessState = 'FULL' | 'GRACE' | 'BLOCKED';
+
+/** Days a company keeps working after a paid plan ends, to renew. */
+export const GRACE_DAYS = 3;
 
 export type LimitKey = keyof PlanLimits;
 
@@ -25,8 +35,13 @@ export interface Entitlements {
   limits: PlanLimits;
   /** End of the free trial (trial companies only) */
   trialEndsAt: string | null;
-  /** Where the plan comes from: a paid subscription, a trial (everything on), or none / expired (Starter) */
+  /** Where the plan comes from: a paid subscription (or its grace days), a trial (everything on), or none / expired */
   source: PlanSource;
+  access: AccessState;
+  /** Last day of the grace period (GRACE only) */
+  graceEndsAt: string | null;
+  /** Why there is no free trial: USED_BEFORE = this business already had one */
+  trialDenied: string | null;
   features: Record<FeatureKey, boolean>;
   /** Features a super admin switched on/off for this company only */
   overrides: Partial<Record<FeatureKey, boolean>>;
@@ -42,7 +57,9 @@ const CACHE_MS = 60_000;
  *   back to built-in defaults for features the record does not mention).
  * - Trial company without a paid subscription, until the trial ends → every feature (so they can
  *   try everything), with the limits of the plan being tried.
- * - Expired or no subscription on a non-trial company → Starter.
+ * - Paid plan ended less than GRACE_DAYS ago → that plan still works (GRACE).
+ * - Trial over, plan ended longer ago, or never paid → BLOCKED (Starter features shown, but the
+ *   tenant guard only lets the company admin read and pay).
  * - Super admin overrides per company win over all of the above.
  */
 @Injectable()
@@ -72,9 +89,15 @@ export class EntitlementsService {
     let allOn = false;
     let info: PlanInfo | null = null;
     let trialEndsAt: Date | null = null;
+    let graceEndsAt: Date | null = null;
     if (subscription && subscription.endsAt > now) {
       info = await findPlan(this.prisma, planCodeOf(subscription));
       source = 'SUBSCRIPTION';
+    } else if (subscription && now.getTime() < subscription.endsAt.getTime() + GRACE_DAYS * 86_400_000) {
+      // A paid plan just ended: keep it working for a few days so the company can renew.
+      info = await findPlan(this.prisma, planCodeOf(subscription));
+      source = 'GRACE';
+      graceEndsAt = new Date(subscription.endsAt.getTime() + GRACE_DAYS * 86_400_000);
     } else if (tenant?.status === 'TRIAL') {
       // Free trial: every feature, with the limits of the plan being tried, until the trial ends.
       trialEndsAt = await trialEndsAtOf(this.prisma, tenant);
@@ -89,7 +112,7 @@ export class EntitlementsService {
     } else if (subscription) {
       source = 'EXPIRED';
     }
-    // No running plan (trial over, expired, never paid): Starter.
+    // No running plan (trial over, expired, never paid): blocked; Starter features for display.
     if (!info && source !== 'TRIAL') info = await findPlan(this.prisma, 'STARTER');
     const plan: PlanCode = info?.tier ?? (allOn ? 'ENTERPRISE' : 'STARTER');
     const planCode = info?.code ?? plan;
@@ -109,7 +132,11 @@ export class EntitlementsService {
       features[key] = overrides[key] ?? base;
     }
 
+    const settings = (tenant?.settings ?? {}) as Record<string, unknown>;
     const value: Entitlements = {
+      access: source === 'SUBSCRIPTION' || source === 'TRIAL' ? 'FULL' : source === 'GRACE' ? 'GRACE' : 'BLOCKED',
+      graceEndsAt: graceEndsAt ? graceEndsAt.toISOString() : null,
+      trialDenied: typeof settings.trialDenied === 'string' ? settings.trialDenied : null,
       plan,
       planCode,
       planName: info?.name ?? PLAN_NAMES[plan] ?? plan,

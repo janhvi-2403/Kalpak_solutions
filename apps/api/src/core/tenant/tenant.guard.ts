@@ -5,11 +5,14 @@ import {
   ForbiddenException,
   UnauthorizedException,
   SetMetadata,
+  Optional,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { TenantStatus, PermissionCode, SystemRole } from '@kalpak/types';
 import { PrismaService } from '../database/prisma.service';
 import { SubdomainResolverService } from './subdomain-resolver.service';
+import { EntitlementsService } from '../entitlements/entitlements.service';
+import { allowedWhileBlocked, blockedMessage } from '../billing/access-policy';
 
 export const IS_TENANT_OPTIONAL_KEY = 'isTenantOptional';
 export const OptionalTenant = () => SetMetadata(IS_TENANT_OPTIONAL_KEY, true);
@@ -19,7 +22,8 @@ export class TenantGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly prisma: PrismaService,
-    private readonly subdomainResolver: SubdomainResolverService
+    private readonly subdomainResolver: SubdomainResolverService,
+    @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -144,6 +148,19 @@ export class TenantGuard implements CanActivate {
         code: 'FORBIDDEN_NOT_MEMBER',
         message: 'You do not belong to the requested tenant organization',
       });
+    }
+
+    // 4. Trial or plan ended without payment: the company admin may read and pay, nothing else.
+    if (!user.isSuperAdmin && this.entitlements) {
+      const ent = await this.entitlements.get(tenant.id).catch(() => null);
+      if (ent?.access === 'BLOCKED' && !allowedWhileBlocked(request.method, request.originalUrl ?? request.url, membership.role?.name)) {
+        throw new ForbiddenException({
+          statusCode: 403,
+          error: 'Forbidden',
+          code: 'ACCOUNT_BLOCKED',
+          message: blockedMessage(membership.role?.name),
+        });
+      }
     }
 
     // Attach verified tenant membership details and resolved tenant ID to request
