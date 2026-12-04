@@ -16,7 +16,7 @@ export class UpdateCompanyProfileDto {
   @ApiPropertyOptional({ example: 'Plot 42, MIDC Industrial Area, Pune 411019', description: 'Physical / headquarters address' })
   @IsString()
   @IsOptional()
-  @MaxLength(300)
+  @MaxLength(500)
   address?: string;
 
   @ApiPropertyOptional({ example: '+91 98765 43210', description: 'Official customer support or corporate phone number' })

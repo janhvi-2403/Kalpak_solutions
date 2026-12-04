@@ -198,7 +198,12 @@ export class TenantsService {
     // Validate and normalize phone number if provided
     let validatedPhone = dto.phone;
     if (dto.phone !== undefined && dto.phone !== null && dto.phone.trim()) {
-      const phoneResult = normalizePhoneNumber(dto.phone.trim());
+      // A number without "+" belongs to the company's country (India by default)
+      const settingsNow = (tenant.settings as Record<string, any>) || {};
+      const phoneResult = normalizePhoneNumber(
+        dto.phone.trim(),
+        dto.country || settingsNow.companyProfile?.country || settingsNow.country,
+      );
       if (!phoneResult.isValid) {
         throw new BadRequestException(
           phoneResult.error || `Invalid international phone number format: "${dto.phone}".`

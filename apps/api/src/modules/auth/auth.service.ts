@@ -365,7 +365,7 @@ export class AuthService {
     // 5. Validate and normalize optional phone number to E.164
     let normalizedPhone: string | null = null;
     if (dto.phoneNumber && dto.phoneNumber.trim()) {
-      const phoneResult = normalizePhoneNumber(dto.phoneNumber.trim());
+      const phoneResult = normalizePhoneNumber(dto.phoneNumber.trim(), dto.country);
       if (!phoneResult.isValid) {
         throw new BadRequestException(
           phoneResult.error || `Invalid international phone number format: "${dto.phoneNumber}".`
