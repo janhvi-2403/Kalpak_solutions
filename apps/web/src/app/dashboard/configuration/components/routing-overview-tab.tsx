@@ -36,7 +36,7 @@ interface RoutingOverview {
   defaultDepartmentName: string | null;
   escalationEnabled: boolean;
   preferPreviousTechnician: boolean;
-  ai: { enabled: boolean; trust: boolean; reason: string | null; provider: string | null };
+  ai: { enabled: boolean; trust: boolean; reason: string | null };
   hybrid: { minConfidence: number; criticalMode: 'AUTO' | 'AUTO_NOTIFY_HEAD' | 'HEAD'; holdContract: boolean; holdReopened: boolean };
   deadlines: DeadlineRow[];
   departments: Array<{
@@ -313,7 +313,7 @@ export function RoutingOverviewTab() {
               label="AI help for unclear tickets"
               value={
                 data.ai.enabled
-                  ? `On — ${data.ai.provider === 'GROQ' ? 'Groq' : 'Gemini'}, asked when the rules are below 50% sure${data.ai.trust ? '; very sure answers are trusted' : '; suggestions only'}`
+                  ? `On — Kalpak AI, asked when the rules are below 50% sure${data.ai.trust ? '; very sure answers are trusted' : '; suggestions only'}`
                   : `Off — ${data.ai.reason ?? 'not set up'}`
               }
             />

@@ -72,7 +72,7 @@ describe('AI prompt', () => {
 describe('ChatbotService', () => {
   const SESSION = 'a'.repeat(48);
 
-  function build(opts: { settings?: any; plan?: Record<string, boolean>; ticket?: any } = {}) {
+  function build(opts: { settings?: any; plan?: Record<string, boolean>; ticket?: any; platformAi?: any } = {}) {
     const settings = {
       id: 's1',
       enabled: true,
@@ -116,7 +116,7 @@ describe('ChatbotService', () => {
     const notifications = { getCustomerChatLink: jest.fn().mockResolvedValue('https://web/ticket-chat?token=x'), getWebBaseUrl: () => 'https://web' };
     const plan = { chatbot: true, aiChatbot: false, ...opts.plan };
     const entitlements = { has: jest.fn(async (_t: string, f: string) => (plan as any)[f]) };
-    const svc = new ChatbotService(prisma, tickets as any, notifications as any, entitlements as any);
+    const svc = new ChatbotService(prisma, tickets as any, notifications as any, entitlements as any, opts.platformAi);
     return { svc, prisma, tickets, saved };
   }
 
@@ -147,26 +147,26 @@ describe('ChatbotService', () => {
     expect(status).toMatchObject({ action: 'VERIFY_TICKET', ticketNumber: 'ACM-2026-0042' });
   });
 
-  it('uses the AI only with the plan and a key, and falls back to articles if the AI fails', async () => {
-    const { encryptSecret } = jest.requireActual('@kalpak/auth');
-    jest.spyOn(ChatbotService.prototype as any, 'key', 'get').mockReturnValue('k'.repeat(40));
-    const fetchMock = jest.fn().mockRejectedValue(new Error('quota exceeded'));
-    (global as any).fetch = fetchMock;
-    const { svc, prisma } = build({ settings: { aiEnabled: true, aiApiKeyEnc: encryptSecret('key', 'k'.repeat(40)) }, plan: { aiChatbot: true } });
+  it('uses Kalpak AI only with the plan and the company switch, and falls back to articles if the AI fails', async () => {
+    const { AiUnavailableError } = jest.requireActual('../src/core/ai/platform-ai.service');
+    const platformAi = { complete: jest.fn().mockRejectedValue(new AiUnavailableError('AI is busy (free quota reached), try later', true)) };
+    const { svc, prisma } = build({ settings: { aiEnabled: true }, plan: { aiChatbot: true }, platformAi });
     const r = await svc.message('acme', SESSION, 'Pump shows E-04, how do I reset it?');
-    expect(fetchMock).toHaveBeenCalled();
+    expect(platformAi.complete).toHaveBeenCalledWith('t1', 'CHATBOT', expect.anything());
     expect(r.messages[0]!.text).toContain('How to reset the pump controller');
-    expect(prisma.chatbotSettings.update).toHaveBeenCalledWith(expect.objectContaining({ data: { aiLastError: 'quota exceeded' } }));
+    expect(prisma.chatbotSettings.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: { aiLastError: 'AI is busy (free quota reached), try later' } }),
+    );
+
+    const offPlan = build({ settings: { aiEnabled: true }, plan: { aiChatbot: false }, platformAi });
+    platformAi.complete.mockClear();
+    await offPlan.svc.message('acme', SESSION, 'Pump shows E-04, how do I reset it?');
+    expect(platformAi.complete).not.toHaveBeenCalled();
   });
 
   it('uses the AI answer when it gives one', async () => {
-    const { encryptSecret } = jest.requireActual('@kalpak/auth');
-    jest.spyOn(ChatbotService.prototype as any, 'key', 'get').mockReturnValue('k'.repeat(40));
-    (global as any).fetch = jest.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ candidates: [{ content: { parts: [{ text: 'Switch off, wait 30 s, hold RESET 5 s.' }] } }] }),
-    });
-    const { svc } = build({ settings: { aiEnabled: true, aiApiKeyEnc: encryptSecret('key', 'k'.repeat(40)) }, plan: { aiChatbot: true } });
+    const platformAi = { complete: jest.fn().mockResolvedValue('Switch off, wait 30 s, hold RESET 5 s.') };
+    const { svc } = build({ settings: { aiEnabled: true }, plan: { aiChatbot: true }, platformAi });
     const r = await svc.message('acme', SESSION, 'Pump shows E-04, how do I reset it?');
     expect(r.messages[0]).toMatchObject({ text: 'Switch off, wait 30 s, hold RESET 5 s.', ai: true });
   });

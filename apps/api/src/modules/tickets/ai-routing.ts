@@ -1,17 +1,15 @@
 /**
  * AI fallback for ticket routing. Used ONLY when the rules are unsure (confidence below
- * AI_ROUTING_BELOW), with the company's own free AI key (the chatbot's Gemini/Groq key).
+ * AI_ROUTING_BELOW), using Kalpak's platform AI (companies never set up keys or models).
  *
  * Like ServiceNow Predictive Intelligence and Salesforce Einstein: the AI either recommends
  * (default) or, when the company trusts it, decides above a confidence threshold. The AI may only
  * pick one of the company's own departments; anything else is ignored.
  */
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { getConfig } from '@kalpak/config';
-import { decryptSecret } from '@kalpak/auth';
 import { PrismaService } from '../../core/database/prisma.service';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
-import { AI_PROVIDERS, AiProvider, callLlm } from '../chatbot/ai-answer';
+import { AiUnavailableError, PlatformAiService } from '../../core/ai/platform-ai.service';
 import { ROUTING_CONFIDENCE, RoutingDepartment, RoutingMethod, RoutingProduct } from './ticket-classifier';
 
 /** The AI is asked only when the rules' confidence is below this. */
@@ -114,31 +112,30 @@ export function combineWithAi(rule: RoutingChoice, ai: AiRoutingSuggestion | nul
 @Injectable()
 export class AiRoutingService {
   private readonly logger = new Logger(AiRoutingService.name);
-  private readonly config = getConfig();
 
   constructor(
     private readonly prisma: PrismaService,
+    @Optional() private readonly platformAi?: PlatformAiService,
     @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
 
-  /** Whether this company has AI routing switched on, allowed by its plan, with a saved AI key. */
-  async status(tenantId: string): Promise<{ enabled: boolean; trust: boolean; reason: string | null; provider: string | null }> {
-    const [policy, bot, allowed] = await Promise.all([
+  /** Whether AI routing works for this company: plan, company switch, and Kalpak's AI. */
+  async status(tenantId: string): Promise<{ enabled: boolean; trust: boolean; reason: string | null }> {
+    const [policy, allowed, avail] = await Promise.all([
       this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { aiRoutingEnabled: true, aiRoutingTrust: true } }),
-      this.prisma.chatbotSettings.findUnique({ where: { tenantId }, select: { aiProvider: true, aiApiKeyEnc: true } }),
       this.entitlements ? this.entitlements.has(tenantId, 'aiRouting') : Promise.resolve(true),
+      this.platformAi ? this.platformAi.availability(tenantId) : Promise.resolve({ available: false, reason: 'AI is not set up by Kalpak yet' }),
     ]);
-    const provider = bot?.aiApiKeyEnc ? bot.aiProvider : null;
     const trust = policy?.aiRoutingTrust ?? false;
-    if (!allowed) return { enabled: false, trust, reason: 'not in your plan', provider };
-    if (!policy?.aiRoutingEnabled) return { enabled: false, trust, reason: 'switched off in Settings', provider };
-    if (!bot?.aiApiKeyEnc) return { enabled: false, trust, reason: 'no AI key saved on the Chatbot page', provider };
-    return { enabled: true, trust, reason: null, provider };
+    if (!allowed) return { enabled: false, trust, reason: 'not in your plan' };
+    if (policy && policy.aiRoutingEnabled === false) return { enabled: false, trust, reason: 'switched off in Settings' };
+    if (!avail.available) return { enabled: false, trust, reason: avail.reason };
+    return { enabled: true, trust, reason: null };
   }
 
   /**
-   * Asks the company's AI which department fits. Never throws: a missing key, quota error or
-   * timeout returns { suggestion: null, error } and routing simply carries on without AI.
+   * Asks Kalpak's AI which department fits. Never throws: when AI is unavailable, out of quota or
+   * slow, it returns { suggestion: null, error } and routing carries on without AI.
    */
   async suggest(
     tenantId: string,
@@ -146,33 +143,23 @@ export class AiRoutingService {
     departments: RoutingDepartment[],
     products: RoutingProduct[],
   ): Promise<{ suggestion: AiRoutingSuggestion | null; trust: boolean; error: string | null; attempted: boolean }> {
+    const st = await this.status(tenantId).catch(() => ({ enabled: false, trust: false, reason: 'AI unavailable' }));
+    if (!st.enabled || !this.platformAi) return { suggestion: null, trust: st.trust, error: st.reason, attempted: false };
+    if (departments.length === 0 || !text.trim()) return { suggestion: null, trust: st.trust, error: null, attempted: false };
     try {
-      const st = await this.status(tenantId);
-      if (!st.enabled) return { suggestion: null, trust: st.trust, error: st.reason, attempted: false };
-      if (departments.length === 0 || !text.trim()) return { suggestion: null, trust: st.trust, error: null, attempted: false };
-      const bot = await this.prisma.chatbotSettings.findUnique({
-        where: { tenantId },
-        select: { aiProvider: true, aiModel: true, aiApiKeyEnc: true },
+      const raw = await this.platformAi.complete(tenantId, 'ROUTING', buildRoutingPrompt(text, departments, products), {
+        maxTokens: 200,
+        timeoutMs: TIMEOUT_MS,
+        json: true,
       });
-      const provider = (bot!.aiProvider in AI_PROVIDERS ? bot!.aiProvider : 'GEMINI') as AiProvider;
-      const raw = await callLlm(
-        provider,
-        decryptSecret(bot!.aiApiKeyEnc!, this.config.MFA_ENCRYPTION_KEY),
-        bot!.aiModel,
-        buildRoutingPrompt(text, departments, products),
-        { maxTokens: 200, timeoutMs: TIMEOUT_MS, json: true },
-      );
-      const suggestion = parseAiRouting(raw, departments, provider === 'GEMINI' ? 'Gemini' : 'Groq');
+      const suggestion = parseAiRouting(raw, departments, 'Kalpak AI');
       return { suggestion, trust: st.trust, error: suggestion ? null : 'AI did not pick one of your departments', attempted: true };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`AI routing skipped for tenant ${tenantId}: ${msg}`);
-      return {
-        suggestion: null,
-        trust: false,
-        error: /timeout|aborted/i.test(msg) ? 'AI did not answer in time' : `AI unavailable: ${msg.slice(0, 160)}`,
-        attempted: true,
-      };
+      const reason = err instanceof AiUnavailableError ? err.reason : err instanceof Error ? err.message : String(err);
+      this.logger.warn(`AI routing skipped for tenant ${tenantId}: ${reason}`);
+      // Limit reached / switched off: not an attempt the company needs to hear about on every ticket
+      const attempted = err instanceof AiUnavailableError ? err.attempted || /limit/.test(reason) : true;
+      return { suggestion: null, trust: false, error: reason, attempted };
     }
   }
 }

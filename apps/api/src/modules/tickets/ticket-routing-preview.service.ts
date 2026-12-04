@@ -88,7 +88,7 @@ export class TicketRoutingPreviewService {
     const ai = this.aiRouting ? await this.aiRouting.status(tenantId) : null;
     return {
       ...summary,
-      ai: ai ?? { enabled: false, trust: false, reason: 'not available', provider: null },
+      ai: ai ?? { enabled: false, trust: false, reason: 'not available' },
       defaultDepartmentName: defaultDept?.name ?? null,
       departments: departments.map((d) => {
         const people = staff.filter((s) => s.departmentId === d.id);

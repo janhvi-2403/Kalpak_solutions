@@ -1,3 +1,4 @@
+import { PlatformAiModule } from './core/ai/platform-ai.module';
 import { Module } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR, APP_FILTER } from '@nestjs/core';
 import { DatabaseModule } from './core/database/database.module';
@@ -41,6 +42,7 @@ import { EmailIntegrationModule } from './modules/email-integration/email-integr
     TenantModule,
     MailModule,
     EntitlementsModule,
+    PlatformAiModule,
     WhatsAppCoreModule,
     AuditModule,
     HealthModule,

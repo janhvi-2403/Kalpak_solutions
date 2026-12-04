@@ -1,14 +1,13 @@
+import { AiUnavailableError, PlatformAiService } from '../../core/ai/platform-ai.service';
 import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { randomBytes } from 'crypto';
-import { encryptSecret, decryptSecret } from '@kalpak/auth';
-import { getConfig } from '@kalpak/config';
 import { PrismaService } from '../../core/database/prisma.service';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { normalizePhone } from '../../core/whatsapp/whatsapp.service';
 import { TicketsService } from '../tickets/tickets.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { bestExcerpt, isConfident, searchDocs, SearchDoc, SearchHit } from './kb-search';
-import { AI_PROVIDERS, AiProvider, askAi, isNoAnswer } from './ai-answer';
+import { buildPrompt, isNoAnswer } from './ai-answer';
 
 export interface BotMessage {
   text: string;
@@ -57,18 +56,14 @@ const STATUS_TEXT: Record<string, string> = {
 @Injectable()
 export class ChatbotService {
   private readonly logger = new Logger(ChatbotService.name);
-  private readonly config = getConfig();
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly tickets: TicketsService,
     private readonly notifications: NotificationsService,
     @Optional() private readonly entitlements?: EntitlementsService,
+    @Optional() private readonly platformAi?: PlatformAiService,
   ) {}
-
-  private get key(): string {
-    return this.config.MFA_ENCRYPTION_KEY;
-  }
 
   private async has(tenantId: string, feature: 'chatbot' | 'aiChatbot') {
     return this.entitlements ? this.entitlements.has(tenantId, feature) : true;
@@ -215,17 +210,21 @@ export class ChatbotService {
     const asLinks = (list: SearchHit[]) =>
       list.filter((h) => h.doc.kind === 'article').map((h) => ({ id: h.doc.id, title: h.doc.title }));
 
-    // Optional AI wording (company's own key, Enterprise)
-    if (hits.length > 0 && settings.aiEnabled && settings.aiApiKeyEnc && (await this.has(tenant.id, 'aiChatbot'))) {
+    // Optional AI wording (Kalpak's AI, Enterprise; the company only switches it on or off)
+    if (hits.length > 0 && settings.aiEnabled && this.platformAi && (await this.has(tenant.id, 'aiChatbot'))) {
       try {
-        const answer = await askAi(settings.aiProvider as AiProvider, decryptSecret(settings.aiApiKeyEnc, this.key), settings.aiModel, {
-          companyName: tenant.name,
-          botName: settings.botName,
-          instructions: settings.instructions,
-          articles: hits.map((h) => ({ title: h.doc.title, body: h.doc.body })),
-          history: ((convo.messages as StoredMessage[]) ?? []).map((m) => ({ role: m.role, text: m.text })),
-          question: text,
-        });
+        const answer = await this.platformAi.complete(
+          tenant.id,
+          'CHATBOT',
+          buildPrompt({
+            companyName: tenant.name,
+            botName: settings.botName,
+            instructions: settings.instructions,
+            articles: hits.map((h) => ({ title: h.doc.title, body: h.doc.body })),
+            history: ((convo.messages as StoredMessage[]) ?? []).map((m) => ({ role: m.role, text: m.text })),
+            question: text,
+          }),
+        );
         if (settings.aiLastError) await this.prisma.chatbotSettings.update({ where: { id: settings.id }, data: { aiLastError: null } });
         if (!isNoAnswer(answer)) {
           await this.countView(hits);
@@ -235,7 +234,7 @@ export class ChatbotService {
         return this.unanswered(reply, text, offerTicket, asLinks(hits));
       } catch (err: any) {
         this.logger.warn(`Chatbot AI failed for ${tenant.slug}: ${err?.message ?? err}`);
-        await this.prisma.chatbotSettings
+        if (!(err instanceof AiUnavailableError) || err.attempted) await this.prisma.chatbotSettings
           .update({ where: { id: settings.id }, data: { aiLastError: String(err?.message ?? err).slice(0, 500) } })
           .catch(() => undefined);
         // fall through to the keyword answer
@@ -452,18 +451,21 @@ export class ChatbotService {
   // ─────────────────────────────────────────────────────────────────────────
 
   async settingsView(tenantId: string) {
-    const [tenant, s, chatbot, ai] = await Promise.all([
+    const [tenant, s, chatbot, ai, avail] = await Promise.all([
       this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { slug: true } }),
       this.prisma.chatbotSettings.findUnique({ where: { tenantId } }),
       this.has(tenantId, 'chatbot'),
       this.has(tenantId, 'aiChatbot'),
+      this.platformAi ? this.platformAi.availability(tenantId) : Promise.resolve({ available: false, reason: 'AI is not set up by Kalpak yet' }),
     ]);
     const publicUrl = `${this.notifications.getWebBaseUrl()}/help/${tenant?.slug ?? ''}`;
     return {
       plan: { chatbot, aiChatbot: ai },
       publicUrl,
       embedCode: `<iframe src="${publicUrl}?embed=1" title="Support chat" style="position:fixed;bottom:16px;right:16px;width:380px;height:600px;max-height:85vh;border:0;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.2);z-index:2147483000"></iframe>`,
-      providers: Object.entries(AI_PROVIDERS).map(([id, p]) => ({ id, ...p })),
+      /** Kalpak's AI is ready for this company (the company never sets up keys or models) */
+      aiAvailable: avail.available,
+      aiUnavailableReason: avail.available ? null : avail.reason,
       settings: {
         enabled: s?.enabled ?? false,
         botName: s?.botName ?? 'Support Assistant',
@@ -471,10 +473,7 @@ export class ChatbotService {
         accentColor: s?.accentColor ?? '#2563eb',
         allowTicketCreation: s?.allowTicketCreation ?? true,
         instructions: s?.instructions ?? '',
-        aiEnabled: s?.aiEnabled ?? false,
-        aiProvider: s?.aiProvider ?? 'GEMINI',
-        aiModel: s?.aiModel ?? '',
-        hasAiKey: Boolean(s?.aiApiKeyEnc),
+        aiEnabled: s?.aiEnabled ?? true,
         aiLastError: s?.aiLastError ?? null,
       },
     };
@@ -502,11 +501,7 @@ export class ChatbotService {
     if (dto.aiEnabled === true && !(await this.has(tenantId, 'aiChatbot'))) {
       throw new ForbiddenException('AI answers are not in your plan. Upgrade to Enterprise or ask Kalpak.');
     }
-    if (dto.aiProvider && !(dto.aiProvider in AI_PROVIDERS)) throw new BadRequestException('Unknown AI provider');
     if (dto.accentColor && !/^#[0-9a-f]{6}$/i.test(dto.accentColor)) throw new BadRequestException('Colour must look like #2563eb');
-    const existing = await this.prisma.chatbotSettings.findUnique({ where: { tenantId } });
-    const hasKey = dto.clearAiKey ? false : Boolean(dto.aiApiKey?.trim() || existing?.aiApiKeyEnc);
-    if ((dto.aiEnabled ?? existing?.aiEnabled) && !hasKey) throw new BadRequestException('Add your AI API key to turn on AI answers.');
 
     const data = {
       ...(dto.enabled !== undefined && { enabled: dto.enabled }),
@@ -516,33 +511,33 @@ export class ChatbotService {
       ...(dto.allowTicketCreation !== undefined && { allowTicketCreation: dto.allowTicketCreation }),
       ...(dto.instructions !== undefined && { instructions: dto.instructions.trim().slice(0, 1000) || null }),
       ...(dto.aiEnabled !== undefined && { aiEnabled: dto.aiEnabled }),
-      ...(dto.aiProvider !== undefined && { aiProvider: dto.aiProvider }),
-      ...(dto.aiModel !== undefined && { aiModel: dto.aiModel.trim().slice(0, 80) || null }),
-      ...(dto.aiApiKey?.trim() && { aiApiKeyEnc: encryptSecret(dto.aiApiKey.trim(), this.key), aiLastError: null }),
-      ...(dto.clearAiKey && { aiApiKeyEnc: null, aiEnabled: false }),
+      ...(dto.aiEnabled !== undefined && { aiLastError: null }),
     };
     await this.prisma.chatbotSettings.upsert({ where: { tenantId }, create: { tenantId, ...data }, update: data });
     return this.settingsView(tenantId);
   }
 
-  /** Tries the company's AI key with a tiny sample so they know it works before customers use it. */
+  /** Tries Kalpak's AI with a tiny sample so the company sees AI answers work before customers use them. */
   async testAi(tenantId: string) {
     if (!(await this.has(tenantId, 'aiChatbot'))) throw new ForbiddenException('AI answers are not in your plan.');
+    if (!this.platformAi) throw new BadRequestException('AI is not set up by Kalpak yet.');
     const s = await this.prisma.chatbotSettings.findUnique({ where: { tenantId } });
-    if (!s?.aiApiKeyEnc) throw new BadRequestException('Save your AI API key first.');
     try {
-      const answer = await askAi(s.aiProvider as AiProvider, decryptSecret(s.aiApiKeyEnc, this.key), s.aiModel, {
-        companyName: 'Test Company',
-        botName: s.botName,
-        articles: [{ title: 'Opening hours', body: 'Our support team works Monday to Saturday, 9 am to 6 pm.' }],
-        history: [],
-        question: 'When is support open?',
-      });
-      await this.prisma.chatbotSettings.update({ where: { tenantId }, data: { aiLastError: null } });
+      const answer = await this.platformAi.complete(
+        tenantId,
+        'CHATBOT',
+        buildPrompt({
+          companyName: 'Test Company',
+          botName: s?.botName ?? 'Support Assistant',
+          articles: [{ title: 'Opening hours', body: 'Our support team works Monday to Saturday, 9 am to 6 pm.' }],
+          history: [],
+          question: 'When is support open?',
+        }),
+      );
+      if (s) await this.prisma.chatbotSettings.update({ where: { tenantId }, data: { aiLastError: null } });
       return { ok: true, answer };
     } catch (err: any) {
-      const error = String(err?.message ?? err).slice(0, 500);
-      await this.prisma.chatbotSettings.update({ where: { tenantId }, data: { aiLastError: error } });
+      const error = err instanceof AiUnavailableError ? err.reason : String(err?.message ?? err).slice(0, 500);
       return { ok: false, error };
     }
   }

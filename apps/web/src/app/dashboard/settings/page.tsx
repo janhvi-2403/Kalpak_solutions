@@ -721,10 +721,9 @@ export default function SettingsPage() {
                   <span>
                     <span className="font-medium">Ask AI when the rules are unsure (below 50%)</span>
                     <span className="block text-xs text-slate-500">
-                      Uses your own free AI key saved on the <a href="/dashboard/chatbot" className="text-violet-700 font-semibold underline">Chatbot</a> page
-                      (Google Gemini or Groq). Understands Hindi, Marathi and Hinglish (&ldquo;machine band ho gayi&rdquo;).
-                      The ticket text is sent to that AI provider. If the AI is slow, out of free quota or the key is
-                      missing, tickets are routed without it.
+                      The AI is provided by Kalpak &mdash; nothing to set up. Understands Hindi, Marathi and Hinglish
+                      (&ldquo;machine band ho gayi&rdquo;). Only unclear tickets are read by Google Gemini. If the AI is
+                      busy or slow, tickets are routed by your rules as usual.
                     </span>
                   </span>
                 </label>

@@ -53,6 +53,7 @@ model Tenant {
   ticketAttachments       TicketAttachment[]
   cannedReplies           CannedReply[]
   routingCorrections      RoutingCorrection[]
+  aiUsage                 AiUsage[]
   platformSupportRequests PlatformSupportRequest[]
   whatsappConnection      WhatsAppConnection?
   chatbotSettings         ChatbotSettings?
@@ -315,7 +316,7 @@ model TenantPolicy {
   /// Prefer the technician who last served the same machine/customer (if free and not much busier)
   preferPreviousTechnician Boolean          @default(true) @map("prefer_previous_technician")
   /// AI fallback for routing when the rules are unsure (company's own chatbot AI key)
-  aiRoutingEnabled         Boolean          @default(false) @map("ai_routing_enabled")
+  aiRoutingEnabled         Boolean          @default(true) @map("ai_routing_enabled")
   /// Trust a confident AI answer enough to auto-assign in hybrid mode (otherwise suggestion only)
   aiRoutingTrust           Boolean          @default(false) @map("ai_routing_trust")
   /// Keyword suggestions an admin dismissed, as "departmentId:keyword"
@@ -1698,7 +1699,7 @@ model ChatbotSettings {
   allowTicketCreation Boolean @default(true) @map("allow_ticket_creation")
   /// Tone and rules for AI answers, e.g. "Always answer in Hindi and English"
   instructions       String?
-  aiEnabled          Boolean  @default(false) @map("ai_enabled")
+  aiEnabled          Boolean  @default(true) @map("ai_enabled")
   aiProvider         String   @default("GEMINI") @map("ai_provider") @db.VarChar(20)
   aiModel            String?  @map("ai_model") @db.VarChar(80)
   /// Company's own (free-tier) key, AES-256-GCM encrypted
@@ -1748,4 +1749,31 @@ model RoutingCorrection {
   @@unique([tenantId, ticketId, toDepartmentId], map: "uq_routing_corrections_ticket_to")
   @@index([tenantId, createdAt], map: "idx_routing_corrections_tenant_created")
   @@map("routing_corrections")
+}
+
+/// AI calls per company per day (platform AI is shared, so each company has a daily limit)
+model AiUsage {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String   @map("tenant_id") @db.Uuid
+  day          DateTime @db.Date
+  routingCalls Int      @default(0) @map("routing_calls")
+  chatbotCalls Int      @default(0) @map("chatbot_calls")
+  failures     Int      @default(0)
+  /// Calls refused because the daily limit was reached
+  limited      Int      @default(0)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  tenant       Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, day], map: "uq_ai_usage_tenant_day")
+  @@index([day], map: "idx_ai_usage_day")
+  @@map("ai_usage")
+}
+
+/// Platform-wide settings changed by the super admin, e.g. key "ai" = {"enabled": true, "dailyLimitPerCompany": 200}
+model PlatformSetting {
+  key       String   @id @db.VarChar(100)
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("platform_settings")
 }

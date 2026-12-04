@@ -81,6 +81,11 @@ export const envSchema = z.object({
     .default('http://localhost:3000,http://127.0.0.1:3000')
     .transform((val) => val.split(',').map((origin) => origin.trim())),
 
+  // Platform AI (Kalpak's own free Google Gemini key, shared by all companies; set in Render)
+  AI_GEMINI_API_KEY: z.string().optional().default(''),
+  /** Most AI calls one company may make per day with the platform key (protects the shared free quota) */
+  AI_DAILY_CALLS_PER_COMPANY: z.coerce.number().int().min(0).default(200),
+
   // Razorpay Gateway Configuration (Loaded from Environment Variables)
   RAZORPAY_KEY_ID: z.string().optional().default(''),
   RAZORPAY_KEY_SECRET: z.string().optional().default(''),

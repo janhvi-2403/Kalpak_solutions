@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   LifeBuoy,
   KeyRound,
+  Bot,
 } from 'lucide-react';
 import { KalpakLogo } from '@/components/KalpakLogo';
 import { useAuth } from '@/lib/auth-context';
@@ -27,12 +28,14 @@ import { AccountSecurity } from '@/features/account/account-security';
 import { SubscriptionPlansManagement, ClientTenant } from '@/features/super-admin/subscription-plans-management';
 import { ClientsTenantsManagement } from '@/features/super-admin/clients-tenants-management';
 import { BillingPayments } from '@/features/super-admin/billing-payments';
+import { PlatformAi } from '@/features/super-admin/platform-ai';
 
 type ActiveTab =
   | 'dashboard'
   | 'clients'
   | 'plans'
   | 'billing'
+  | 'ai'
   | 'support'
   | 'account';
 
@@ -207,6 +210,7 @@ export default function SuperAdminDashboardPage() {
             { id: 'clients', label: 'Tenants', icon: Building2, desc: 'Manage tenant accounts' },
             { id: 'plans', label: 'Subscription Plans', icon: Layers, desc: 'Tier catalog & limits' },
             { id: 'billing', label: 'Billing & Payments', icon: Receipt, desc: 'Invoices & gateway' },
+            { id: 'ai', label: 'Kalpak AI', icon: Bot, desc: 'AI on/off & usage' },
             { id: 'support', label: 'Support Inbox', icon: LifeBuoy, desc: 'Requests from companies' },
             { id: 'account', label: 'My Account', icon: KeyRound, desc: 'Password & 2FA' },
           ].map((item) => {
@@ -255,6 +259,7 @@ export default function SuperAdminDashboardPage() {
               {activeTab === 'clients' && 'Tenant Management'}
               {activeTab === 'plans' && 'Subscription Plan Catalogue & Entitlements'}
               {activeTab === 'billing' && 'Billing, Invoices & Payment Gateway'}
+              {activeTab === 'ai' && 'Kalpak AI · Usage per Company'}
               {activeTab === 'support' && 'Support Inbox'}
               {activeTab === 'account' && 'My Account · Password & Two-Factor Authentication'}
             </h1>
@@ -523,6 +528,7 @@ export default function SuperAdminDashboardPage() {
           {/* MODULE 5: BILLING & PAYMENTS */}
           {/* ───────────────────────────────────────────────────────────── */}
           {activeTab === 'billing' && <BillingPayments />}
+          {activeTab === 'ai' && <PlatformAi />}
         </main>
       </div>
     </div>

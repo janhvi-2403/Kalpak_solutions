@@ -10,7 +10,9 @@ interface SettingsView {
   plan: { chatbot: boolean; aiChatbot: boolean };
   publicUrl: string;
   embedCode: string;
-  providers: Array<{ id: string; label: string; defaultModel: string; keyUrl: string }>;
+  /** Kalpak's AI is ready (companies never set up keys or models) */
+  aiAvailable: boolean;
+  aiUnavailableReason: string | null;
   settings: {
     enabled: boolean;
     botName: string;
@@ -19,9 +21,6 @@ interface SettingsView {
     allowTicketCreation: boolean;
     instructions: string;
     aiEnabled: boolean;
-    aiProvider: string;
-    aiModel: string;
-    hasAiKey: boolean;
     aiLastError: string | null;
   };
 }
@@ -71,7 +70,6 @@ const STATUS_STYLE: Record<string, string> = {
 function SetupTab() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [form, setForm] = useState<SettingsView['settings'] | null>(null);
-  const [aiKey, setAiKey] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -90,14 +88,13 @@ function SetupTab() {
     setBusy(true);
     setMsg(null);
     try {
-      const { hasAiKey: _h, aiLastError: _e, ...rest } = form;
+      const { aiLastError: _e, ...rest } = form;
       apply(
         await apiClient<SettingsView>('/chatbot/settings', {
           method: 'PUT',
-          body: JSON.stringify({ ...rest, ...(aiKey.trim() && { aiApiKey: aiKey.trim() }) }),
+          body: JSON.stringify(rest),
         }),
       );
-      setAiKey('');
       setMsg({ ok: true, text: 'Saved.' });
     } catch (err) {
       setMsg({ ok: false, text: errorText(err, 'Could not save.') });
@@ -118,8 +115,6 @@ function SetupTab() {
       setBusy(false);
     }
   };
-
-  const provider = view.providers.find((p) => p.id === form.aiProvider) ?? view.providers[0];
 
   if (!view.plan.chatbot && !form.enabled) {
     return (
@@ -169,42 +164,17 @@ function SetupTab() {
           </div>
           <p className="text-xs text-slate-600">
             Without AI the bot shows the best matching part of your articles. With AI it writes a short answer from your articles only (it never
-            makes things up; if your articles do not cover it, it offers a ticket). Uses your own free API key, so there is no cost to you on the
-            free tier.
+            makes things up; if your articles do not cover it, it offers a ticket). The AI is provided by Kalpak — nothing to set up. Customer
+            questions are read by Google Gemini.
           </p>
+          {view.plan.aiChatbot && !view.aiAvailable && (
+            <p className="text-xs text-amber-900">AI is not available right now: {view.aiUnavailableReason}. The bot keeps answering from your articles.</p>
+          )}
           <fieldset disabled={!view.plan.aiChatbot} className="space-y-3 disabled:opacity-60">
             <label className="flex items-center gap-2 text-sm text-slate-800">
               <input type="checkbox" className="accent-violet-600" checked={form.aiEnabled} onChange={(e) => setForm({ ...form, aiEnabled: e.target.checked })} />
               Use AI to write answers
             </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className={label}>
-                Provider
-                <select className={input} value={form.aiProvider} onChange={(e) => setForm({ ...form, aiProvider: e.target.value, aiModel: '' })}>
-                  {view.providers.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className={label}>
-                Model
-                <input className={input} maxLength={80} placeholder={provider?.defaultModel} value={form.aiModel} onChange={(e) => setForm({ ...form, aiModel: e.target.value })} />
-              </label>
-            </div>
-            <label className={label}>
-              API key {form.hasAiKey && <span className="font-normal text-emerald-700">(saved; leave empty to keep)</span>}
-              <input type="password" autoComplete="off" className={input} maxLength={300} value={aiKey} onChange={(e) => setAiKey(e.target.value)} placeholder="Paste your key" />
-            </label>
-            {provider && (
-              <p className="text-[11px] text-slate-500">
-                Get a free key:{' '}
-                <a href={provider.keyUrl} target="_blank" rel="noreferrer" className="font-semibold text-violet-700 underline">
-                  {provider.keyUrl}
-                </a>
-              </p>
-            )}
             <label className={label}>
               Instructions for the bot (tone, language, rules)
               <textarea
@@ -217,7 +187,7 @@ function SetupTab() {
               />
             </label>
             {form.aiLastError && <p className="text-xs text-amber-900">Last AI error: {form.aiLastError}</p>}
-            {form.hasAiKey && (
+            {view.aiAvailable && form.aiEnabled && (
               <button type="button" onClick={testAi} disabled={busy} className="rounded-lg border border-violet-600 px-3 py-1.5 text-xs font-semibold text-violet-700 hover:bg-violet-50 disabled:opacity-50">
                 Test AI
               </button>

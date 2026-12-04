@@ -130,24 +130,38 @@ describe('Phase 5: AI routing', () => {
     expect(combineWithAi({ departmentId: 'e', method: 'BUILT_IN', confidence: 40 }, sugg({ confidence: 60 }), true)).toMatchObject({ departmentId: 'e' });
   });
 
-  it('never calls the AI when switched off, not in plan, or no key; reports why', async () => {
-    const prisma: any = {
-      tenantPolicy: { findUnique: jest.fn().mockResolvedValue({ aiRoutingEnabled: false, aiRoutingTrust: false }) },
-      chatbotSettings: { findUnique: jest.fn().mockResolvedValue({ aiProvider: 'GEMINI', aiApiKeyEnc: 'x' }) },
+  it('never calls the AI when switched off, not in plan, or Kalpak AI is not set up; reports why', async () => {
+    const prisma: any = { tenantPolicy: { findUnique: jest.fn().mockResolvedValue({ aiRoutingEnabled: false, aiRoutingTrust: false }) } };
+    const platformAi: any = {
+      availability: jest.fn().mockResolvedValue({ available: true, reason: null }),
+      complete: jest.fn(),
     };
-    const svc = new AiRoutingService(prisma, { has: jest.fn().mockResolvedValue(true) } as any);
-    const fetchSpy = jest.spyOn(global, 'fetch' as any);
-    const r = await svc.suggest('t1', 'AC thanda nahi', [ELEC, HVAC], []);
-    expect(r).toMatchObject({ suggestion: null, attempted: false, error: 'switched off in Settings' });
+    const svc = new AiRoutingService(prisma, platformAi, { has: jest.fn().mockResolvedValue(true) } as any);
+    expect(await svc.suggest('t1', 'AC thanda nahi', [ELEC, HVAC], [])).toMatchObject({ suggestion: null, attempted: false, error: 'switched off in Settings' });
 
     prisma.tenantPolicy.findUnique.mockResolvedValue({ aiRoutingEnabled: true });
-    prisma.chatbotSettings.findUnique.mockResolvedValue({ aiProvider: 'GEMINI', aiApiKeyEnc: null });
-    expect((await svc.suggest('t1', 'x', [ELEC], [])).error).toMatch(/no AI key/);
+    platformAi.availability.mockResolvedValue({ available: false, reason: 'AI is not set up by Kalpak yet' });
+    expect((await svc.suggest('t1', 'x', [ELEC], [])).error).toBe('AI is not set up by Kalpak yet');
 
-    const noPlan = new AiRoutingService(prisma, { has: jest.fn().mockResolvedValue(false) } as any);
+    const noPlan = new AiRoutingService(prisma, platformAi, { has: jest.fn().mockResolvedValue(false) } as any);
     expect((await noPlan.suggest('t1', 'x', [ELEC], [])).error).toBe('not in your plan');
-    expect(fetchSpy).not.toHaveBeenCalled();
-    fetchSpy.mockRestore();
+    expect(platformAi.complete).not.toHaveBeenCalled();
+  });
+
+  it('uses Kalpak AI for routing and reports quota problems without failing', async () => {
+    const { AiUnavailableError } = jest.requireActual('../src/core/ai/platform-ai.service');
+    const prisma: any = { tenantPolicy: { findUnique: jest.fn().mockResolvedValue(null) } };
+    const platformAi: any = {
+      availability: jest.fn().mockResolvedValue({ available: true, reason: null }),
+      complete: jest.fn().mockResolvedValue('{"department":"HVAC","confidence":85,"reason":"cooling","language":"Hinglish"}'),
+    };
+    const svc = new AiRoutingService(prisma, platformAi, { has: jest.fn().mockResolvedValue(true) } as any);
+    const ok = await svc.suggest('t1', 'AC thanda nahi kar raha', [ELEC, HVAC], []);
+    expect(ok.suggestion).toMatchObject({ departmentName: 'HVAC', provider: 'Kalpak AI', language: 'Hinglish' });
+    expect(platformAi.complete).toHaveBeenCalledWith('t1', 'ROUTING', expect.anything(), expect.objectContaining({ json: true }));
+
+    platformAi.complete.mockRejectedValue(new AiUnavailableError('daily AI limit reached', false));
+    expect(await svc.suggest('t1', 'x', [ELEC, HVAC], [])).toMatchObject({ suggestion: null, error: 'daily AI limit reached', attempted: true });
   });
 });
 
