@@ -18,7 +18,7 @@ import {
   Sparkles,
   LogOut,
 } from 'lucide-react';
-import { ALL_PLANS } from '@/lib/plans';
+import { useLivePlans } from '@/lib/plans';
 import { BillingCycle } from '@kalpak/types';
 
 function PlansContent() {
@@ -38,6 +38,7 @@ function PlansContent() {
   } | null>(null);
   const [checkingSubscription, setCheckingSubscription] = useState(true);
   const [isEnteringDashboard, setIsEnteringDashboard] = useState(false);
+  const livePlans = useLivePlans();
 
   // A paid organization whose onboarding flag never got saved (e.g. the company setup step failed)
   // would otherwise bounce between /dashboard and /plans forever. Finalize onboarding first.
@@ -92,7 +93,7 @@ function PlansContent() {
     router.push(`/checkout?plan=${planKey.toLowerCase()}&billing=${cycleParam}`);
   };
 
-  const plansList = Object.values(ALL_PLANS);
+  const plansList = Object.values(livePlans);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between selection:bg-orange-500 selection:text-white">

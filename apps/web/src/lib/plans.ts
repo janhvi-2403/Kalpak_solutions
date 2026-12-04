@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { PlanTier } from '@kalpak/types';
 
 export interface PlanDetails {
@@ -95,4 +96,61 @@ export function getPlanDetails(tier?: string | null): PlanDetails {
   if (normalized === 'PROFESSIONAL') return ALL_PLANS.PROFESSIONAL;
   if (normalized === 'ENTERPRISE') return ALL_PLANS.ENTERPRISE;
   return ALL_PLANS.STARTER;
+}
+
+/**
+ * The plans as the super admin set them (GET /plans), on top of the built-in defaults above.
+ * Prices shown on /plans and checkout then match what Razorpay charges.
+ */
+let livePlansPromise: Promise<Record<PlanTier, PlanDetails>> | null = null;
+
+function mergeLive(list: any[]): Record<PlanTier, PlanDetails> {
+  const out = { ...ALL_PLANS } as Record<PlanTier, PlanDetails>;
+  for (const p of list ?? []) {
+    const key = String(p?.code ?? '').toUpperCase() as PlanTier;
+    const base = out[key];
+    if (!base) continue;
+    const maxUsers = p.limits?.maxUsers;
+    const max = maxUsers === 'Unlimited' ? 9999 : Number(maxUsers) || base.maxTechnicians;
+    const features: string[] = Array.isArray(p.highlights) && p.highlights.length ? p.highlights : base.features;
+    out[key] = {
+      ...base,
+      name: p.name ? `${String(p.name).replace(/\s*Plan$/i, '')} Plan` : base.name,
+      description: p.description || base.description,
+      monthlyPrice: Number(p.monthlyPrice) || base.monthlyPrice,
+      annualMonthlyPrice: Number(p.annualMonthlyPrice) || base.annualMonthlyPrice,
+      annualTotalPrice: Number(p.annualTotalPrice) || base.annualTotalPrice,
+      discountPercent: Number(p.discountPercent) || base.discountPercent,
+      maxTechnicians: max,
+      maxTechniciansText: max >= 9999 ? 'Unlimited Technicians' : `Up to ${max} Technicians`,
+      features,
+    };
+  }
+  return out;
+}
+
+export function loadLivePlans(): Promise<Record<PlanTier, PlanDetails>> {
+  if (!livePlansPromise) {
+    livePlansPromise = fetch('/api/v1/plans')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => mergeLive(json?.data ?? json))
+      .catch(() => {
+        livePlansPromise = null;
+        return ALL_PLANS;
+      });
+  }
+  return livePlansPromise;
+}
+
+/** Built-in plans at first, replaced by the live ones as soon as they load. */
+export function useLivePlans(): Record<PlanTier, PlanDetails> {
+  const [plans, setPlans] = useState<Record<PlanTier, PlanDetails>>(ALL_PLANS);
+  useEffect(() => {
+    let alive = true;
+    loadLivePlans().then((p) => alive && setPlans(p));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return plans;
 }

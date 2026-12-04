@@ -19,6 +19,30 @@ import { generateSessionToken, hashToken } from '@kalpak/auth';
 import { PLAN_PRICING } from '../payments/payments.service';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 
+/**
+ * The plan a company is really on: the paid, running subscription. Not an unfinished checkout,
+ * a failed payment or a plan that starts later. Without one: the plan chosen at sign-up (trial)
+ * or the last paid plan (expired).
+ */
+export function currentPlanOf(
+  t: { status: string; settings: unknown; subscriptions?: any[] },
+  now = new Date(),
+): { plan: 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE'; sub: any | null; state: 'PAID' | 'TRIAL' | 'EXPIRED' | 'NONE' } {
+  const norm = (v: unknown) => {
+    const p = String(v ?? '').toUpperCase();
+    return (p === 'PROFESSIONAL' || p === 'ENTERPRISE' ? p : 'STARTER') as 'STARTER' | 'PROFESSIONAL' | 'ENTERPRISE';
+  };
+  const subs = t.subscriptions ?? [];
+  const live = subs.find((s) => s.status === 'ACTIVE' && new Date(s.endsAt) > now);
+  if (live) return { plan: norm(live.plan), sub: live, state: 'PAID' };
+  const last = subs.find((s) => s.status === 'ACTIVE' || s.status === 'EXPIRED');
+  if (t.status === 'TRIAL' || !last) {
+    const chosen = ((t.settings as Record<string, any>) || {}).selectedPlan;
+    return { plan: norm(chosen), sub: null, state: t.status === 'TRIAL' ? 'TRIAL' : 'NONE' };
+  }
+  return { plan: norm(last.plan), sub: last, state: 'EXPIRED' };
+}
+
 @Injectable()
 export class TenantsService {
   constructor(
@@ -1042,9 +1066,11 @@ export class TenantsService {
       this.prisma.tenant.findMany({
         where: { deletedAt: null },
         include: {
+          // Paid records only; see currentPlanOf
           subscriptions: {
+            where: { status: { in: ['ACTIVE', 'EXPIRED'] } },
             orderBy: { createdAt: 'desc' },
-            take: 1,
+            take: 5,
           },
           policy: true,
           memberships: {
@@ -1118,9 +1144,7 @@ export class TenantsService {
     let enterpriseCount = 0;
 
     for (const tenant of dbTenants) {
-      const activeSub = tenant.subscriptions?.[0];
-      const settings = (tenant.settings as Record<string, any>) || {};
-      const plan = activeSub?.plan || settings.selectedPlan || 'STARTER';
+      const { plan } = currentPlanOf(tenant, now);
 
       if (plan === 'ENTERPRISE') {
         enterpriseCount++;
@@ -1134,7 +1158,7 @@ export class TenantsService {
     // 3. Real Revenue & Velocity Metrics
     let mrr = 0;
     for (const sub of dbSubscriptions) {
-      if (sub.status === 'ACTIVE' || sub.status === 'TRIAL') {
+      if (sub.status === 'ACTIVE' && new Date(sub.endsAt) > now) {
         const amt = Number(sub.amount) || 0;
         if (sub.billingCycle === 'ANNUAL') {
           mrr += Math.round(amt / 12);
@@ -1245,8 +1269,8 @@ export class TenantsService {
     // Populate with real registered client tenants (customer companies)
     for (const t of dbTenants) {
       if (!recentActivity.some((a) => a.tenantSlug === t.slug)) {
-        const sub = t.subscriptions?.[0];
-        const planName = sub?.plan ? sub.plan.charAt(0).toUpperCase() + sub.plan.slice(1).toLowerCase() : 'Starter';
+        const cur = currentPlanOf(t, now);
+        const planName = cur.plan.charAt(0) + cur.plan.slice(1).toLowerCase();
         const isTrial = t.status === TenantStatus.TRIAL;
 
         recentActivity.push({
@@ -1285,9 +1309,10 @@ export class TenantsService {
       },
       recentActivity: recentActivity.slice(0, 10),
       tenants: dbTenants.slice(0, 50).map((t) => {
-        const sub = t.subscriptions?.[0];
+        const cur = currentPlanOf(t, now);
+        const sub = cur.sub;
         const settings = (t.settings as Record<string, any>) || {};
-        const plan = (sub?.plan || settings.selectedPlan || 'STARTER').toUpperCase();
+        const plan = cur.plan;
         const adminMember =
           t.memberships?.find((m) => m.role?.name?.toUpperCase().includes('ADMIN')) || t.memberships?.[0];
         const adminUser = adminMember?.user;
@@ -1302,6 +1327,7 @@ export class TenantsService {
           contactPhone: adminUser?.phoneNumber || settings.phoneNumber || settings.phone || 'Not provided',
           status: t.status,
           plan,
+          planState: cur.state,
           billingCycle: sub?.billingCycle || 'ANNUAL',
           amount: sub?.amount ? Number(sub.amount) : (plan === 'ENTERPRISE' ? 143988 : plan === 'PROFESSIONAL' ? 67188 : 28788),
           startsAt: sub?.startsAt || t.createdAt,
@@ -1370,31 +1396,31 @@ export class TenantsService {
     const amount = billingCycle === 'ANNUAL' ? planLimits.annualTotalPrice : planLimits.monthlyPrice;
     const endsAt = dto.endsAt ? new Date(dto.endsAt) : new Date(Date.now() + 365 * 86400000);
 
-    // 1. Update or create subscription record
-    const existingSub = tenant.subscriptions?.[0];
-    if (existingSub) {
-      await this.prisma.subscription.update({
-        where: { id: existingSub.id },
-        data: {
-          plan: dto.plan as any,
-          billingCycle: billingCycle as any,
-          status: (dto.status || 'ACTIVE') as any,
-          amount,
-          endsAt,
-        },
-      });
-    } else {
-      await this.prisma.subscription.create({
+    // 1. The new plan replaces the running one (other records, e.g. unfinished checkouts or a
+    //    plan paid to start later, are left alone; editing "the latest record" changed those).
+    const now = new Date();
+    const status = (dto.status || 'ACTIVE') as any;
+    const existingSub = await this.prisma.subscription.findFirst({
+      where: { tenantId, status: 'ACTIVE', endsAt: { gt: now } },
+      orderBy: { createdAt: 'desc' },
+    });
+    await this.prisma.$transaction(async (tx) => {
+      if (status === 'ACTIVE') {
+        await tx.subscription.updateMany({ where: { tenantId, status: 'ACTIVE' }, data: { status: 'EXPIRED' } });
+      }
+      await tx.subscription.create({
         data: {
           tenantId,
           plan: dto.plan as any,
           billingCycle: billingCycle as any,
-          status: (dto.status || 'ACTIVE') as any,
+          status,
           amount,
+          startsAt: now,
           endsAt,
+          metadata: { setBySuperAdminId: actorUserId, setAt: now.toISOString() },
         },
       });
-    }
+    });
 
     // 2. Update tenant policy max quota & strategy based on tier
     await this.prisma.tenantPolicy.upsert({
@@ -1440,6 +1466,7 @@ export class TenantsService {
       },
     });
 
+    this.entitlements?.invalidate(tenantId);
     return {
       success: true,
       message: `Successfully updated tenant ${tenant.name} to ${dto.plan} (${billingCycle})`,

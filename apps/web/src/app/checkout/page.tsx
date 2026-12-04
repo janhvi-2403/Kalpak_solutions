@@ -30,7 +30,7 @@ import {
 } from '@kalpak/types';
 import { KALPAK_LOGO_DATA_URL } from '@/lib/kalpak-logo-base64';
 import { loadRazorpayScript } from '@/lib/razorpay';
-import { ALL_PLANS, getPlanDetails, PlanDetails } from '@/lib/plans';
+import { PlanDetails, useLivePlans } from '@/lib/plans';
 
 declare global {
   interface Window {
@@ -56,6 +56,8 @@ function CheckoutContent() {
   const initialCycle: BillingCycle = initialCycleParam === 'MONTHLY' ? 'MONTHLY' : 'ANNUAL';
 
   const [selectedPlanKey, setSelectedPlanKey] = useState<PlanTier>(initialPlanKey);
+  // Prices as set by the super admin (the same ones Razorpay will charge)
+  const livePlans = useLivePlans();
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(initialCycle);
   const [gstin, setGstin] = useState('');
   const [streetAddress, setStreetAddress] = useState('');
@@ -95,7 +97,7 @@ function CheckoutContent() {
   const [checkingSubscription, setCheckingSubscription] = useState(true);
 
   // Active Plan Details
-  const activePlan: PlanDetails = getPlanDetails(selectedPlanKey);
+  const activePlan: PlanDetails = livePlans[selectedPlanKey] ?? livePlans.STARTER;
 
   // Pricing calculations
   const basePrice = billingCycle === 'ANNUAL' ? activePlan.annualTotalPrice : activePlan.monthlyPrice;
@@ -932,8 +934,8 @@ function CheckoutContent() {
             Selected Subscription Plan (Click to Switch):
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {(Object.keys(ALL_PLANS) as PlanTier[]).map((tierKey) => {
-              const p = ALL_PLANS[tierKey];
+            {(Object.keys(livePlans) as PlanTier[]).map((tierKey) => {
+              const p = livePlans[tierKey];
               const isSelected = selectedPlanKey === tierKey;
               return (
                 <button

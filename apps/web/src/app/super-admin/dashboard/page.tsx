@@ -96,14 +96,16 @@ export default function SuperAdminDashboardPage() {
     }
   }, [isLoading, isAuthenticated, router]);
 
-  const loadPlatformData = async () => {
+  const loadPlatformData = async (silent = false) => {
     try {
-      setIsDataLoading(true);
+      if (!silent) setIsDataLoading(true);
       const res = await apiClient<PlatformOverviewData>('/tenants/platform-overview');
       if (res && res.overview) {
         setData(res);
       }
     } catch {
+      if (silent) return; // keep what is on screen
+
       setData({
         overview: { totalTenants: 0, activeTenants: 0, trialTenants: 0, suspendedTenants: 0 },
         planBreakdown: { starter: 0, professional: 0, enterprise: 0 },
@@ -126,9 +128,16 @@ export default function SuperAdminDashboardPage() {
   };
 
   useEffect(() => {
-    if (isAuthenticated) {
-      loadPlatformData();
-    }
+    if (!isAuthenticated) return;
+    loadPlatformData();
+    // Plans and payments change while this page is open: refresh quietly.
+    const refresh = () => document.visibilityState === 'visible' && loadPlatformData(true);
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
   }, [isAuthenticated]);
 
   const handleLogout = async () => {

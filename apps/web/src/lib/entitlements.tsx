@@ -35,13 +35,26 @@ export interface Entitlements {
 }
 
 let cached: Promise<Entitlements> | null = null;
+let loadedAt = 0;
 const listeners = new Set<(e: Entitlements) => void>();
+let focusHooked = false;
+
+/** When the person comes back to the tab, pick up plan changes (payment, super admin). */
+function hookFocusRefresh() {
+  if (focusHooked || typeof window === 'undefined') return;
+  focusHooked = true;
+  window.addEventListener('focus', () => {
+    if (listeners.size > 0 && Date.now() - loadedAt > 60_000) loadEntitlements(true).catch(() => undefined);
+  });
+}
 
 /** The current company's plan features (fetched once per page load; force=true after a plan change). */
 export function loadEntitlements(force = false): Promise<Entitlements> {
   if (!cached || force) {
     const p = apiClient<Entitlements>('/tenants/entitlements');
     cached = p;
+    loadedAt = Date.now();
+    hookFocusRefresh();
     p.then(
       (e) => listeners.forEach((fn) => fn(e)),
       () => {
