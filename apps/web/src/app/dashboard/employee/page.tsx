@@ -1423,7 +1423,7 @@ export default function SupportEmployeeDashboardPage() {
                   <input
                     type="text"
                     disabled
-                    value={user?.fullName || 'Vikram Singh'}
+                    value={user?.fullName || ''}
                     className="w-full text-xs font-bold bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
                   />
                 </div>

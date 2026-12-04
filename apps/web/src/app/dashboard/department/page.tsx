@@ -181,6 +181,58 @@ function slaRateOf(list: TicketItem[], now: Date): number | null {
   return met + missed > 0 ? Math.round((met / (met + missed)) * 1000) / 10 : null;
 }
 
+type ActivityKind = 'overdue' | 'atRisk' | 'raised' | 'assigned' | 'resolved' | 'closed';
+
+const ACTIVITY_STYLE: Record<ActivityKind, { label: string; dot: string; box: string }> = {
+  overdue: { label: 'Deadline missed', dot: 'bg-red-500', box: 'border-red-200 bg-red-50/50' },
+  atRisk: { label: 'Due within 2 hours', dot: 'bg-orange-500', box: 'border-orange-200 bg-orange-50/50' },
+  raised: { label: 'Ticket raised', dot: 'bg-blue-500', box: 'border-slate-100 bg-slate-50' },
+  assigned: { label: 'Assigned', dot: 'bg-violet-500', box: 'border-slate-100 bg-slate-50' },
+  resolved: { label: 'Resolved', dot: 'bg-emerald-500', box: 'border-slate-100 bg-slate-50' },
+  closed: { label: 'Closed', dot: 'bg-slate-500', box: 'border-slate-100 bg-slate-50' },
+};
+
+/**
+ * Real department activity from its tickets: open alerts first (deadline missed, due within 2 h),
+ * then what happened recently (raised, resolved, closed; assigned for open tickets), newest first.
+ */
+function departmentActivity(list: TicketItem[], limit = 30) {
+  const now = Date.now();
+  const alerts: { key: string; kind: ActivityKind; text: string; at: string }[] = [];
+  const events: { key: string; kind: ActivityKind; text: string; at: string }[] = [];
+  const name = (t: TicketItem) => `${t.ticketNumber} "${t.title}"`;
+  for (const t of list) {
+    const open = !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status);
+    if (open && t.dueAt) {
+      const left = new Date(t.dueAt).getTime() - now;
+      if (left < 0) {
+        alerts.push({ key: `${t.id}-overdue`, kind: 'overdue', text: `${name(t)} missed its deadline (${t.priority.toLowerCase()} priority)${t.assignedTo ? `, with ${t.assignedTo.fullName}` : ', not assigned'}`, at: t.dueAt });
+      } else if (left < 2 * 3_600_000) {
+        alerts.push({ key: `${t.id}-risk`, kind: 'atRisk', text: `${name(t)} is due in ${Math.max(1, Math.round(left / 60_000))} minutes${t.assignedTo ? `, with ${t.assignedTo.fullName}` : ', not assigned'}`, at: t.dueAt });
+      }
+    }
+    events.push({ key: `${t.id}-raised`, kind: 'raised', text: `${name(t)} was raised${t.raisedForCustomer ? ` for ${t.raisedForCustomer.companyName}` : ''}`, at: t.createdAt });
+    if (open && t.assignedTo) {
+      events.push({ key: `${t.id}-assigned`, kind: 'assigned', text: `${name(t)} is assigned to ${t.assignedTo.fullName}`, at: t.updatedAt });
+    }
+    if (t.resolvedAt) events.push({ key: `${t.id}-resolved`, kind: 'resolved', text: `${name(t)} was resolved${t.assignedTo ? ` by ${t.assignedTo.fullName}` : ''}`, at: t.resolvedAt });
+    if (t.closedAt) events.push({ key: `${t.id}-closed`, kind: 'closed', text: `${name(t)} was closed`, at: t.closedAt });
+  }
+  alerts.sort((a, b) => new Date(a.at).getTime() - new Date(b.at).getTime());
+  events.sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
+  return [...alerts, ...events].slice(0, limit);
+}
+
+function timeAgo(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const future = diff < 0;
+  const mins = Math.round(Math.abs(diff) / 60_000);
+  const text =
+    mins < 1 ? 'just now' : mins < 60 ? `${mins} min` : mins < 1440 ? `${Math.round(mins / 60)} h` : `${Math.round(mins / 1440)} d`;
+  if (text === 'just now') return text;
+  return future ? `in ${text}` : `${text} ago`;
+}
+
 /** Open tickets that need action now: overdue, past their deadline, escalated or Critical. */
 function isUrgentOpen(t: TicketItem): boolean {
   if (['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)) return false;
@@ -1919,29 +1971,38 @@ export default function DepartmentDashboardPage() {
               Department Operational & Audit Log Stream
             </h3>
             <p className="text-xs text-slate-500">
-              Live audit events strictly recorded for {currentDept?.name}.
+              Alerts and recent ticket activity in {currentDept?.name || 'this department'} (newest 100 tickets).
             </p>
 
-            <div className="space-y-3 pt-2">
-              {[
-                { event: 'TICKET_STATUS_CHANGED', text: 'Ticket KAL-2026-0002 transitioned to IN_PROGRESS by Field Technician', time: '12 mins ago', type: 'info' },
-                { event: 'TICKET_ASSIGNED', text: 'Ticket KAL-2026-0003 assigned to Senior Specialist Vikram Singh', time: '1 hour ago', type: 'assign' },
-                { event: 'SLA_DEADLINE_APPROACHING', text: 'Ticket KAL-2026-0001 approaching SLA due time in 95 minutes', time: '2 hours ago', type: 'warning' },
-                { event: 'NOTE_ADDED', text: 'Internal diagnostic note added regarding hydraulic pressure calibration', time: '3 hours ago', type: 'note' },
-                { event: 'TICKET_CLOSED', text: 'Ticket KAL-2026-0005 marked CLOSED by Department Head after customer signoff', time: 'Yesterday', type: 'success' },
-              ].map((log, idx) => (
-                <div key={idx} className="p-3.5 rounded-xl border border-slate-100 bg-slate-50 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-3">
-                    <div className="w-2.5 h-2.5 rounded-full bg-orange-500" />
-                    <div>
-                      <div className="font-semibold text-slate-800">{log.text}</div>
-                      <div className="text-[10px] text-slate-400 font-mono mt-0.5">{log.event}</div>
-                    </div>
+            {(() => {
+              const items = departmentActivity(tickets);
+              if (items.length === 0) {
+                return (
+                  <div className="p-8 text-center text-slate-400 text-xs bg-slate-50 rounded-xl">
+                    No ticket activity in this department yet.
                   </div>
-                  <span className="text-slate-400 text-[11px] font-mono shrink-0">{log.time}</span>
+                );
+              }
+              return (
+                <div className="space-y-3 pt-2">
+                  {items.map((log) => (
+                    <div
+                      key={log.key}
+                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 text-xs ${ACTIVITY_STYLE[log.kind].box}`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className={`w-2.5 h-2.5 shrink-0 rounded-full ${ACTIVITY_STYLE[log.kind].dot}`} />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-800">{log.text}</div>
+                          <div className="text-[10px] text-slate-400 font-mono mt-0.5">{ACTIVITY_STYLE[log.kind].label}</div>
+                        </div>
+                      </div>
+                      <span className="text-slate-400 text-[11px] font-mono shrink-0">{timeAgo(log.at)}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
           </div>
         </div>
       )}
