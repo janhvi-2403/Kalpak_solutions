@@ -35,8 +35,10 @@ export interface WhatsAppSendInput {
   /** Template parameters, used outside the window: reference, update, extra line */
   template: { reference: string; update: string; extra?: string | null };
   ticketId?: string | null;
-  /** Skip the 24 h window check and always use the template (e.g. the connection test) */
+  /** Skip the 24 h window check and always use the template */
   forceTemplate?: boolean;
+  /** Try a normal text first (delivers reliably inside the 24 h window), template if Meta refuses it */
+  preferText?: boolean;
 }
 
 export interface WhatsAppSendResult {
@@ -148,7 +150,7 @@ export class WhatsAppService {
     const to = normalizePhone(input.to);
     if (!to) return { ok: false, error: `Not a valid phone number: ${input.to}` };
 
-    const useText = !input.forceTemplate && (await this.windowOpen(tenantId, to));
+    const useText = Boolean(input.preferText) || (!input.forceTemplate && (await this.windowOpen(tenantId, to)));
     const params = [
       templateParam(input.template.reference, 60),
       templateParam(input.template.update),
@@ -183,6 +185,39 @@ export class WhatsAppService {
       else error = json?.error?.message || `Meta returned HTTP ${res.status}`;
     } catch (err: any) {
       error = `Could not reach WhatsApp: ${err?.message ?? err}`;
+    }
+
+    // Text refused because the customer has not written in the last 24 hours: use the template.
+    if (useText && error && /131047|re-engagement|24 hours/i.test(error)) {
+      try {
+        const tplBody = {
+          messaging_product: 'whatsapp',
+          to,
+          type: 'template',
+          template: {
+            name: conn.templateName,
+            language: { code: conn.templateLanguage },
+            components: [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text })) }],
+          },
+        };
+        const res = await fetch(`${GRAPH_URL}/${encodeURIComponent(conn.phoneNumberId)}/messages`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${decryptSecret(conn.accessTokenEnc, this.key)}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(tplBody),
+          signal: AbortSignal.timeout(15_000),
+        });
+        const json: any = await res.json().catch(() => ({}));
+        if (res.ok && json?.messages?.[0]?.id) {
+          messageId = json.messages[0].id;
+          error = undefined;
+          kind = 'TEMPLATE';
+          logBody = `[template ${conn.templateName}] ${params.join(' | ')}`;
+        } else {
+          error = json?.error?.message || error;
+        }
+      } catch {
+        /* keep the text error */
+      }
     }
 
     // Template not usable yet (in review, paused, wrong name): if the customer wrote to us in the
@@ -485,7 +520,7 @@ export class WhatsAppService {
         to: phone,
         text: 'Test message from your support desk. WhatsApp notifications are working.',
         template: { reference: 'TEST-0001', update: 'WhatsApp notifications are connected', extra: 'This is a test message.' },
-        forceTemplate: true,
+        preferText: true,
       });
 
     let result = await attempt();

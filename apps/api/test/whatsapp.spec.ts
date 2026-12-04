@@ -306,10 +306,11 @@ describe('Send test repairs the template by itself', () => {
   it('wrong language → switches to the approved one and the retry is sent', async () => {
     const fetchMock = jest
       .fn()
-      .mockResolvedValueOnce(templateError) // first send
-      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // text fallback: outside 24 h
+      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // text first: outside 24 h
+      .mockResolvedValueOnce(templateError) // then template
       .mockResolvedValueOnce(reply({ data: [{ name: 'kalpak_ticket_update', language: 'en_US', status: 'APPROVED' }] })) // list
-      .mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.OK' }] })); // retry
+      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // retry: text
+      .mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.OK' }] })); // retry: template
     (global as any).fetch = fetchMock;
     const { svc, prisma } = build({ ...CONN, businessAccountId: '987654321098765' });
     const r = await svc.sendTest('t1', '+91 98765 43210');
@@ -321,8 +322,8 @@ describe('Send test repairs the template by itself', () => {
   it('no account ID typed → found from the token; template created; hello_world proves the connection', async () => {
     const fetchMock = jest
       .fn()
-      .mockResolvedValueOnce(templateError) // first send
-      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // text fallback: outside 24 h
+      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // text first: outside 24 h
+      .mockResolvedValueOnce(templateError) // then template
       .mockResolvedValueOnce(reply({ data: { granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['555666777888999'] }] } })) // debug_token
       .mockResolvedValueOnce(reply({ data: [] })) // list: none
       .mockResolvedValueOnce(reply({ id: 'tpl', status: 'PENDING' })) // create
@@ -348,5 +349,14 @@ describe('Send test repairs the template by itself', () => {
     const r = await svc.send('t1', { to: '9876543210', text: 'Your ticket ACM-1 is in progress', template: { reference: 'ACM-1', update: 'In progress' } });
     expect(r.ok).toBe(true);
     expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ type: 'text', text: { body: 'Your ticket ACM-1 is in progress' } });
+  });
+
+  it('Send test uses a normal text first (reliable inside the 24 h window)', async () => {
+    const fetchMock = jest.fn().mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.TEXT' }] }));
+    (global as any).fetch = fetchMock;
+    const r = await build(CONN).svc.sendTest('t1', '+91 98765 43210');
+    expect(r.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).type).toBe('text');
   });
 });
