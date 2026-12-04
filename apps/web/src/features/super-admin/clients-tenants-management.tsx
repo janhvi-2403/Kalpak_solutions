@@ -27,6 +27,7 @@ import {
   Shield,
   Info,
   UserCheck,
+  Trash2,
 } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 
@@ -228,6 +229,11 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
   const [statusReasonNotes, setStatusReasonNotes] = useState<string>('');
   const [deactivateConfirmationInput, setDeactivateConfirmationInput] = useState<string>('');
   const [isSubmittingStatus, setIsSubmittingStatus] = useState<boolean>(false);
+
+  // Permanent delete
+  const [deleteTarget, setDeleteTarget] = useState<CompanyTenantRecord | null>(null);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
 
   // 3. Bulk Action Modal
   const [bulkActionModal, setBulkActionModal] = useState<'Activate' | 'Suspend' | 'Deactivate' | null>(null);
@@ -1164,6 +1170,17 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                             className="p-1.5 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeleteTarget(c);
+                              setDeleteConfirmInput('');
+                            }}
+                            title="Delete company permanently"
+                            className="p-1.5 rounded-xl text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
 
                           {/* Quick Status Action Menu */}
@@ -2230,6 +2247,68 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={() => !isDeleting && setDeleteTarget(null)} />
+          <div role="dialog" aria-modal="true" className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-700">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Delete company permanently?</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  <strong>{deleteTarget.name}</strong> ({deleteTarget.clientAdminEmail})
+                </p>
+              </div>
+            </div>
+            <ul className="mt-4 space-y-1.5 rounded-xl bg-rose-50 p-4 text-sm text-rose-900">
+              <li>• All tickets, customers, employees, products, settings and billing records are deleted.</li>
+              <li>• Logins that belong only to this company are deleted; the email can register again.</li>
+              <li>• This <strong>cannot be undone</strong>. To only block access, use Suspend instead.</li>
+            </ul>
+            <label className="mt-4 block text-sm font-medium text-slate-700">
+              Type <strong>{deleteTarget.name}</strong> to confirm
+              <input
+                value={deleteConfirmInput}
+                onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-rose-500 focus:outline-none focus:ring-4 focus:ring-rose-100"
+                autoFocus
+              />
+            </label>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-xl px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting || deleteConfirmInput.trim().toLowerCase() !== deleteTarget.name.trim().toLowerCase()}
+                onClick={async () => {
+                  setIsDeleting(true);
+                  try {
+                    const r = await apiClient<{ message: string }>(`/tenants/${deleteTarget.id}`, { method: 'DELETE' });
+                    setCompanies((prev) => prev.filter((x) => x.id !== deleteTarget.id));
+                    showToast(r.message || `Deleted ${deleteTarget.name}`, 'success');
+                    setDeleteTarget(null);
+                  } catch (err: any) {
+                    showToast(err?.message || 'Could not delete the company', 'error');
+                  } finally {
+                    setIsDeleting(false);
+                  }
+                }}
+                className="rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+              >
+                {isDeleting ? 'Deleting…' : 'Delete permanently'}
+              </button>
+            </div>
           </div>
         </div>
       )}

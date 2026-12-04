@@ -378,8 +378,8 @@ export class TenantsController {
   @ApiOperation({ summary: 'Super Admin: Permanently purge any tenant organization and its data by slug or ID' })
   async deleteTenantByIdentifier(
     @Param('identifier') identifier: string,
-    @CurrentUser() _user: UserPrincipal
+    @CurrentUser() user: UserPrincipal
   ) {
-    return this.tenantsService.purgeTenant(identifier);
+    return this.tenantsService.purgeTenant(identifier, user?.id);
   }
 }

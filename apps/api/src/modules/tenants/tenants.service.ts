@@ -9,6 +9,7 @@ import {
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { FeatureKey } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
+import { logger } from '@kalpak/logger';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../../core/mail/mail.service';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
@@ -1648,12 +1649,65 @@ export class TenantsService {
   /**
    * Super Admin: Permanently delete any tenant organization and its data by slug or name or ID.
    */
-  async purgeTenant(identifier: string) {
-    const result = await this.prisma.purgeTarget(identifier);
+  /**
+   * Super admin: delete a company and everything in it, for good. Also deletes the logins that
+   * belong only to this company (never a super admin, never someone in another company), so the
+   * email can register again. Runs as one transaction: on any error nothing is deleted.
+   */
+  async purgeTenant(identifier: string, actorId?: string) {
+    const term = String(identifier ?? '').trim().toLowerCase();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(term);
+    const tenant = term
+      ? await this.prisma.tenant.findFirst({ where: isUuid ? { OR: [{ id: term }, { slug: term }] } : { slug: term } })
+      : null;
+    if (!tenant) throw new NotFoundException('Company not found.');
+
+    const members = await this.prisma.tenantMembership.findMany({
+      where: { tenantId: tenant.id },
+      select: { userId: true, user: { select: { email: true, isSuperAdmin: true, memberships: { select: { tenantId: true } } } } },
+    });
+    // Only logins that exist just for this company
+    const ownUsers = members.filter((m) => !m.user.isSuperAdmin && m.user.memberships.every((x) => x.tenantId === tenant.id));
+    const userIds = ownUsers.map((m) => m.userId);
+
+    await this.prisma.$transaction(
+      async (tx) => {
+        // Rows that point at the company without a database link, or block its deletion
+        await tx.whatsAppMessage.deleteMany({ where: { tenantId: tenant.id } });
+        await tx.chatbotConversation.deleteMany({ where: { tenantId: tenant.id } });
+        await tx.auditEvent.deleteMany({ where: { tenantId: tenant.id } });
+        await tx.session.deleteMany({ where: { OR: [{ activeTenantId: tenant.id }, { userId: { in: userIds } }] } });
+
+        // Everything else belonging to the company is removed with it (onDelete: Cascade)
+        await tx.tenant.delete({ where: { id: tenant.id } });
+
+        if (userIds.length) {
+          await tx.auditEvent.updateMany({ where: { actorId: { in: userIds } }, data: { actorId: null } });
+          await tx.invitation.updateMany({ where: { invitedByUserId: { in: userIds } }, data: { invitedByUserId: null } });
+          await tx.user.deleteMany({ where: { id: { in: userIds } } });
+        }
+
+        await tx.auditEvent.create({
+          data: {
+            tenantId: null,
+            actorId: actorId ?? null,
+            eventType: 'TENANT_PURGED',
+            resourceType: 'Tenant',
+            resourceId: tenant.id,
+            action: 'DELETE',
+            metadata: { name: tenant.name, slug: tenant.slug, deletedLogins: ownUsers.map((m) => m.user.email) },
+          },
+        });
+      },
+      { timeout: 60_000, maxWait: 10_000 },
+    );
+
+    this.entitlements?.invalidate(tenant.id);
+    logger.warn({ tenantId: tenant.id, slug: tenant.slug, deletedLogins: userIds.length, actorId }, 'Company permanently deleted');
     return {
       success: true,
-      message: `Permanently purged ${result.purgedTenants} tenant(s) and ${result.purgedUsers} user(s) matching "${identifier}"`,
-      ...result,
+      message: `Deleted "${tenant.name}" with all its data and ${userIds.length} login${userIds.length === 1 ? '' : 's'}.`,
+      deletedLogins: ownUsers.map((m) => m.user.email),
     };
   }
 }
