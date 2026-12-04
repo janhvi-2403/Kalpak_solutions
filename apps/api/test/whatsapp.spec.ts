@@ -307,6 +307,7 @@ describe('Send test repairs the template by itself', () => {
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce(templateError) // first send
+      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // text fallback: outside 24 h
       .mockResolvedValueOnce(reply({ data: [{ name: 'kalpak_ticket_update', language: 'en_US', status: 'APPROVED' }] })) // list
       .mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.OK' }] })); // retry
     (global as any).fetch = fetchMock;
@@ -321,6 +322,7 @@ describe('Send test repairs the template by itself', () => {
     const fetchMock = jest
       .fn()
       .mockResolvedValueOnce(templateError) // first send
+      .mockResolvedValueOnce(reply({ error: { message: '(#131047) Re-engagement message' } }, false)) // text fallback: outside 24 h
       .mockResolvedValueOnce(reply({ data: { granular_scopes: [{ scope: 'whatsapp_business_management', target_ids: ['555666777888999'] }] } })) // debug_token
       .mockResolvedValueOnce(reply({ data: [] })) // list: none
       .mockResolvedValueOnce(reply({ id: 'tpl', status: 'PENDING' })) // create
@@ -329,10 +331,22 @@ describe('Send test repairs the template by itself', () => {
     const { svc, prisma } = build({ ...CONN, businessAccountId: 'someone@gmail.com' });
     const r = await svc.sendTest('t1', '+91 98765 43210');
     expect(prisma.whatsAppConnection.update).toHaveBeenCalledWith({ where: { tenantId: 't1' }, data: { businessAccountId: '555666777888999' } });
-    expect(fetchMock.mock.calls[3][0]).toContain('/555666777888999/message_templates');
-    expect(JSON.parse(fetchMock.mock.calls[4][1].body).template).toEqual({ name: 'hello_world', language: { code: 'en_US' } });
+    expect(fetchMock.mock.calls[4][0]).toContain('/555666777888999/message_templates');
+    expect(JSON.parse(fetchMock.mock.calls[5][1].body).template).toEqual({ name: 'hello_world', language: { code: 'en_US' } });
     expect(r).toMatchObject({ ok: false, connectionWorks: true });
     expect(r.hint).toContain('connection works');
     expect(r.hint).toContain('waiting for approval');
+  });
+
+  it('template not approved yet but the customer wrote in the last 24 h → sent as normal text', async () => {
+    const fetchMock = jest
+      .fn()
+      .mockResolvedValueOnce(templateError)
+      .mockResolvedValueOnce(reply({ messages: [{ id: 'wamid.TEXT' }] }));
+    (global as any).fetch = fetchMock;
+    const { svc } = build(CONN);
+    const r = await svc.send('t1', { to: '9876543210', text: 'Your ticket ACM-1 is in progress', template: { reference: 'ACM-1', update: 'In progress' } });
+    expect(r.ok).toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toMatchObject({ type: 'text', text: { body: 'Your ticket ACM-1 is in progress' } });
   });
 });

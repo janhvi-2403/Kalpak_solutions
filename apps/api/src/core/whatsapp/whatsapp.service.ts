@@ -166,8 +166,8 @@ export class WhatsAppService {
             components: [{ type: 'body', parameters: params.map((text) => ({ type: 'text', text })) }],
           },
         };
-    const kind = useText ? 'TEXT' : 'TEMPLATE';
-    const logBody = useText ? input.text.slice(0, 4000) : `[template ${conn.templateName}] ${params.join(' | ')}`;
+    let kind: 'TEXT' | 'TEMPLATE' = useText ? 'TEXT' : 'TEMPLATE';
+    let logBody = useText ? input.text.slice(0, 4000) : `[template ${conn.templateName}] ${params.join(' | ')}`;
 
     let messageId: string | undefined;
     let error: string | undefined;
@@ -183,6 +183,28 @@ export class WhatsAppService {
       else error = json?.error?.message || `Meta returned HTTP ${res.status}`;
     } catch (err: any) {
       error = `Could not reach WhatsApp: ${err?.message ?? err}`;
+    }
+
+    // Template not usable yet (in review, paused, wrong name): if the customer wrote to us in the
+    // last 24 hours, Meta accepts a normal text message instead, so try that once.
+    if (!useText && error && /132001|132015|132016|template/i.test(error)) {
+      try {
+        const res = await fetch(`${GRAPH_URL}/${encodeURIComponent(conn.phoneNumberId)}/messages`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${decryptSecret(conn.accessTokenEnc, this.key)}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messaging_product: 'whatsapp', to, type: 'text', text: { body: input.text.slice(0, 4000), preview_url: true } }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        const json: any = await res.json().catch(() => ({}));
+        if (res.ok && json?.messages?.[0]?.id) {
+          messageId = json.messages[0].id;
+          error = undefined;
+          kind = 'TEXT';
+          logBody = input.text.slice(0, 4000);
+        }
+      } catch {
+        /* keep the template error */
+      }
     }
 
     await this.prisma.whatsAppMessage
