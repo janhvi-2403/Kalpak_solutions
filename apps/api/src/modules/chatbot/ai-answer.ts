@@ -85,6 +85,9 @@ export async function callLlm(
           temperature: 0.2,
           maxOutputTokens: maxTokens,
           ...(opts.json && { responseMimeType: 'application/json' }),
+          // Gemini 2.5 Flash "thinks" before answering by default: slow, and the thinking eats the
+          // answer's token budget. Short support answers do not need it.
+          ...(/^gemini-2\.5-flash/i.test(m) && { thinkingConfig: { thinkingBudget: 0 } }),
         },
       }),
       signal: timeout,

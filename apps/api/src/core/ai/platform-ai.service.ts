@@ -23,8 +23,12 @@ import { AI_PROVIDERS, AiCallOptions, AiProvider, AiTokenUsage, callLlm } from '
 
 export type AiPurpose = 'ROUTING' | 'CHATBOT';
 
-/** Tried in order; a model Google has retired is skipped automatically. */
-export const PLATFORM_GEMINI_MODELS = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+/**
+ * Tried in order; a model Google has retired, or one that is too slow right now, is skipped.
+ * Fixed fast models first: "gemini-flash-latest" points at Google's newest model, which "thinks"
+ * before answering and can take longer than a customer should wait.
+ */
+export const PLATFORM_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-latest'];
 
 export interface PlatformAiSettings {
   enabled: boolean;
@@ -50,6 +54,7 @@ const SETTINGS_KEY = 'ai';
 const CACHE_MS = 60_000;
 const IST_MS = 5.5 * 3_600_000;
 const isModelGone = (msg: string) => /not found|is not supported|no longer available|deprecated|404/i.test(msg);
+const isTimeout = (msg: string) => /timeout|timed out|aborted/i.test(msg);
 const isQuota = (msg: string) => /quota|rate limit|resource.?exhausted|429|too many requests/i.test(msg);
 
 /** Today's date (India) as a DATE column value. */
@@ -242,7 +247,7 @@ export class PlatformAiService {
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (!isModelGone(msg)) break; // quota, timeout, bad key: another model will not help
+        if (!isModelGone(msg) && !isTimeout(msg)) break; // quota or bad key: another model will not help
         this.logger.warn(`Platform AI model ${model} unavailable, trying the next one: ${msg.slice(0, 120)}`);
       }
     }

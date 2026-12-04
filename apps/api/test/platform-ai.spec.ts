@@ -114,6 +114,28 @@ describe('Platform AI (Kalpak provides the AI)', () => {
     expect(svc.currentModel).toBe(PLATFORM_GEMINI_MODELS[1]);
   });
 
+  it('asks the fast model first, with thinking switched off', async () => {
+    const fetchMock = jest.spyOn(global, 'fetch' as any).mockResolvedValue(ok('hi') as any);
+    const { svc } = build();
+    await svc.complete('t1', 'CHATBOT', PROMPT);
+    expect(String(fetchMock.mock.calls[0]![0])).toContain('gemini-2.5-flash');
+    const body = JSON.parse(String((fetchMock.mock.calls[0]![1] as any).body));
+    expect(body.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+  });
+
+  it('tries the next model when one is too slow', async () => {
+    const slow = Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    const fetchMock = jest
+      .spyOn(global, 'fetch' as any)
+      .mockRejectedValueOnce(slow)
+      .mockResolvedValueOnce(ok('from fallback') as any);
+    const { svc } = build();
+    expect(await svc.complete('t1', 'CHATBOT', PROMPT)).toBe('from fallback');
+    expect(String(fetchMock.mock.calls[1]![0])).toContain(PLATFORM_GEMINI_MODELS[1]);
+    const body = JSON.parse(String((fetchMock.mock.calls[1]![1] as any).body));
+    expect(body.generationConfig.thinkingConfig).toBeUndefined();
+  });
+
   it('does not try other models on quota errors, and says so plainly', async () => {
     const fetchMock = jest.spyOn(global, 'fetch' as any).mockResolvedValue(fail(429, 'Resource has been exhausted (e.g. check quota).') as any);
     const { svc } = build();
