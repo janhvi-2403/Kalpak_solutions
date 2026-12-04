@@ -1303,4 +1303,158 @@ export class PaymentsService {
       },
     };
   }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Super admin: every company's payments
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /** Plain-language status of a payment, as shown to the platform owner. */
+  private static adminStatus(status: string): 'PAID' | 'FAILED' | 'NOT_FINISHED' | 'PROCESSING' | 'REFUNDED' {
+    if (status === 'CAPTURED') return 'PAID';
+    if (status === 'FAILED') return 'FAILED';
+    if (status === 'AUTHORIZED') return 'PROCESSING';
+    if (status === 'REFUNDED') return 'REFUNDED';
+    return 'NOT_FINISHED'; // CREATED: checkout opened but never paid
+  }
+
+  /**
+   * All payments, newest first, with totals for the same period and search. The status filter
+   * narrows the list only; the totals always count every status.
+   */
+  async adminListTransactions(q: { status?: string; search?: string; from?: string; to?: string; limit?: number }) {
+    const STATUS: Record<string, string[]> = {
+      PAID: ['CAPTURED'],
+      FAILED: ['FAILED'],
+      NOT_FINISHED: ['CREATED'],
+      PROCESSING: ['AUTHORIZED'],
+      REFUNDED: ['REFUNDED'],
+    };
+    const base: any = {};
+    const from = q.from ? new Date(q.from) : null;
+    const to = q.to ? new Date(q.to) : null;
+    if ((from && !Number.isNaN(from.getTime())) || (to && !Number.isNaN(to.getTime()))) {
+      base.createdAt = {};
+      if (from && !Number.isNaN(from.getTime())) base.createdAt.gte = from;
+      if (to && !Number.isNaN(to.getTime())) base.createdAt.lte = to;
+    }
+    const search = String(q.search ?? '').trim().slice(0, 100);
+    if (search) {
+      base.OR = [
+        { tenant: { name: { contains: search, mode: 'insensitive' } } },
+        { tenant: { slug: { contains: search, mode: 'insensitive' } } },
+        { orderId: { contains: search, mode: 'insensitive' } },
+        { paymentId: { contains: search, mode: 'insensitive' } },
+        { user: { email: { contains: search, mode: 'insensitive' } } },
+      ];
+    }
+    const statusKey = String(q.status ?? '').toUpperCase();
+    const where = STATUS[statusKey] ? { ...base, status: { in: STATUS[statusKey] } } : base;
+    const limit = Math.min(Math.max(Number(q.limit) || 200, 1), 1000);
+
+    const [rows, total, grouped] = await Promise.all([
+      this.prisma.paymentTransaction.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+        include: {
+          tenant: { select: { id: true, name: true, slug: true } },
+          user: { select: { fullName: true, email: true } },
+        },
+      }),
+      this.prisma.paymentTransaction.count({ where }),
+      this.prisma.paymentTransaction.groupBy({ by: ['status'], where: base, _count: { _all: true }, _sum: { amount: true } }),
+    ]);
+
+    const summary = { collected: 0, paid: 0, failed: 0, notFinished: 0, processing: 0, refunded: 0 };
+    for (const g of grouped as any[]) {
+      const n = g._count?._all ?? 0;
+      const st = PaymentsService.adminStatus(g.status);
+      if (st === 'PAID') {
+        summary.paid += n;
+        summary.collected += Number(g._sum?.amount ?? 0);
+      } else if (st === 'FAILED') summary.failed += n;
+      else if (st === 'NOT_FINISHED') summary.notFinished += n;
+      else if (st === 'PROCESSING') summary.processing += n;
+      else if (st === 'REFUNDED') summary.refunded += n;
+    }
+
+    const names = new Map<string, string>();
+    for (const code of new Set(rows.map((r) => planCodeOf(r)))) {
+      names.set(code, (await findPlan(this.prisma, code))?.name ?? planLabel(code));
+    }
+
+    return {
+      summary,
+      total,
+      items: rows.map((r) => {
+        const raw = (r.rawGatewayResponse ?? {}) as Record<string, any>;
+        const code = planCodeOf(r);
+        return {
+          id: r.id,
+          createdAt: r.createdAt.toISOString(),
+          company: { id: r.tenant.id, name: r.tenant.name, slug: r.tenant.slug },
+          paidBy: r.user ? { name: r.user.fullName, email: r.user.email } : null,
+          plan: code,
+          planName: names.get(code) ?? planLabel(code),
+          billingCycle: r.billingCycle,
+          amount: Number(r.amount),
+          baseAmount: typeof raw.baseAmount === 'number' ? raw.baseAmount : null,
+          gstAmount: typeof raw.gstAmount === 'number' ? raw.gstAmount : null,
+          change: typeof raw.change?.type === 'string' ? raw.change.type : null,
+          orderId: r.orderId,
+          paymentId: r.paymentId,
+          status: PaymentsService.adminStatus(r.status),
+          gatewayStatus: r.status,
+          failureReason: r.status === 'FAILED' ? r.errorMessage || 'Payment failed' : null,
+        };
+      }),
+    };
+  }
+
+  /** One payment in full: what it bought, when that plan runs, billing details and the invoice. */
+  async adminGetTransaction(id: string) {
+    const tx = await this.prisma.paymentTransaction.findUnique({
+      where: { id },
+      include: {
+        tenant: { select: { id: true, name: true, slug: true } },
+        user: { select: { fullName: true, email: true, phoneNumber: true } },
+      },
+    });
+    if (!tx) throw new NotFoundException('Payment not found.');
+    const raw = (tx.rawGatewayResponse ?? {}) as Record<string, any>;
+    const sub = await this.prisma.subscription.findFirst({
+      where: { tenantId: tx.tenantId, gatewayOrderId: tx.orderId },
+      orderBy: { createdAt: 'desc' },
+      select: { status: true, startsAt: true, endsAt: true },
+    });
+    const status = PaymentsService.adminStatus(tx.status);
+    return {
+      id: tx.id,
+      createdAt: tx.createdAt.toISOString(),
+      updatedAt: tx.updatedAt.toISOString(),
+      company: tx.tenant,
+      paidBy: tx.user ? { name: tx.user.fullName, email: tx.user.email, phone: tx.user.phoneNumber } : null,
+      plan: planCodeOf(tx),
+      planName: await this.nameOf(tx),
+      billingCycle: tx.billingCycle,
+      amount: Number(tx.amount),
+      baseAmount: typeof raw.baseAmount === 'number' ? raw.baseAmount : null,
+      gstAmount: typeof raw.gstAmount === 'number' ? raw.gstAmount : null,
+      change: raw.change && typeof raw.change === 'object'
+        ? { type: raw.change.type ?? null, credit: Number(raw.change.credit) || 0, price: Number(raw.change.price) || 0 }
+        : null,
+      gstin: raw.gstin || null,
+      billingAddress: raw.billingAddress || null,
+      orderId: tx.orderId,
+      paymentId: tx.paymentId,
+      paymentMethod: tx.paymentMethod,
+      status,
+      gatewayStatus: tx.status,
+      failureReason: tx.status === 'FAILED' ? tx.errorMessage || 'Payment failed' : null,
+      subscription: sub
+        ? { status: sub.status, startsAt: sub.startsAt.toISOString(), endsAt: sub.endsAt.toISOString() }
+        : null,
+      invoice: status === 'PAID' ? await this.getInvoice(tx.tenantId, tx.id) : null,
+    };
+  }
 }

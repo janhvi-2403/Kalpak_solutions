@@ -581,6 +581,47 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     });
   });
 
+  describe('super admin: all payments', () => {
+    const row = (over: any) => ({
+      id: 'tx-' + over.status,
+      createdAt: new Date('2026-12-04T10:00:00Z'),
+      tenant: { id: 't1', name: 'Acme', slug: 'acme' },
+      user: { fullName: 'Asha', email: 'asha@acme.com' },
+      plan: 'PROFESSIONAL',
+      planCode: null,
+      billingCycle: 'ANNUAL',
+      amount: 79282,
+      rawGatewayResponse: { baseAmount: 67188, gstAmount: 12094, change: { type: 'NEW' }, ip: '1.2.3.4' },
+      orderId: 'order_1',
+      paymentId: null,
+      errorMessage: null,
+      ...over,
+    });
+
+    it('lists payments in plain words, with totals that ignore the status filter', async () => {
+      prismaMock.paymentTransaction.findMany = jest.fn().mockResolvedValue([
+        row({ status: 'CAPTURED', paymentId: 'pay_1' }),
+        row({ status: 'FAILED', errorMessage: 'Card declined' }),
+        row({ status: 'CREATED' }),
+      ]);
+      prismaMock.paymentTransaction.count = jest.fn().mockResolvedValue(3);
+      prismaMock.paymentTransaction.groupBy = jest.fn().mockResolvedValue([
+        { status: 'CAPTURED', _count: { _all: 2 }, _sum: { amount: 100000 } },
+        { status: 'FAILED', _count: { _all: 1 }, _sum: { amount: 3539 } },
+        { status: 'CREATED', _count: { _all: 4 }, _sum: { amount: 50000 } },
+      ]);
+      const res = await service.adminListTransactions({ status: 'paid', search: 'acme' });
+      expect(res.summary).toMatchObject({ collected: 100000, paid: 2, failed: 1, notFinished: 4 });
+      expect(res.items.map((i: any) => i.status)).toEqual(['PAID', 'FAILED', 'NOT_FINISHED']);
+      expect(res.items[1]!.failureReason).toBe('Card declined');
+      expect(res.items[0]).toMatchObject({ planName: 'Professional', change: 'NEW', baseAmount: 67188 });
+      expect((res.items[0] as any).ip).toBeUndefined(); // gateway details are not passed on
+      const where = prismaMock.paymentTransaction.findMany.mock.calls[0][0].where;
+      expect(where.status).toEqual({ in: ['CAPTURED'] });
+      expect(prismaMock.paymentTransaction.groupBy.mock.calls[0][0].where.status).toBeUndefined();
+    });
+  });
+
   it('a paid future plan switches on once the current plan has ended', async () => {
     const { activateDueSubscriptions } = await import('../src/core/billing/plan-schedule');
     prismaMock.subscription.findFirst.mockResolvedValueOnce({ id: 'sub-next', plan: 'STARTER', startsAt: new Date(Date.now() - 1000), endsAt: new Date(Date.now() + 86400000) });

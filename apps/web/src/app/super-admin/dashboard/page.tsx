@@ -26,6 +26,7 @@ import { SupportInbox } from '@/features/platform-support/support-inbox';
 import { AccountSecurity } from '@/features/account/account-security';
 import { SubscriptionPlansManagement, ClientTenant } from '@/features/super-admin/subscription-plans-management';
 import { ClientsTenantsManagement } from '@/features/super-admin/clients-tenants-management';
+import { BillingPayments } from '@/features/super-admin/billing-payments';
 
 type ActiveTab =
   | 'dashboard'
@@ -370,7 +371,7 @@ export default function SuperAdminDashboardPage() {
                     <AlertTriangle className="w-4 h-4 text-red-600" />
                   </div>
                   <div className="mt-3 text-3xl sm:text-4xl font-black text-red-700">{revenueMetrics.paymentsRequiringAttention}</div>
-                  <p className="mt-1 text-xs text-slate-500">Failed card or dunning retries</p>
+                  <p className="mt-1 text-xs text-slate-500">Failed payments to look at (see Billing &amp; Payments)</p>
                 </div>
 
                 {/* Monthly Revenue */}
@@ -521,43 +522,7 @@ export default function SuperAdminDashboardPage() {
           {/* ───────────────────────────────────────────────────────────── */}
           {/* MODULE 5: BILLING & PAYMENTS */}
           {/* ───────────────────────────────────────────────────────────── */}
-          {activeTab === 'billing' && (
-            <div className="space-y-6">
-              <div>
-                <h2 className="text-xl font-extrabold text-slate-900">Billing & Payment Gateway (Razorpay)</h2>
-                <p className="text-xs text-slate-500">Monitor transactions, Razorpay webhook executions, and dunning retries.</p>
-              </div>
-
-              {/* Payment Flow Diagram */}
-              <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-xs space-y-2">
-                <span className="text-xs font-bold text-slate-700 block">Razorpay Production Webhook Pipeline</span>
-                <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-600">
-                  <span className="px-2.5 py-1 rounded bg-slate-100 font-bold text-slate-800">Order Created</span>
-                  <span>&rarr;</span>
-                  <span className="px-2.5 py-1 rounded bg-blue-50 text-blue-700 font-bold">Payment Authorized</span>
-                  <span>&rarr;</span>
-                  <span className="px-2.5 py-1 rounded bg-purple-50 text-purple-700 font-bold">Webhook Received</span>
-                  <span>&rarr;</span>
-                  <span className="px-2.5 py-1 rounded bg-amber-50 text-amber-700 font-bold">HMAC Signature Verified</span>
-                  <span>&rarr;</span>
-                  <span className="px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 font-extrabold">Subscription ACTIVE</span>
-                </div>
-              </div>
-
-              {/* Payments Table */}
-              <div className="bg-white border border-slate-200 rounded-3xl overflow-hidden shadow-xs">
-                <div className="p-4 bg-slate-50 border-b border-slate-200 text-xs font-black text-slate-500 uppercase tracking-wider grid grid-cols-12">
-                  <div className="col-span-3">Payment ID</div>
-                  <div className="col-span-3">Client Company</div>
-                  <div className="col-span-3">Amount</div>
-                  <div className="col-span-3 text-right">Status</div>
-                </div>
-                <div className="p-8 text-center text-xs text-slate-500">
-                  No payment transactions recorded yet. Live gateway webhooks will populate here upon checkout.
-                </div>
-              </div>
-            </div>
-          )}
+          {activeTab === 'billing' && <BillingPayments />}
         </main>
       </div>
     </div>

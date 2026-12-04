@@ -9,6 +9,9 @@ import {
   BadRequestException,
   HttpCode,
   HttpStatus,
+  UseGuards,
+  ForbiddenException,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse, ApiBearerAuth, ApiCookieAuth } from '@nestjs/swagger';
 import { Request } from 'express';
@@ -18,6 +21,9 @@ import { VerifyPaymentDto } from './dto/verify-payment.dto';
 import { CurrentUser } from '../../core/auth/current-user.decorator';
 import { CurrentTenant } from '../../core/tenant/current-tenant.decorator';
 import { Public } from '../../core/auth/public.decorator';
+import { PermissionsGuard } from '../../core/rbac/permissions.guard';
+import { RequirePermissions } from '../../core/rbac/require-permissions.decorator';
+import { PermissionCode, UserPrincipal } from '@kalpak/types';
 
 @ApiTags('Subscriptions & Payments')
 @Controller('payments')
@@ -133,5 +139,30 @@ export class PaymentsController {
   ) {
     const resolvedTenantId = typeof tenantId === 'object' && tenantId !== null ? tenantId.tenantId || tenantId.id : String(tenantId || '');
     return this.paymentsService.getInvoice(resolvedTenantId, transactionId);
+  }
+
+  @Get('admin/transactions')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: every company\'s payments with totals (filter by status, search, dates)' })
+  async adminListTransactions(
+    @CurrentUser() user: UserPrincipal,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (!user?.isSuperAdmin) throw new ForbiddenException('Only the platform super admin can see all payments.');
+    return this.paymentsService.adminListTransactions({ status, search, from, to, limit: Number(limit) || undefined });
+  }
+
+  @Get('admin/transactions/:id')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: one payment in full, with its invoice' })
+  async adminGetTransaction(@CurrentUser() user: UserPrincipal, @Param('id', ParseUUIDPipe) id: string) {
+    if (!user?.isSuperAdmin) throw new ForbiddenException('Only the platform super admin can see all payments.');
+    return this.paymentsService.adminGetTransaction(id);
   }
 }
