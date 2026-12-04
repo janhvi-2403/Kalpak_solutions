@@ -397,11 +397,15 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
     showToast('success', 'Plans refreshed from database.');
   };
 
+  const planKey = (p: { id: string; code?: string }) => String(p.code || p.id).toUpperCase();
+
   // Map client counts per plan
   const planClientCounts = useMemo(() => {
+    // Keyed by plan code (STARTER, ...): plan ids from the database are UUIDs, while each company
+    // carries its plan code, so keying by id always showed 0.
     const counts: Record<string, number> = {};
     for (const p of plans) {
-      counts[p.id] = 0;
+      counts[planKey(p)] = 0;
     }
     for (const t of tenants) {
       const pId = (t.plan || 'STARTER').toUpperCase();
@@ -808,7 +812,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
           {/* Plan Cards Grid */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             {filteredPlans.map((plan) => {
-              const clientCount = planClientCounts[plan.id] || 0;
+              const clientCount = planClientCounts[planKey(plan)] || 0;
               const isPro = plan.id === 'PROFESSIONAL';
               const isArchived = plan.status === 'ARCHIVED';
               const isDraft = plan.status === 'DRAFT';
@@ -862,7 +866,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                         </span>
                         <button
                           type="button"
-                          onClick={() => setDrilldownPlanId(plan.id)}
+                          onClick={() => setDrilldownPlanId(planKey(plan))}
                           className="text-[11px] font-bold text-slate-500 hover:text-orange-600 flex items-center gap-1"
                         >
                           <Users className="w-3 h-3 text-slate-400" />
@@ -1090,7 +1094,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
                               <span className="text-[10px] text-slate-500 font-normal">/mo</span>
                             </div>
                             <span className="inline-block px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold font-mono">
-                              {planClientCounts[p.id] || 0} Clients
+                              {planClientCounts[planKey(p)] || 0} Clients
                             </span>
                             <button
                               type="button"
@@ -2142,7 +2146,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
       {/* DELETE PLAN CONFIRMATION DIALOG                                          */}
       {/* ───────────────────────────────────────────────────────────────────────── */}
       {planToDelete && (() => {
-        const activeTenantCount = (planToDelete?.id ? planClientCounts[planToDelete.id] : 0) ?? 0;
+        const activeTenantCount = (planToDelete?.id ? planClientCounts[planKey(planToDelete)] : 0) ?? 0;
         return (
           <Dialog
             open={!!planToDelete}
