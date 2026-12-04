@@ -181,6 +181,13 @@ function slaRateOf(list: TicketItem[], now: Date): number | null {
   return met + missed > 0 ? Math.round((met / (met + missed)) * 1000) / 10 : null;
 }
 
+/** Open tickets that need action now: overdue, past their deadline, escalated or Critical. */
+function isUrgentOpen(t: TicketItem): boolean {
+  if (['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)) return false;
+  const pastDue = !!t.dueAt && new Date(t.dueAt).getTime() < Date.now();
+  return Boolean(t.isOverdue || pastDue || t.isEscalated || t.priority === 'CRITICAL');
+}
+
 const pct = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v}%`);
 const hrs = (v: number | null | undefined, unit = ' hrs') => (v === null || v === undefined ? '—' : `${v}${unit}`);
 
@@ -1558,7 +1565,7 @@ export default function DepartmentDashboardPage() {
               </div>
             </div>
 
-            {tickets.filter((t) => t.isOverdue || t.priority === 'CRITICAL' || (t.dueAt && new Date(t.dueAt) < new Date() && !['RESOLVED', 'CLOSED'].includes(t.status))).length === 0 ? (
+            {tickets.filter(isUrgentOpen).length === 0 ? (
               <div className="p-8 text-center text-slate-400 text-xs bg-slate-50 rounded-xl">
                 <CheckCircle2 className="w-8 h-8 text-emerald-500 mx-auto mb-2" />
                 All department tickets are currently compliant within SLA limits. Great job!
@@ -1566,7 +1573,7 @@ export default function DepartmentDashboardPage() {
             ) : (
               <div className="space-y-3">
                 {tickets
-                  .filter((t) => t.isOverdue || t.priority === 'CRITICAL' || (t.dueAt && new Date(t.dueAt) < new Date() && !['RESOLVED', 'CLOSED'].includes(t.status)))
+                  .filter(isUrgentOpen)
                   .map((t) => (
                     <div
                       key={t.id}
@@ -1585,7 +1592,7 @@ export default function DepartmentDashboardPage() {
                           <span>Assigned: <strong>{t.assignedTo?.fullName || 'UNASSIGNED'}</strong></span>
                           {t.dueAt && (
                             <span className="text-red-700 font-mono">
-                              Due: {new Date(t.dueAt).toLocaleDateString()}
+                              Due: {new Date(t.dueAt).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
                             </span>
                           )}
                         </div>
