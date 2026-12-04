@@ -43,14 +43,7 @@ import {
   TimezoneSelect,
   PhoneInput,
 } from '@/components/ui';
-import {
-  ServiceCategoryItem,
-  PriorityItem,
-} from './components/service-categories-tab';
-import {
-  TicketAssignmentRulesTab,
-  AssignmentRuleItem,
-} from './components/ticket-assignment-rules-tab';
+import { RoutingOverviewTab } from './components/routing-overview-tab';
 
 // ==============================================================================
 // Types & Constants
@@ -193,138 +186,6 @@ const DATE_FORMATS = [
   { value: 'DD MMM YYYY, hh:mm A', label: 'DD MMM YYYY (23 Sep 2026, 07:30 PM)' },
 ];
 
-const DEFAULT_SERVICE_CATEGORIES: ServiceCategoryItem[] = [
-  {
-    id: 'cat-1',
-    name: 'Mechanical Breakdown',
-    code: 'MECH',
-    description: 'Physical equipment failure, motor breakdowns, bearing failure, and mechanical jams.',
-    subcategories: ['Gearbox Assembly', 'Electric Motors', 'Conveyor Systems', 'Bearings & Shafts'],
-    issueTypes: ['Machine Breakdown', 'Abnormal Noise', 'High Vibration Alert', 'Gearbox Seizure'],
-    isActive: true,
-  },
-  {
-    id: 'cat-2',
-    name: 'Electrical & Automation',
-    code: 'ELEC',
-    description: 'Power distribution, short circuits, PLC controls, VFD drives, and sensor errors.',
-    subcategories: ['PLC & SCADA', 'VFD & Drives', 'Control Panels', 'Sensors & Transducers'],
-    issueTypes: ['Electrical Short Circuit', 'Drive Tripping', 'Sensor Fault', 'Power Fluctuation'],
-    isActive: true,
-  },
-  {
-    id: 'cat-3',
-    name: 'Hydraulic & Pneumatic Systems',
-    code: 'HYDR',
-    description: 'Fluid power units, hydraulic press cylinders, air compressors, and pneumatic valves.',
-    subcategories: ['Hydraulic Power Pack', 'Pneumatic Actuators', 'Valves & Manifolds', 'Hoses & Fittings'],
-    issueTypes: ['Oil Leakage', 'Low Pressure Alert', 'Cylinder Jerk', 'Seal Rupture'],
-    isActive: true,
-  },
-  {
-    id: 'cat-4',
-    name: 'Preventive & Periodic Maintenance',
-    code: 'PM',
-    description: 'Scheduled servicing, lubrication cycles, thermal imaging, and safety audits.',
-    subcategories: ['Monthly PM Check', 'Lubrication & Greasing', 'Calibration Audit', 'Vibration Analysis'],
-    issueTypes: ['Preventive Maintenance', 'Quarterly Overhaul', 'Calibration Due'],
-    isActive: true,
-  },
-  {
-    id: 'cat-5',
-    name: 'Installation & Commissioning',
-    code: 'COMM',
-    description: 'New machine setup, factory site installation, wiring, and warranty sign-off.',
-    subcategories: ['Turnkey Installation', 'Site Readiness Inspection', 'Warranty Validation', 'Operator Training'],
-    issueTypes: ['Installation Request', 'Commissioning Sign-off', 'Warranty Claim'],
-    isActive: true,
-  },
-];
-
-const DEFAULT_PRIORITIES: PriorityItem[] = [
-  {
-    level: 'CRITICAL',
-    label: 'P1 - Critical',
-    responseTargetHours: 1,
-    resolutionTargetHours: 4,
-    color: 'bg-rose-100 text-rose-800 border-rose-200',
-    description: 'Complete production stoppage, safety hazard, or critical line outage.',
-  },
-  {
-    level: 'HIGH',
-    label: 'P2 - High',
-    responseTargetHours: 2,
-    resolutionTargetHours: 12,
-    color: 'bg-amber-100 text-amber-800 border-amber-200',
-    description: 'Major impairment to operations; equipment running in degraded or risky mode.',
-  },
-  {
-    level: 'MEDIUM',
-    label: 'P3 - Medium',
-    responseTargetHours: 4,
-    resolutionTargetHours: 24,
-    color: 'bg-blue-100 text-blue-800 border-blue-200',
-    description: 'Scheduled component maintenance, non-fatal operational fault, or partial failure.',
-  },
-  {
-    level: 'LOW',
-    label: 'P4 - Low',
-    responseTargetHours: 8,
-    resolutionTargetHours: 48,
-    color: 'bg-slate-100 text-slate-800 border-slate-200',
-    description: 'Minor inquiries, documentation requests, aesthetic repairs, or routine questions.',
-  },
-];
-
-const DEFAULT_ASSIGNMENT_RULES: AssignmentRuleItem[] = [
-  {
-    id: 'rule-1',
-    name: 'Critical Electrical & PLC Routing',
-    description: 'Route all Critical electrical breakdowns directly to the Electrical Maintenance department.',
-    priorityOrder: 1,
-    isActive: true,
-    conditions: {
-      category: 'Electrical & Automation',
-      priority: 'CRITICAL',
-    },
-    target: {
-      departmentId: 'dept-demo-1',
-      departmentName: 'Maintenance Department',
-      assigneeName: 'Senior Electrical Engineer (Lead)',
-    },
-  },
-  {
-    id: 'rule-2',
-    name: 'Hydraulic Breakdown & Leakage Routing',
-    description: 'Auto-assign hydraulic pressure drops and oil leakage to the Mechanical/Hydraulics unit.',
-    priorityOrder: 2,
-    isActive: true,
-    conditions: {
-      category: 'Hydraulic & Pneumatic Systems',
-    },
-    target: {
-      departmentId: 'dept-demo-1',
-      departmentName: 'Maintenance Department',
-      assigneeName: 'Hydraulics Specialist',
-    },
-  },
-  {
-    id: 'rule-3',
-    name: 'Preventive Maintenance Scheduling',
-    description: 'Route routine and periodic servicing to Field Operations.',
-    priorityOrder: 3,
-    isActive: true,
-    conditions: {
-      category: 'Preventive & Periodic Maintenance',
-    },
-    target: {
-      departmentId: 'dept-demo-1',
-      departmentName: 'Maintenance Department',
-      assigneeName: 'Service Operations Lead',
-    },
-  },
-];
-
 export default function ConfigurationPage() {
   const { user } = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<'company' | 'departments' | 'heads' | 'rules'>('company');
@@ -332,12 +193,7 @@ export default function ConfigurationPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // 4. Service Categories & Priorities State
-  const [serviceCategories, setServiceCategories] = useState<ServiceCategoryItem[]>(DEFAULT_SERVICE_CATEGORIES);
-  const [priorities, setPriorities] = useState<PriorityItem[]>(DEFAULT_PRIORITIES);
 
-  // 5. Ticket Assignment Rules State
-  const [assignmentRules, setAssignmentRules] = useState<AssignmentRuleItem[]>(DEFAULT_ASSIGNMENT_RULES);
 
   // 1. Company Configuration State
   const [companyProfile, setCompanyProfile] = useState<CompanyProfileData>({
@@ -457,15 +313,6 @@ export default function ConfigurationPage() {
           ],
         });
 
-        if (settings.serviceCategories && Array.isArray(settings.serviceCategories) && settings.serviceCategories.length > 0) {
-          setServiceCategories(settings.serviceCategories);
-        }
-        if (settings.priorities && Array.isArray(settings.priorities) && settings.priorities.length > 0) {
-          setPriorities(settings.priorities);
-        }
-        if (settings.assignmentRules && Array.isArray(settings.assignmentRules) && settings.assignmentRules.length > 0) {
-          setAssignmentRules(settings.assignmentRules);
-        }
       }
 
       // 2. Fetch departments
@@ -1059,29 +906,6 @@ export default function ConfigurationPage() {
   // Assignment Rules Handlers
   // --------------------------------------------------------------------------
 
-  const handleSaveAssignmentRules = async (updated: AssignmentRuleItem[]) => {
-    try {
-      setIsSaving(true);
-      setAssignmentRules(updated);
-      await apiClient('/tenants/profile', {
-        method: 'PATCH',
-        body: JSON.stringify({
-          assignmentRules: updated,
-        }),
-      });
-      setFeedback({
-        type: 'success',
-        text: 'Ticket assignment rules successfully updated and activated!',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'Failed to save assignment rules.',
-      });
-    } finally {
-      setIsSaving(false);
-    }
-  };
 
   // --------------------------------------------------------------------------
   // Render
@@ -1197,10 +1021,7 @@ export default function ConfigurationPage() {
           }`}
         >
           <SlidersHorizontal className="w-4 h-4" />
-          <span>4. Ticket Assignment Rules</span>
-          <Badge variant="primary" className="bg-orange-100 text-orange-700 font-mono text-[10px] ml-1">
-            {assignmentRules.length}
-          </Badge>
+          <span>4. Routing &amp; Assignment</span>
         </button>
       </div>
 
@@ -2142,14 +1963,7 @@ export default function ConfigurationPage() {
 
 
           {activeSubTab === 'rules' && (
-            <TicketAssignmentRulesTab
-              rules={assignmentRules}
-              departments={departments.map((d) => ({ id: d.id, name: d.name }))}
-              categories={serviceCategories}
-              priorities={priorities}
-              onSaveRules={handleSaveAssignmentRules}
-              isSaving={isSaving}
-            />
+            <RoutingOverviewTab />
           )}
         </>
       )}

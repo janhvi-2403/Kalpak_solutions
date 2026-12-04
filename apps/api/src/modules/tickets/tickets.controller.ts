@@ -41,8 +41,15 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { resolveTicketAccessScope } from './ticket-access';
 import { TicketChatService } from './ticket-chat.service';
 import { TicketAutomationService } from './ticket-automation.service';
+import { TicketRoutingPreviewService } from './ticket-routing-preview.service';
 import { SendChatMessageDto, UPLOAD_OPTIONS } from './ticket-chat.controller';
 import { sendAttachment, UploadedFileLike } from './ticket-attachments.service';
+
+class RoutingPreviewDto {
+  @IsString()
+  @MaxLength(2000)
+  text!: string;
+}
 
 class StaffAttachmentDto {
   @IsOptional()
@@ -70,6 +77,7 @@ export class TicketsController {
     private readonly prisma: PrismaService,
     private readonly chatService: TicketChatService,
     private readonly automationService: TicketAutomationService,
+    private readonly routingPreview: TicketRoutingPreviewService,
   ) {}
 
   /** Role-based visibility, enforced server-side for every ticket endpoint. */
@@ -106,6 +114,24 @@ export class TicketsController {
   @ApiOperation({ summary: 'Run accept-timeout, queue, overdue and auto-close checks now (normally every 5 minutes)' })
   async runAutomationNow(@CurrentTenant() tenantCtx: TenantContext) {
     return this.automationService.runOnce(new Date(), tenantCtx.tenantId);
+  }
+
+  // ─────────────────────────────────────────────────────────────────────────
+  // Routing & assignment: read-only overview and a dry run on sample text
+  // ─────────────────────────────────────────────────────────────────────────
+  @Get('routing/overview')
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'How new tickets are routed and assigned for this company' })
+  async routingOverview(@CurrentTenant() tenantCtx: TenantContext) {
+    return this.routingPreview.overview(tenantCtx.tenantId);
+  }
+
+  @Post('routing/preview')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PermissionCode.TENANT_SETTINGS)
+  @ApiOperation({ summary: 'Dry run: department, priority, deadline and assignee for a sample complaint (nothing is saved)' })
+  async routingPreviewRun(@CurrentTenant() tenantCtx: TenantContext, @Body() dto: RoutingPreviewDto) {
+    return this.routingPreview.preview(tenantCtx.tenantId, dto.text);
   }
 
   // ─────────────────────────────────────────────────────────────────────────

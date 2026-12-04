@@ -128,7 +128,7 @@ export class TicketAssignmentService {
   }
 
   /** Best available employee of a department for this ticket (engine rules), excluding some people. */
-  private async findBestAssignee(
+  async findBestAssignee(
     tenantId: string,
     ticket: {
       title: string;
