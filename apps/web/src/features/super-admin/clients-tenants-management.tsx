@@ -900,9 +900,10 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
             <button
               type="button"
               onClick={clearSelection}
+              title="Untick all companies (changes nothing)"
               className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold ml-2 transition-colors"
             >
-              Clear
+              Clear selection
             </button>
           </div>
         </div>
