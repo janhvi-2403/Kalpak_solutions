@@ -30,6 +30,7 @@ import {
   CardDescription,
   CardContent,
   Skeleton,
+  PhoneInput,
 } from '@/components/ui';
 
 interface AdminUser {
@@ -787,13 +788,13 @@ export default function ClientAdminsPage() {
               helperText="The invitation and security alerts will be delivered here"
             />
 
-            <Input
+            <PhoneInput
               id="invite-admin-phone"
               label="Mobile / Phone Number"
               required
-              placeholder="e.g. +91 98765 43210"
               value={invitePhone}
-              onChange={(e) => setInvitePhone(e.target.value)}
+              onChange={(phone) => setInvitePhone(phone)}
+              placeholder="98765 43210"
               helperText="Required for SMS verification fallback and contact record"
             />
 

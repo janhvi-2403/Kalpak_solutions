@@ -2689,12 +2689,13 @@ export default function ConfigurationPage() {
           />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Input
+            <PhoneInput
               id="invite-phone"
               label="Contact Phone"
               value={invitePhone}
-              onChange={(e) => setInvitePhone(e.target.value)}
-              placeholder="+91 98765 43210"
+              onChange={(phone) => setInvitePhone(phone)}
+              placeholder="98765 43210"
+              helperText="Pick the country, then type the number"
             />
             <Input
               id="invite-designation"

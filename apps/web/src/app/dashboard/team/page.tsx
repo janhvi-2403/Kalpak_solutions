@@ -24,6 +24,7 @@ import {
   CardContent,
   Skeleton,
   Checkbox,
+  PhoneInput,
 } from '@/components/ui';
 
 interface DepartmentOption {
@@ -322,12 +323,13 @@ export default function TeamPage() {
             placeholder="e.g. Senior Electrical Field Engineer"
           />
 
-          <Input
+          <PhoneInput
             id="emp-phone"
             label="Mobile / Phone Number"
             value={phone}
-            onChange={(e) => setPhone(e.target.value)}
-            placeholder="e.g. +91 9822001122"
+            onChange={(phone) => setPhone(phone)}
+            placeholder="98765 43210"
+            helperText="Pick the country, then type the number"
           />
 
           <div>

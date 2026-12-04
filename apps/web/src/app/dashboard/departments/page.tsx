@@ -35,6 +35,7 @@ import {
   Dialog,
   Badge,
   Skeleton,
+  PhoneInput,
 } from '@/components/ui';
 
 // ==================== Interfaces ====================
@@ -1409,12 +1410,13 @@ export default function DepartmentsPage() {
                 onChange={(e) => setFormPocEmail(e.target.value)}
                 placeholder="poc@example.com"
               />
-              <Input
+              <PhoneInput
                 id="add-poc-phone"
                 label="POC Phone"
                 value={formPocPhone}
-                onChange={(e) => setFormPocPhone(e.target.value)}
-                placeholder="+91 98..."
+                onChange={(phone) => setFormPocPhone(phone)}
+                placeholder="98765 43210"
+                helperText="Pick the country, then type the number"
               />
             </div>
           </div>
@@ -1559,12 +1561,13 @@ export default function DepartmentsPage() {
                 onChange={(e) => setFormPocEmail(e.target.value)}
                 placeholder="poc@example.com"
               />
-              <Input
+              <PhoneInput
                 id="edit-poc-phone"
                 label="POC Phone"
                 value={formPocPhone}
-                onChange={(e) => setFormPocPhone(e.target.value)}
-                placeholder="+91..."
+                onChange={(phone) => setFormPocPhone(phone)}
+                placeholder="98765 43210"
+                helperText="Pick the country, then type the number"
               />
             </div>
           </div>
@@ -1719,12 +1722,13 @@ export default function DepartmentsPage() {
           />
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <Input
+            <PhoneInput
               id="dept-invite-phone"
               label="Contact Phone"
               value={invitePhone}
-              onChange={(e) => setInvitePhone(e.target.value)}
-              placeholder="+91 98765 43210"
+              onChange={(phone) => setInvitePhone(phone)}
+              placeholder="98765 43210"
+              helperText="Pick the country, then type the number"
             />
             <Input
               id="dept-invite-designation"

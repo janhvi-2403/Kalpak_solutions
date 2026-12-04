@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { apiClient, ApiClientError, clearAuthToken } from '@/lib/api-client';
 import { useAuth } from '@/lib/auth-context';
 import { KalpakLogo } from '@/components/KalpakLogo';
-import { Button, Alert, Input } from '@/components/ui';
+import { Button, Alert, Input, PhoneInput } from '@/components/ui';
 import {
   CheckCircle2,
   ShieldCheck,
@@ -794,13 +794,12 @@ function CheckoutContent() {
               {/* 4. Phone & Website */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <Input
+                  <PhoneInput
                     id="setup-company-phone"
                     label="Official Phone / Support Hotline"
-                    type="tel"
                     value={companyPhone}
-                    onChange={(e) => setCompanyPhone(e.target.value)}
-                    placeholder="+91 98765 43210"
+                    onChange={(phone) => setCompanyPhone(phone)}
+                    placeholder="98765 43210"
                     helperText="Primary helpline for client tickets"
                   />
                 </div>

@@ -4,7 +4,7 @@ import React, { useEffect, useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { apiClient, ApiClientError } from '@/lib/api-client';
-import { Button, Input, PasswordInput, Alert, Badge } from '@/components/ui';
+import { Button, Input, PasswordInput, Alert, Badge, PhoneInput } from '@/components/ui';
 import {
   Building2,
   CheckCircle2,
@@ -246,13 +246,13 @@ function AcceptInvitationContent() {
                 placeholder="Ramesh Patel"
               />
 
-              <Input
+              <PhoneInput
                 id="employee-phone"
                 label="Mobile / Phone Number"
                 required={isClientAdmin}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+91 98765 43210"
+                onChange={(phone) => setPhone(phone)}
+                placeholder="98765 43210"
                 helperText="Used for administrative security contact and MFA recovery"
               />
 
