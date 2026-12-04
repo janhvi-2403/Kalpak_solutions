@@ -154,6 +154,7 @@ export enum AssignmentStrategy {
   MANUAL_DEPT_HEAD = 'MANUAL_DEPT_HEAD',
   AUTO_SKILLS = 'AUTO_SKILLS',
   AUTO_ROUND_ROBIN = 'AUTO_ROUND_ROBIN',
+  HYBRID = 'HYBRID',
 }
 
 export enum ClosureAuthority {

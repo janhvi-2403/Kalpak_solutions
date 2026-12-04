@@ -6,7 +6,7 @@ import {
   NotificationChannel,
   PlatformAccess,
 } from '@kalpak/types';
-import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID } from 'class-validator';
+import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID, IsIn } from 'class-validator';
 
 export class UpdateTenantPolicyDto {
   @IsOptional()
@@ -71,6 +71,28 @@ export class UpdateTenantPolicyDto {
   @IsOptional()
   @IsBoolean()
   autoRouting?: boolean;
+
+  /** Hybrid assignment: auto-assign only when routing confidence (0-100) is at least this */
+  @IsOptional()
+  @IsInt()
+  @Min(10)
+  @Max(100)
+  hybridMinConfidence?: number;
+
+  /** Hybrid, Critical tickets: AUTO, AUTO_NOTIFY_HEAD (auto + tell the head) or HEAD (head decides) */
+  @IsOptional()
+  @IsIn(['AUTO', 'AUTO_NOTIFY_HEAD', 'HEAD'])
+  hybridCriticalMode?: string;
+
+  /** Hybrid: tickets under a service contract go to the head */
+  @IsOptional()
+  @IsBoolean()
+  hybridHoldContract?: boolean;
+
+  /** Hybrid: tickets reopened twice or more go to the head */
+  @IsOptional()
+  @IsBoolean()
+  hybridHoldReopened?: boolean;
 
   /** Off = overdue tickets only remind the assignee (no department head / admin escalation) */
   @IsOptional()

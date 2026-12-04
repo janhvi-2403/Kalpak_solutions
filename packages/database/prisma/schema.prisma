@@ -303,6 +303,14 @@ model TenantPolicy {
   featureOverrides         Json             @default("{}") @map("feature_overrides")
   /// Automatic ticket flow: sort new tickets into a department and set priority from what was written
   autoRouting              Boolean          @default(true) @map("auto_routing")
+  /// Hybrid assignment: auto-assign only when routing confidence (0-100) is at least this
+  hybridMinConfidence      Int              @default(70) @map("hybrid_min_confidence")
+  /// Hybrid, Critical tickets: AUTO | AUTO_NOTIFY_HEAD | HEAD (head decides)
+  hybridCriticalMode       String           @default("AUTO_NOTIFY_HEAD") @map("hybrid_critical_mode") @db.VarChar(20)
+  /// Hybrid: tickets under a service contract go to the head
+  hybridHoldContract       Boolean          @default(false) @map("hybrid_hold_contract")
+  /// Hybrid: tickets reopened twice or more go to the head
+  hybridHoldReopened       Boolean          @default(true) @map("hybrid_hold_reopened")
   defaultDepartmentId   String?             @map("default_department_id") @db.Uuid
   subscriptionStartsAt  DateTime            @default(now()) @map("subscription_starts_at") @db.Timestamptz(6)
   subscriptionEndsAt    DateTime?           @map("subscription_ends_at") @db.Timestamptz(6)
@@ -635,6 +643,12 @@ model ServiceTicket {
   satisfactionScore   Int?                           @map("satisfaction_score")
   satisfactionComment String?                        @map("satisfaction_comment")
   satisfactionAt      DateTime?                      @map("satisfaction_at") @db.Timestamptz(6)
+  /// How the department was chosen: PRODUCT, MODEL, KEYWORDS, KEYWORD, NAME, BUILT_IN, DEFAULT, STAFF, AI
+  routingMethod       String?                        @map("routing_method") @db.VarChar(20)
+  /// Routing confidence 0-100 (100 = a person chose the department)
+  routingConfidence   Int?                           @map("routing_confidence")
+  /// Hybrid: why the ticket was left for the department head instead of auto-assigned
+  assignmentHoldReason String?                       @map("assignment_hold_reason") @db.VarChar(500)
   emailMessages       EmailMessage[]
   inboundEmails       InboundEmail[]
   assignedTo          User?                          @relation("TicketAssignedTo", fields: [assignedToUserId], references: [id])
@@ -1300,6 +1314,8 @@ enum AssignmentStrategy {
   MANUAL_DEPT_HEAD
   AUTO_SKILLS
   AUTO_ROUND_ROBIN
+  /// Automatic when the system is confident, otherwise the department head decides
+  HYBRID
 }
 
 enum ClosureAuthority {

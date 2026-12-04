@@ -2,7 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { SystemRole } from '@kalpak/types';
 import { PrismaService } from '../../core/database/prisma.service';
 import { TicketAssignmentService } from './ticket-assignment.service';
-import { classifyTicket, loadRoutingData, Priority } from './ticket-classifier';
+import { classifyTicket, loadRoutingData, Priority, ROUTING_CONFIDENCE, ROUTING_METHOD_LABEL, RoutingMethod } from './ticket-classifier';
+import { criticalModeOf, decideHybrid, DEFAULT_HYBRID_MIN_CONFIDENCE } from './hybrid-assignment';
 import { escalationDelaysMs, slaHoursFor } from './ticket-sla';
 
 const PRIORITIES: Priority[] = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
@@ -37,6 +38,12 @@ export class TicketRoutingPreviewService {
         acceptTimeoutMinutes: policy?.acceptTimeoutMinutes ?? 120,
         defaultDepartmentId: policy?.defaultDepartmentId ?? null,
         escalationEnabled: policy?.escalationEnabled ?? true,
+        hybrid: {
+          minConfidence: policy?.hybridMinConfidence ?? DEFAULT_HYBRID_MIN_CONFIDENCE,
+          criticalMode: criticalModeOf(policy),
+          holdContract: policy?.hybridHoldContract ?? false,
+          holdReopened: policy?.hybridHoldReopened ?? true,
+        },
         deadlines: PRIORITIES.map((p) => {
           const hours = slaHoursFor(policy as any, p);
           const d = escalationDelaysMs(hours, policy as any);
@@ -104,15 +111,19 @@ export class TicketRoutingPreviewService {
     let departmentId: string | null = null;
     let departmentSource: 'MATCHED' | 'DEFAULT' | 'NONE' = 'NONE';
     let reason: string | null = null;
+    let method: RoutingMethod | null = null;
     if (summary.autoRouting && c.departmentId) {
       departmentId = c.departmentId;
       departmentSource = 'MATCHED';
       reason = c.reason;
+      method = c.method;
     } else if (summary.defaultDepartmentId && departments.some((d) => d.id === summary.defaultDepartmentId)) {
       departmentId = summary.defaultDepartmentId;
       departmentSource = 'DEFAULT';
       reason = summary.autoRouting ? 'nothing matched, so the default department is used' : 'automatic routing is off, so the default department is used';
+      method = 'DEFAULT';
     }
+    const confidence = method ? ROUTING_CONFIDENCE[method] : 0;
     const departmentName = departments.find((d) => d.id === departmentId)?.name ?? null;
 
     const priority: Priority = summary.autoRouting && c.priorityReason ? c.priority : 'MEDIUM';
@@ -121,8 +132,17 @@ export class TicketRoutingPreviewService {
 
     let assignee: { name: string; matchedSkill: string | null; openTickets: number } | null = null;
     let assignmentNote: string;
+    /** AUTO = system assigns, HEAD = department head decides, NONE = admins must route */
+    let decision: 'AUTO' | 'HEAD' | 'NONE' = 'HEAD';
+    const hybrid =
+      summary.strategy === 'HYBRID'
+        ? decideHybrid({ routingConfidence: confidence, routingMethod: method, priority, contractId: null, reopenCount: 0 }, policy)
+        : null;
     if (!departmentId) {
+      decision = 'NONE';
       assignmentNote = 'No department: company admins would be alerted to route it by hand.';
+    } else if (hybrid && !hybrid.auto) {
+      assignmentNote = `Hybrid: the department head decides — ${hybrid.holdReasons.join('; ')}.`;
     } else if (summary.strategy === 'MANUAL_DEPT_HEAD') {
       assignmentNote = summary.autoAssignmentBlockedByPlan
         ? 'Your plan does not include automatic assignment, so it waits in the department queue for the head.'
@@ -136,11 +156,13 @@ export class TicketRoutingPreviewService {
         [],
       );
       if (pick) {
+        decision = 'AUTO';
         const user = await this.prisma.user.findUnique({ where: { id: pick.userId }, select: { fullName: true } });
         assignee = { name: user?.fullName ?? 'Employee', matchedSkill: pick.matchedSkill, openTickets: pick.openTickets };
         assignmentNote = pick.matchedSkill
           ? `Skill "${pick.matchedSkill}" matches and they have the fewest open tickets (${pick.openTickets}).`
           : `Least busy available technician (${pick.openTickets} open tickets).`;
+        if (hybrid?.notifyHead) assignmentNote += ' Critical: the department head is told as well.';
       } else {
         assignmentNote =
           candidateCount === 0
@@ -154,6 +176,10 @@ export class TicketRoutingPreviewService {
       departmentSource,
       reason,
       matched: c.matched,
+      method,
+      methodLabel: method ? ROUTING_METHOD_LABEL[method] : null,
+      confidence,
+      decision,
       category: c.category,
       priority,
       priorityReason,

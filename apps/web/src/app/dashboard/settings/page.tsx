@@ -69,6 +69,10 @@ interface TenantPolicy {
   autoCloseResolvedDays?: number;
   reopenWindowDays?: number;
   defaultDepartmentId?: string | null;
+  hybridMinConfidence?: number;
+  hybridCriticalMode?: string;
+  hybridHoldContract?: boolean;
+  hybridHoldReopened?: boolean;
 }
 
 export default function SettingsPage() {
@@ -105,6 +109,11 @@ export default function SettingsPage() {
   const [autoCloseResolvedDays, setAutoCloseResolvedDays] = useState(3);
   const [reopenWindowDays, setReopenWindowDays] = useState(7);
   const [defaultDepartmentId, setDefaultDepartmentId] = useState('');
+  // Hybrid assignment: automatic only when the system is sure
+  const [hybridMinConfidence, setHybridMinConfidence] = useState(70);
+  const [hybridCriticalMode, setHybridCriticalMode] = useState('AUTO_NOTIFY_HEAD');
+  const [hybridHoldContract, setHybridHoldContract] = useState(false);
+  const [hybridHoldReopened, setHybridHoldReopened] = useState(true);
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
 
   // MFA / 2FA State
@@ -150,6 +159,10 @@ export default function SettingsPage() {
       setAutoCloseResolvedDays(data.autoCloseResolvedDays ?? 3);
       setReopenWindowDays(data.reopenWindowDays ?? 7);
       setDefaultDepartmentId(data.defaultDepartmentId ?? '');
+      setHybridMinConfidence(data.hybridMinConfidence ?? 70);
+      setHybridCriticalMode(data.hybridCriticalMode ?? 'AUTO_NOTIFY_HEAD');
+      setHybridHoldContract(data.hybridHoldContract ?? false);
+      setHybridHoldReopened(data.hybridHoldReopened ?? true);
       const depts = await apiClient<{ id: string; name: string }[]>('/departments').catch(() => []);
       setDepartments(Array.isArray(depts) ? depts : []);
     } catch (err) {
@@ -304,6 +317,10 @@ export default function SettingsPage() {
           autoCloseResolvedDays: Number(autoCloseResolvedDays),
           reopenWindowDays: Number(reopenWindowDays),
           defaultDepartmentId: defaultDepartmentId || null,
+          hybridMinConfidence,
+          hybridCriticalMode,
+          hybridHoldContract,
+          hybridHoldReopened,
         }),
       });
 
@@ -499,10 +516,22 @@ export default function SettingsPage() {
                       type="button"
                       onClick={() => {
                         setAutoRouting(true);
+                        if (can('autoAssignment')) setAssignmentStrategy('HYBRID');
+                      }}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                        autoRouting && assignmentStrategy === 'HYBRID' ? 'bg-emerald-600 text-white' : 'bg-white text-slate-700 border border-slate-300'
+                      }`}
+                    >
+                      Hybrid (recommended)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAutoRouting(true);
                         if (can('autoAssignment')) setAssignmentStrategy('AUTO_SKILLS');
                       }}
                       className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                        autoRouting && assignmentStrategy !== 'MANUAL_DEPT_HEAD' ? 'bg-indigo-600 text-white' : 'bg-white text-slate-700 border border-slate-300'
+                        autoRouting && (assignmentStrategy === 'AUTO_SKILLS' || assignmentStrategy === 'AUTO_ROUND_ROBIN') ? 'bg-indigo-600 text-white' : 'bg-white text-slate-700 border border-slate-300'
                       }`}
                     >
                       Fully automatic
@@ -542,6 +571,11 @@ export default function SettingsPage() {
                     label: 'Manual Allocation (Reviewed & assigned by Department Head)',
                   },
                   {
+                    value: 'HYBRID',
+                    label: `Hybrid (Automatic when the system is sure, otherwise the Department Head decides)${can('autoAssignment') ? '' : ` · ${planFor('autoAssignment')} plan`}`,
+                    disabled: lockedUnlessCurrent(can('autoAssignment'), policy?.assignmentStrategy === 'HYBRID'),
+                  },
+                  {
                     value: 'AUTO_SKILLS',
                     label: `Auto-Assign (Role, Department & Skill Competency matching)${can('autoAssignment') ? '' : ` · ${planFor('autoAssignment')} plan`}`,
                     disabled: lockedUnlessCurrent(can('autoAssignment'), policy?.assignmentStrategy === 'AUTO_SKILLS'),
@@ -567,6 +601,14 @@ export default function SettingsPage() {
                     reviews complexity and manually assigns the call to a field engineer.
                   </span>
                 )}
+                {assignmentStrategy === 'HYBRID' && (
+                  <span>
+                    Each ticket gets a confidence score for its department (for example 90% when the customer names
+                    a product model, 40% for general words only). Confident tickets go straight to the best matching
+                    technician; uncertain or sensitive ones wait in the department queue for the head, with the reason.
+                    The head can always reassign.
+                  </span>
+                )}
                 {assignmentStrategy === 'AUTO_SKILLS' && (
                   <span>
                     System automatically matches the product category and required expertise with technician skill
@@ -580,6 +622,60 @@ export default function SettingsPage() {
                   </span>
                 )}
               </div>
+
+              {assignmentStrategy === 'HYBRID' && (
+                <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-4 space-y-3">
+                  <p className="text-sm font-semibold text-slate-900">Hybrid rules</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <Select
+                      id="hybrid-confidence"
+                      label="Assign automatically when the department is at least"
+                      value={String(hybridMinConfidence)}
+                      onChange={(e) => setHybridMinConfidence(Number(e.target.value))}
+                      options={[
+                        { value: '60', label: '60% — also one keyword or a department name' },
+                        { value: '65', label: '65% — also one department keyword' },
+                        { value: '70', label: '70% — several keywords, product named (recommended)' },
+                        { value: '80', label: '80% — several keywords or product only' },
+                        { value: '90', label: '90% — product named or machine known only' },
+                      ]}
+                    />
+                    <Select
+                      id="hybrid-critical"
+                      label="Critical tickets"
+                      value={hybridCriticalMode}
+                      onChange={(e) => setHybridCriticalMode(e.target.value)}
+                      options={[
+                        { value: 'AUTO_NOTIFY_HEAD', label: 'Assign automatically and tell the head (recommended)' },
+                        { value: 'AUTO', label: 'Assign automatically' },
+                        { value: 'HEAD', label: 'Always let the head decide' },
+                      ]}
+                    />
+                  </div>
+                  <label className="flex items-start gap-2 text-sm text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={hybridHoldContract}
+                      onChange={(e) => setHybridHoldContract(e.target.checked)}
+                      className="mt-0.5 accent-emerald-600"
+                    />
+                    <span>Let the head decide for customers with a service contract</span>
+                  </label>
+                  <label className="flex items-start gap-2 text-sm text-slate-800">
+                    <input
+                      type="checkbox"
+                      checked={hybridHoldReopened}
+                      onChange={(e) => setHybridHoldReopened(e.target.checked)}
+                      className="mt-0.5 accent-emerald-600"
+                    />
+                    <span>Let the head decide for tickets reopened twice or more</span>
+                  </label>
+                  <p className="text-xs text-slate-500">
+                    Tickets that only reach the default department (nothing matched) always go to the head. Try a
+                    sample complaint in Configuration → Routing &amp; Assignment to see what would happen.
+                  </p>
+                </div>
+              )}
 
               <Select
                 id="default-dept"

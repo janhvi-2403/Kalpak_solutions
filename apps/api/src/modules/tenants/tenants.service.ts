@@ -1453,15 +1453,16 @@ export class TenantsService {
     // 2. Update tenant policy max quota & strategy based on tier
     await this.prisma.tenantPolicy.upsert({
       where: { tenantId },
+      // Keep the company's own assignment choice; only Starter (no automatic assignment) forces manual
       update: {
         maxUsersQuota: maxTechnicians,
-        assignmentStrategy: tier === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'AUTO_SKILLS',
+        ...(tier === 'STARTER' && { assignmentStrategy: 'MANUAL_DEPT_HEAD' as const }),
         platformAccess: tier === 'STARTER' ? 'WEB' : 'BOTH',
       },
       create: {
         tenantId,
         maxUsersQuota: maxTechnicians,
-        assignmentStrategy: tier === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'AUTO_SKILLS',
+        assignmentStrategy: tier === 'STARTER' ? 'MANUAL_DEPT_HEAD' : 'HYBRID',
         platformAccess: tier === 'STARTER' ? 'WEB' : 'BOTH',
       },
     });

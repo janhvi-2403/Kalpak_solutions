@@ -15,6 +15,8 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { pickAssignee } from './assignment-engine';
 import { TicketAccessScope } from './ticket-access';
 import { countOpenTicketsByUser } from './ticket-workload';
+import { decideHybrid, usesSkills } from './hybrid-assignment';
+import { ROUTING_CONFIDENCE } from './ticket-classifier';
 
 const STAFF_ROLES: string[] = [SystemRole.SUPPORT_EMPLOYEE, SystemRole.DEPARTMENT_ADMIN, SystemRole.CLIENT_ADMIN];
 const FINAL_STATUSES: TicketStatus[] = [TicketStatus.CLOSED, TicketStatus.CANCELLED];
@@ -67,6 +69,12 @@ export class TicketAssignmentService {
           status: true,
           departmentId: true,
           assignedToUserId: true,
+          priority: true,
+          contractId: true,
+          reopenCount: true,
+          routingMethod: true,
+          routingConfidence: true,
+          assignmentHoldReason: true,
           product: { select: { name: true } },
           customerAsset: { select: { product: { select: { name: true } } } },
         },
@@ -79,11 +87,15 @@ export class TicketAssignmentService {
 
     // 1. Department: routing result, else the company's default department
     let departmentId = ticket.departmentId;
+    let routingMethod = ticket.routingMethod;
+    let routingConfidence = ticket.routingConfidence;
     if (!departmentId && policy?.defaultDepartmentId) {
       departmentId = policy.defaultDepartmentId;
+      routingMethod = 'DEFAULT';
+      routingConfidence = ROUTING_CONFIDENCE.DEFAULT;
       await this.prisma.serviceTicket.updateMany({
         where: { id: ticketId, tenantId, departmentId: null },
-        data: { departmentId },
+        data: { departmentId, routingMethod, routingConfidence },
       });
     }
     if (!departmentId) {
@@ -98,7 +110,23 @@ export class TicketAssignmentService {
       return { outcome: 'QUEUED', departmentId, reason: 'Manual assignment mode' };
     }
 
-    // 3. Auto mode: pick the best available employee in the department
+    // 3. Hybrid: only when the system is sure; otherwise the head decides (with the reason)
+    let notifyHead = false;
+    if (strategy === 'HYBRID') {
+      const decision = decideHybrid(
+        { routingConfidence, routingMethod, priority: ticket.priority, contractId: ticket.contractId, reopenCount: ticket.reopenCount },
+        policy,
+      );
+      if (!decision.auto) {
+        const holdReason = `Needs your decision: ${decision.holdReasons.join('; ')}`.slice(0, 500);
+        await this.holdForHead(tenantId, ticketId, holdReason, ticket.assignmentHoldReason);
+        await this.notifyDepartmentQueue(tenantId, ticketId, departmentId, opts.queueReason ? `${opts.queueReason}. ${holdReason}` : holdReason);
+        return { outcome: 'QUEUED', departmentId, reason: holdReason };
+      }
+      notifyHead = decision.notifyHead;
+    }
+
+    // 4. Auto (or confident hybrid): pick the best available employee in the department
     const { pick, candidateCount } = await this.findBestAssignee(tenantId, ticket, departmentId, policy, opts.excludeUserIds ?? []);
 
     if (!pick) {
@@ -124,7 +152,50 @@ export class TicketAssignmentService {
       mode: 'AUTO',
     });
     if (!ok) return { outcome: 'SKIPPED', reason: 'Ticket was assigned by someone else meanwhile' };
+    if (notifyHead) await this.notifyHeadOfCritical(tenantId, ticketId, departmentId, pick.userId);
     return { outcome: 'ASSIGNED', assigneeId: pick.userId, departmentId };
+  }
+
+  /** Records why hybrid left the ticket for the head (timeline note only when the reason changes). */
+  private async holdForHead(tenantId: string, ticketId: string, reason: string, previous: string | null) {
+    if (reason === previous) return;
+    await this.prisma.$transaction([
+      this.prisma.serviceTicket.updateMany({ where: { id: ticketId, tenantId }, data: { assignmentHoldReason: reason } }),
+      this.prisma.ticketTimeline.create({
+        data: {
+          tenantId,
+          ticketId,
+          eventType: TicketEventType.NOTE_ADDED,
+          actorUserId: null,
+          note: `Left for the department head (hybrid assignment). ${reason}.`,
+          visibility: 'INTERNAL',
+          metadata: { hybridHold: true },
+        },
+      }),
+    ]);
+  }
+
+  /** Hybrid, Critical: auto-assigned, but the department head is told straight away. */
+  private async notifyHeadOfCritical(tenantId: string, ticketId: string, departmentId: string, assigneeId: string) {
+    try {
+      const [ticket, dept, tech] = await Promise.all([
+        this.prisma.serviceTicket.findFirst({ where: { id: ticketId, tenantId }, select: { ticketNumber: true, title: true } }),
+        this.prisma.department.findFirst({ where: { id: departmentId, tenantId }, select: { headUserId: true } }),
+        this.prisma.user.findUnique({ where: { id: assigneeId }, select: { fullName: true } }),
+      ]);
+      if (!ticket || !dept?.headUserId || dept.headUserId === assigneeId) return;
+      await this.notificationsService.createNotification({
+        tenantId,
+        userId: dept.headUserId,
+        type: 'TICKET_ASSIGNED' as any,
+        title: `Critical ${ticket.ticketNumber} auto-assigned`,
+        message: `"${ticket.title}" was assigned to ${tech?.fullName ?? 'an employee'} automatically. Reassign it if needed.`,
+        link: `/dashboard/tickets/${ticketId}`,
+        metadata: { ticketId, departmentId, assigneeId },
+      });
+    } catch (err) {
+      this.logger.warn(`Critical auto-assign notice failed for ticket ${ticketId}: ${err}`);
+    }
   }
 
   /** Best available employee of a department for this ticket (engine rules), excluding some people. */
@@ -175,7 +246,7 @@ export class TicketAssignmentService {
       openTickets,
       defaultCapacity: policy?.maxOpenTicketsPerAgent ?? 10,
       ticketText,
-      useSkills: policy?.assignmentStrategy === 'AUTO_SKILLS',
+      useSkills: usesSkills(policy?.assignmentStrategy),
     });
     return { pick, candidateCount: profiles.length };
   }
@@ -528,6 +599,7 @@ export class TicketAssignmentService {
           // New assignment: the accept timer and queue reminders start over
           acceptEscalatedAt: null,
           queueRemindedAt: null,
+          assignmentHoldReason: null,
         },
       });
       if (res.count === 0) return false;
@@ -775,6 +847,12 @@ export class TicketAssignmentService {
         }),
       ]);
     }
+
+    // A person chose this department: hybrid trusts it fully
+    await this.prisma.serviceTicket.updateMany({
+      where: { id: ticketId, tenantId },
+      data: { routingMethod: 'STAFF', routingConfidence: ROUTING_CONFIDENCE.STAFF, assignmentHoldReason: null },
+    });
 
     const requeued = !ticket.assignedToUserId || !ownerStays;
     if (requeued) {

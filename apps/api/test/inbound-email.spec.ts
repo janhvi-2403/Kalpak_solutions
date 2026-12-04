@@ -424,7 +424,8 @@ describe('Real Inbound Email Integration & Tenant Isolation Test Suite', () => {
           priority: 'HIGH',
           raisedBy: 'CUSTOMER',
         }),
-        { routingReason: expect.stringContaining('wifi') }
+        // general built-in words only: low confidence, so hybrid would leave it for the head
+        { routingReason: expect.stringContaining('wifi'), routingMethod: 'BUILT_IN', routingConfidence: 40 }
       );
     });
   });

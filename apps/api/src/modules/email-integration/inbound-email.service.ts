@@ -375,6 +375,8 @@ export class InboundEmailService {
       let routedDepartmentId: string | undefined;
       let ticketPriority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' = 'MEDIUM';
       let routingReason: string | undefined;
+      let routingMethod: string | undefined;
+      let routingConfidence: number | undefined;
 
       if (emailConfig.autoRoute) {
         const routing = await this.routingService.routeInboundEmail(
@@ -384,8 +386,13 @@ export class InboundEmailService {
         );
         routedDepartmentId = routing.departmentId;
         ticketPriority = routing.priority;
-        if (routing.departmentId) routingReason = `to ${routing.departmentName}: ${routing.reason}`;
+        if (routing.departmentId) {
+          routingReason = `to ${routing.departmentName}: ${routing.reason}`;
+          routingMethod = routing.method;
+          routingConfidence = routing.confidence;
+        }
       }
+
 
       // ───────────────────────────────────────────────────────────────────────
       // STEP 7: Create Ticket using Existing TicketService
@@ -398,7 +405,7 @@ export class InboundEmailService {
         raisedForCustomerId: customer.id,
         departmentId: routedDepartmentId,
         source: 'EMAIL',
-      }, { routingReason });
+      }, { routingReason, routingMethod, routingConfidence });
 
       this.logger.log(
         `[InboundEmail] Created ticket #${createdTicket.ticketNumber} (${createdTicket.id}) for tenant '${tenant.name}' [Source: EMAIL, Priority: ${ticketPriority}]`

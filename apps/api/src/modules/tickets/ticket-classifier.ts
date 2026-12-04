@@ -48,7 +48,41 @@ export interface Classification {
   priorityReason: string | null;
   /** Built-in category label (for reports), when a built-in rule matched */
   category: string | null;
+  /** Which check picked the department (null = nothing matched) */
+  method: RoutingMethod | null;
+  /** How sure the department is, 0-100 (see ROUTING_CONFIDENCE); 0 when nothing matched */
+  confidence: number;
 }
+
+export type RoutingMethod = 'PRODUCT' | 'MODEL' | 'KEYWORDS' | 'KEYWORD' | 'NAME' | 'BUILT_IN' | 'DEFAULT' | 'STAFF' | 'AI';
+
+/**
+ * How sure each kind of evidence makes us about the department (hybrid assignment uses this).
+ * Structured evidence (the machine's product) beats text; several company keywords beat one.
+ */
+export const ROUTING_CONFIDENCE: Record<RoutingMethod, number> = {
+  STAFF: 100, // a person chose the department
+  PRODUCT: 95,
+  MODEL: 90,
+  KEYWORDS: 80,
+  KEYWORD: 65,
+  NAME: 60,
+  AI: 55, // capped: an AI suggestion alone never clears the default hybrid threshold
+  BUILT_IN: 40,
+  DEFAULT: 10,
+};
+
+export const ROUTING_METHOD_LABEL: Record<RoutingMethod, string> = {
+  STAFF: 'chosen by a person',
+  PRODUCT: 'product of the machine',
+  MODEL: 'product named in the text',
+  KEYWORDS: 'several department keywords',
+  KEYWORD: 'one department keyword',
+  NAME: 'department named in the text',
+  AI: 'AI suggestion',
+  BUILT_IN: 'general built-in words',
+  DEFAULT: 'default department (nothing matched)',
+};
 
 const BUILT_IN_RULES: Array<{ category: string; keywords: string[]; codes: string[] }> = [
   {
@@ -115,7 +149,13 @@ export function classifyTicket(
   const n = normalize(text);
   const byId = new Map(departments.map((d) => [d.id, d]));
   const { priority, reason: priorityReason } = detectPriority(text);
-  const result = (dept: RoutingDepartment | undefined, reason: string, matched: string[], category: string | null = null): Classification => ({
+  const result = (
+    dept: RoutingDepartment | undefined,
+    reason: string,
+    matched: string[],
+    category: string | null = null,
+    method: RoutingMethod | null = null,
+  ): Classification => ({
     departmentId: dept?.id ?? null,
     departmentName: dept?.name ?? null,
     reason: dept ? reason : null,
@@ -123,13 +163,15 @@ export function classifyTicket(
     priority,
     priorityReason,
     category,
+    method: dept ? method : null,
+    confidence: dept && method ? ROUTING_CONFIDENCE[method] : 0,
   });
 
   // 1. Product on the ticket
   if (input.productId) {
     const product = products.find((p) => p.id === input.productId);
     const dept = product?.departmentId ? byId.get(product.departmentId) : undefined;
-    if (product && dept) return result(dept, `product "${product.name}" belongs to ${dept.name}`, [product.name]);
+    if (product && dept) return result(dept, `product "${product.name}" belongs to ${dept.name}`, [product.name], null, 'PRODUCT');
   }
 
   // 2. Product named in the text
@@ -138,7 +180,7 @@ export function classifyTicket(
     const hit = [p.modelNumber, p.name].find((term) => term && term.trim().length >= 3 && containsTerm(n, term));
     if (hit) {
       const dept = byId.get(p.departmentId)!;
-      return result(dept, `mentions product "${hit}" (${dept.name})`, [hit]);
+      return result(dept, `mentions product "${hit}" (${dept.name})`, [hit], null, 'MODEL');
     }
   }
 
@@ -148,11 +190,11 @@ export function classifyTicket(
     const hits = (d.routingKeywords ?? []).filter((k) => containsTerm(n, k));
     if (hits.length > 0 && (!best || hits.length > best.hits.length)) best = { dept: d, hits };
   }
-  if (best) return result(best.dept, `matched ${best.dept.name} keywords: ${best.hits.join(', ')}`, best.hits);
+  if (best) return result(best.dept, `matched ${best.dept.name} keywords: ${best.hits.join(', ')}`, best.hits, null, best.hits.length >= 2 ? 'KEYWORDS' : 'KEYWORD');
 
   // 4. Department name in the text
   const named = departments.find((d) => d.name.trim().length >= 3 && containsTerm(n, d.name));
-  if (named) return result(named, `mentions "${named.name}"`, [named.name]);
+  if (named) return result(named, `mentions "${named.name}"`, [named.name], null, 'NAME');
 
   // 5. Built-in keywords → department with a matching code
   let bestRule: { rule: (typeof BUILT_IN_RULES)[number]; hits: string[] } | null = null;
@@ -162,7 +204,7 @@ export function classifyTicket(
   }
   if (bestRule) {
     const dept = departments.find((d) => bestRule!.rule.codes.includes(d.code.trim().toUpperCase()));
-    if (dept) return result(dept, `matched ${bestRule.rule.category}: ${bestRule.hits.join(', ')}`, bestRule.hits, bestRule.rule.category);
+    if (dept) return result(dept, `matched ${bestRule.rule.category}: ${bestRule.hits.join(', ')}`, bestRule.hits, bestRule.rule.category, 'BUILT_IN');
     return { ...result(undefined, '', bestRule.hits, bestRule.rule.category) };
   }
 

@@ -193,7 +193,7 @@ export class TicketsService {
     actorUserId: string | null | undefined,
     dto: CreateTicketDto,
     /** routingReason: why the caller already picked dto.departmentId (e.g. email routing), noted on the ticket */
-    opts: { routingReason?: string } = {},
+    opts: { routingReason?: string; routingMethod?: string; routingConfidence?: number } = {},
   ) {
     // Load policy for intake permission checks
     const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
@@ -254,14 +254,19 @@ export class TicketsService {
     let departmentId = dto.departmentId;
     let priority = dto.priority;
     const autoNotes: string[] = [];
-    if (dto.departmentId && opts.routingReason) autoNotes.push(`Auto-routed ${opts.routingReason}.`);
+    // How sure we are of the department (hybrid assignment uses it). Chosen by a person = 100.
+    let routingMethod: string | null = dto.departmentId ? (opts.routingMethod ?? 'STAFF') : null;
+    let routingConfidence: number | null = dto.departmentId ? (opts.routingConfidence ?? 100) : null;
+    if (dto.departmentId && opts.routingReason) autoNotes.push(`Auto-routed ${opts.routingReason}${opts.routingConfidence != null ? ` (confidence ${opts.routingConfidence}%)` : ''}.`);
     if ((policy?.autoRouting ?? true) && (!departmentId || !priority)) {
       try {
         const { departments, products } = await loadRoutingData(this.prisma as any, tenantId);
         const c = classifyTicket({ title: dto.title, description: dto.description, productId: assetProductId }, departments, products);
         if (!departmentId && c.departmentId) {
           departmentId = c.departmentId;
-          autoNotes.push(`Auto-routed to ${c.departmentName}: ${c.reason}.`);
+          routingMethod = c.method;
+          routingConfidence = c.confidence;
+          autoNotes.push(`Auto-routed to ${c.departmentName}: ${c.reason} (confidence ${c.confidence}%).`);
         }
         if (!priority && c.priorityReason) {
           priority = c.priority;
@@ -295,6 +300,8 @@ export class TicketsService {
           priority: priority as any,
           raisedBy: (dto.raisedBy ?? 'EMPLOYEE') as any,
           source: dto.source || 'PORTAL',
+          routingMethod,
+          routingConfidence,
           raisedByUserId: (actorUserId && actorUserId.length > 0) ? actorUserId : null,
           raisedForCustomerId: dto.raisedForCustomerId,
           customerBranchId: dto.customerBranchId,

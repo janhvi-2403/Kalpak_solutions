@@ -12,6 +12,9 @@ export interface RoutingResult {
   matchedKeywords: string[];
   /** Why this department was picked (written to the ticket as an internal note) */
   reason?: string;
+  /** Which check picked the department and how sure it is (0-100) */
+  method?: string;
+  confidence?: number;
 }
 
 /**
@@ -41,6 +44,8 @@ export class DepartmentRoutingService {
       category: c.category ?? 'General',
       matchedKeywords: c.matched,
       reason: c.reason ?? undefined,
+      method: c.method ?? undefined,
+      confidence: c.departmentId ? c.confidence : undefined,
     };
   }
 }

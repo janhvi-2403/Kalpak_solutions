@@ -88,6 +88,18 @@ describe('Ticket routing preview', () => {
     expect(r.assignmentNote).toMatch(/admins/);
   });
 
+  it('hybrid: a confident match is auto-assigned, a weak one goes to the head', async () => {
+    const sure = setup({ policy: { assignmentStrategy: 'HYBRID' }, pick: { userId: 'u1', matchedSkill: null, openTickets: 0 } });
+    const r1 = await sure.svc.preview('t1', 'VFD-200 noise');
+    expect(r1).toMatchObject({ confidence: 90, method: 'MODEL', decision: 'AUTO' });
+
+    const weak = setup({ policy: { assignmentStrategy: 'HYBRID', defaultDepartmentId: 'd-sales' } });
+    const r2 = await weak.svc.preview('t1', 'hello there');
+    expect(r2).toMatchObject({ confidence: 10, method: 'DEFAULT', decision: 'HEAD' });
+    expect(r2.assignmentNote).toMatch(/head decides/);
+    expect(weak.assignment.findBestAssignee).not.toHaveBeenCalled();
+  });
+
   it('overview lists departments with keywords, products and technicians', async () => {
     const { svc } = setup({ policy: { defaultDepartmentId: 'd-elec', escalationEnabled: false } });
     const o = await svc.overview('t1');

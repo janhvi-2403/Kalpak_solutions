@@ -34,6 +34,7 @@ interface RoutingOverview {
   acceptTimeoutMinutes: number;
   defaultDepartmentName: string | null;
   escalationEnabled: boolean;
+  hybrid: { minConfidence: number; criticalMode: 'AUTO' | 'AUTO_NOTIFY_HEAD' | 'HEAD'; holdContract: boolean; holdReopened: boolean };
   deadlines: DeadlineRow[];
   departments: Array<{
     id: string;
@@ -51,6 +52,9 @@ interface PreviewResult {
   department: { id: string; name: string } | null;
   departmentSource: 'MATCHED' | 'DEFAULT' | 'NONE';
   reason: string | null;
+  methodLabel: string | null;
+  confidence: number;
+  decision: 'AUTO' | 'HEAD' | 'NONE';
   priority: DeadlineRow['priority'];
   priorityReason: string;
   deadlineHours: number;
@@ -63,6 +67,7 @@ interface PreviewResult {
 
 const STRATEGY_LABEL: Record<string, string> = {
   MANUAL_DEPT_HEAD: 'Manual — the department head assigns',
+  HYBRID: 'Hybrid — automatic when the system is sure, otherwise the head',
   AUTO_SKILLS: 'Automatic — matching skills, then least busy',
   AUTO_ROUND_ROBIN: 'Automatic — least busy, in turn',
 };
@@ -73,6 +78,15 @@ const PRIORITY_STYLE: Record<string, string> = {
   MEDIUM: 'bg-blue-100 text-blue-800 border-blue-200',
   LOW: 'bg-slate-100 text-slate-700 border-slate-200',
 };
+
+const CRITICAL_LABEL: Record<string, string> = {
+  AUTO_NOTIFY_HEAD: 'assigned automatically, head told',
+  AUTO: 'assigned automatically',
+  HEAD: 'head decides',
+};
+
+const confidenceStyle = (c: number) =>
+  c >= 80 ? 'bg-emerald-100 text-emerald-800' : c >= 60 ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800';
 
 const hrs = (h: number | null) => (h === null ? 'off' : h < 1 ? `${Math.round(h * 60)} min` : `${h} h`);
 const title = (p: string) => p.charAt(0) + p.slice(1).toLowerCase();
@@ -196,6 +210,14 @@ export function RoutingOverviewTab() {
                     ? `Why: ${result.reason}`
                     : 'Nothing matched and no default department is set, so admins would be asked to route it.'}
                 </p>
+                {result.department && (
+                  <p className="text-xs mt-2">
+                    <span className={`font-bold px-2 py-0.5 rounded ${confidenceStyle(result.confidence)}`}>
+                      {result.confidence}% sure
+                    </span>
+                    {result.methodLabel && <span className="text-slate-500 ml-2">{result.methodLabel}</span>}
+                  </p>
+                )}
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
                 <p className="text-[11px] font-semibold uppercase text-slate-400 mb-1">Priority & deadline</p>
@@ -210,7 +232,16 @@ export function RoutingOverviewTab() {
               </div>
               <div className="rounded-xl border border-slate-200 p-3">
                 <p className="text-[11px] font-semibold uppercase text-slate-400 mb-1">Assigned to</p>
-                <p className="font-bold text-slate-900">{result.assignee ? result.assignee.name : 'Department queue'}</p>
+                <p className="font-bold text-slate-900">
+                  {result.assignee ? result.assignee.name : result.decision === 'NONE' ? 'Nobody yet' : 'Department head decides'}
+                </p>
+                <span
+                  className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded mt-1 ${
+                    result.decision === 'AUTO' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {result.decision === 'AUTO' ? 'AUTOMATIC' : result.decision === 'HEAD' ? 'HEAD REVIEWS' : 'ADMINS ROUTE'}
+                </span>
                 <p className="text-xs text-slate-500 mt-1">{result.assignmentNote}</p>
               </div>
             </div>
@@ -236,6 +267,15 @@ export function RoutingOverviewTab() {
             <Info label="Who assigns" value={STRATEGY_LABEL[data.strategy] ?? data.strategy} />
             <Info label="Limits" value={`Up to ${data.maxOpenTicketsPerAgent} open tickets per technician; reassigned if not accepted in ${data.acceptTimeoutMinutes} min`} />
           </div>
+          {data.strategy === 'HYBRID' && (
+            <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-100 text-xs text-emerald-900 space-y-1">
+              <p className="font-semibold">Hybrid rules</p>
+              <p>Assigned automatically when the department is at least {data.hybrid.minConfidence}% sure; otherwise the head decides.</p>
+              <p>Critical tickets: {CRITICAL_LABEL[data.hybrid.criticalMode]}.</p>
+              {data.hybrid.holdContract && <p>Customers with a service contract: head decides.</p>}
+              {data.hybrid.holdReopened && <p>Tickets reopened twice or more: head decides.</p>}
+            </div>
+          )}
           {data.autoAssignmentBlockedByPlan && (
             <div className="flex items-start gap-2 p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
               <AlertTriangle className="w-4 h-4 shrink-0" />
