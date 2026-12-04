@@ -112,7 +112,8 @@ interface DepartmentEmployee {
   activeTicketsCount?: number;
   completedTicketsCount?: number;
   overdueTicketsCount?: number;
-  slaRate?: number;
+  /** % of this person's tickets with a deadline that met it; null = nothing to measure yet */
+  slaRate?: number | null;
 }
 
 interface DepartmentMetrics {
@@ -129,8 +130,14 @@ interface DepartmentMetrics {
   workloadIndex: number; // active / tech capacity ratio
   statusDistribution: Record<string, number>;
   priorityDistribution: Record<string, number>;
-  slaComplianceRate: number;
-  mttrHours: number;
+  /** % of tickets with a deadline that met it (finished in time); null = nothing to measure yet */
+  slaComplianceRate: number | null;
+  /** Average hours from raised to resolved; null = no resolved tickets yet */
+  mttrHours: number | null;
+  /** Technicians counted for the workload (active employees) */
+  activeTechnicians: number;
+  /** Open tickets one technician may hold (company setting) */
+  ticketsPerTechnician: number;
 }
 
 interface DepartmentAnnouncement {
@@ -151,6 +158,31 @@ interface DepartmentNotificationPref {
   reopenAlert: boolean;
   dailyShiftDigest: boolean;
 }
+
+/**
+ * Share of tickets that met their deadline: finished on or before it counts as met; still open
+ * after it (or finished late) counts as missed. Open tickets not yet due are not counted.
+ * null when there is nothing to measure.
+ */
+function slaRateOf(list: TicketItem[], now: Date): number | null {
+  let met = 0;
+  let missed = 0;
+  for (const t of list) {
+    if (!t.dueAt || t.status === 'CANCELLED') continue;
+    const due = new Date(t.dueAt).getTime();
+    const end = t.resolvedAt || t.closedAt;
+    if (end) {
+      if (new Date(end).getTime() <= due) met++;
+      else missed++;
+    } else if (!['RESOLVED', 'CLOSED'].includes(t.status) && now.getTime() > due) {
+      missed++;
+    }
+  }
+  return met + missed > 0 ? Math.round((met / (met + missed)) * 1000) / 10 : null;
+}
+
+const pct = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v}%`);
+const hrs = (v: number | null | undefined, unit = ' hrs') => (v === null || v === undefined ? '—' : `${v}${unit}`);
 
 export default function DepartmentDashboardPage() {
   const router = useRouter();
@@ -185,8 +217,10 @@ export default function DepartmentDashboardPage() {
     workloadIndex: 0,
     statusDistribution: {},
     priorityDistribution: {},
-    slaComplianceRate: 94.2,
-    mttrHours: 4.8,
+    slaComplianceRate: null,
+    mttrHours: null,
+    activeTechnicians: 0,
+    ticketsPerTechnician: 10,
   });
 
   const [loading, setLoading] = useState<boolean>(true);
@@ -322,7 +356,10 @@ export default function DepartmentDashboardPage() {
       // 3. Fetch Department Employees Scoped strictly to this Department
       const usersPromise = apiClient<{ items: DepartmentEmployee[] }>(`/users?departmentId=${deptId}&limit=50`).catch(() => ({ items: [] }));
 
-      const [deptRes, ticketRes, usersRes] = await Promise.all([deptDataPromise, ticketsPromise, usersPromise]);
+      // 4. Company setting: how many open tickets one technician may hold
+      const policyPromise = apiClient<{ maxOpenTicketsPerAgent?: number }>('/tenants/policy').catch(() => null);
+
+      const [deptRes, ticketRes, usersRes, policyRes] = await Promise.all([deptDataPromise, ticketsPromise, usersPromise, policyPromise]);
 
       if (deptRes?.department) {
         setCurrentDept(deptRes.department);
@@ -376,7 +413,7 @@ export default function DepartmentDashboardPage() {
           breachedCount++;
         }
 
-        if (t.isEscalated || t.priority === 'CRITICAL') {
+        if ((t.isEscalated || t.priority === 'CRITICAL') && !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)) {
           escalatedCount++;
         }
       }
@@ -388,7 +425,7 @@ export default function DepartmentDashboardPage() {
         const activeCount = empTickets.filter((t) => !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)).length;
         const compCount = empTickets.filter((t) => ['RESOLVED', 'CLOSED'].includes(t.status)).length;
         const empOverdue = empTickets.filter((t) => t.isOverdue && !['RESOLVED', 'CLOSED'].includes(t.status)).length;
-        const slaScore = compCount > 0 ? Math.max(78, Math.min(100, Math.round(100 - (empOverdue / compCount) * 40))) : 95;
+        const slaScore = slaRateOf(empTickets, now);
 
         return {
           ...emp,
@@ -401,11 +438,24 @@ export default function DepartmentDashboardPage() {
 
       setEmployees(augmentedEmployees);
 
-      const totalActive = newCount + inProgCount;
-      const techCapacity = Math.max(1, augmentedEmployees.length * 4);
-      const loadRatio = Math.min(100, Math.round((totalActive / techCapacity) * 100));
+      // Workload: open tickets against what the active technicians can hold (company setting)
+      const totalActive = fetchedTickets.filter((t) => !['RESOLVED', 'CLOSED', 'CANCELLED'].includes(t.status)).length;
+      const perTech = Math.max(1, Number(policyRes?.maxOpenTicketsPerAgent) || 10);
+      const activeTechs = augmentedEmployees.filter((e) => e.isActive !== false).length;
+      const loadRatio = activeTechs > 0 ? Math.round((totalActive / (activeTechs * perTech)) * 100) : 0;
 
-      const slaRate = fetchedTickets.length > 0 ? Math.max(82, Math.min(100, Math.round(((fetchedTickets.length - breachedCount) / fetchedTickets.length) * 100))) : 95;
+      const slaRate = slaRateOf(fetchedTickets, now);
+
+      // Average time from raised to resolved, over tickets that are resolved or closed
+      const finishedDurations = fetchedTickets
+        .map((t) => {
+          const end = t.resolvedAt || t.closedAt;
+          return end ? new Date(end).getTime() - new Date(t.createdAt).getTime() : NaN;
+        })
+        .filter((ms) => Number.isFinite(ms) && ms >= 0);
+      const mttr = finishedDurations.length
+        ? Math.round((finishedDurations.reduce((a, b) => a + b, 0) / finishedDurations.length / 3_600_000) * 10) / 10
+        : null;
 
       setMetrics({
         totalTickets: fetchedTickets.length,
@@ -422,7 +472,9 @@ export default function DepartmentDashboardPage() {
         statusDistribution: statusMap,
         priorityDistribution: priorityMap,
         slaComplianceRate: slaRate,
-        mttrHours: 4.6,
+        mttrHours: mttr,
+        activeTechnicians: activeTechs,
+        ticketsPerTechnician: perTech,
       });
     } catch (err) {
       console.error('Failed to load department operational data', err);
@@ -900,7 +952,10 @@ export default function DepartmentDashboardPage() {
               { label: 'Unassigned', val: metrics.unassignedTickets, color: metrics.unassignedTickets > 0 ? 'text-purple-600' : 'text-slate-600', bg: 'bg-purple-50', border: 'border-purple-200', desc: 'Needs staff dispatch' },
               { label: 'Overdue Aging', val: metrics.overdueTickets, color: metrics.overdueTickets > 0 ? 'text-red-600' : 'text-slate-600', bg: 'bg-red-50', border: 'border-red-200', desc: 'Exceeded resolution SLA' },
               { label: 'At-Risk (<2h)', val: metrics.atRiskTickets, color: metrics.atRiskTickets > 0 ? 'text-orange-600' : 'text-slate-600', bg: 'bg-orange-50', border: 'border-orange-200', desc: 'Approaching SLA cutoff' },
-              { label: 'Workload Index', val: `${metrics.workloadIndex}%`, color: metrics.workloadIndex > 80 ? 'text-red-600' : 'text-blue-600', bg: 'bg-blue-50/60', border: 'border-blue-200', desc: `${employees.length} Technicians active` },
+              { label: 'Workload Index', val: `${metrics.workloadIndex}%`, color: metrics.workloadIndex > 80 ? 'text-red-600' : 'text-blue-600', bg: 'bg-blue-50/60', border: 'border-blue-200', desc:
+                  metrics.activeTechnicians > 0
+                    ? `${metrics.activeTechnicians} technician${metrics.activeTechnicians === 1 ? '' : 's'} × ${metrics.ticketsPerTechnician} open tickets each`
+                    : 'No active technicians yet' },
             ].map((kpi, idx) => (
               <div key={idx} className={`p-3.5 rounded-xl border ${kpi.border} ${kpi.bg} flex flex-col justify-between`}>
                 <div className="text-[11px] font-medium text-slate-500 truncate">{kpi.label}</div>
@@ -997,7 +1052,7 @@ export default function DepartmentDashboardPage() {
                   Department SLA Compliance
                 </h3>
                 <span className="text-xs text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-                  {metrics.slaComplianceRate}% Target Met
+                  {metrics.slaComplianceRate === null ? 'No deadlines measured yet' : `${metrics.slaComplianceRate}% met deadline`}
                 </span>
               </div>
 
@@ -1005,13 +1060,13 @@ export default function DepartmentDashboardPage() {
               <div className="bg-gradient-to-br from-slate-900 to-slate-800 text-white p-4 rounded-xl flex items-center justify-between">
                 <div>
                   <div className="text-xs text-slate-400">Mean Time to Resolution</div>
-                  <div className="text-3xl font-black text-amber-400 mt-1">{metrics.mttrHours} hrs</div>
-                  <div className="text-[11px] text-emerald-400 mt-0.5">▼ 18% vs last week velocity</div>
+                  <div className="text-3xl font-black text-amber-400 mt-1">{hrs(metrics.mttrHours)}</div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">Raised → resolved, average of resolved tickets</div>
                 </div>
                 <div className="text-right">
                   <div className="text-xs text-slate-400">Target Standard</div>
-                  <div className="text-lg font-bold text-white mt-1">90.0%</div>
-                  <div className="text-[11px] text-slate-300">Enterprise SLA Tier</div>
+                  <div className="text-lg font-bold text-white mt-1">90%</div>
+                  <div className="text-[11px] text-slate-300">Tickets resolved within deadline</div>
                 </div>
               </div>
 
@@ -1026,7 +1081,7 @@ export default function DepartmentDashboardPage() {
                 </div>
                 <div className="flex justify-between text-slate-600">
                   <span>Department Technical Staff:</span>
-                  <span className="font-bold text-blue-600 font-mono">{employees.length} Engineers</span>
+                  <span className="font-bold text-blue-600 font-mono">{metrics.activeTechnicians} active</span>
                 </div>
               </div>
             </div>
@@ -1450,7 +1505,7 @@ export default function DepartmentDashboardPage() {
                     </div>
                     <div className="bg-slate-50 p-2 rounded-lg">
                       <div className="text-slate-400 text-[10px]">SLA Score</div>
-                      <div className="font-bold text-blue-600 mt-0.5">{emp.slaRate || 95}%</div>
+                      <div className="font-bold text-blue-600 mt-0.5">{pct(emp.slaRate)}</div>
                     </div>
                   </div>
                 </div>
@@ -1469,7 +1524,7 @@ export default function DepartmentDashboardPage() {
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
               <div className="text-xs text-slate-500">SLA Compliance Rate</div>
-              <div className="text-2xl font-black text-emerald-600 my-1">{metrics.slaComplianceRate}%</div>
+              <div className="text-2xl font-black text-emerald-600 my-1">{pct(metrics.slaComplianceRate)}</div>
               <div className="text-[11px] text-slate-400">Target Benchmark: 90%</div>
             </div>
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
@@ -1484,7 +1539,7 @@ export default function DepartmentDashboardPage() {
             </div>
             <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
               <div className="text-xs text-slate-500">Mean Resolution Velocity</div>
-              <div className="text-2xl font-black text-blue-600 my-1">{metrics.mttrHours}h</div>
+              <div className="text-2xl font-black text-blue-600 my-1">{hrs(metrics.mttrHours, 'h')}</div>
               <div className="text-[11px] text-slate-400">Average ticket closure time</div>
             </div>
           </div>
@@ -1610,7 +1665,7 @@ export default function DepartmentDashboardPage() {
                         <td className="py-2.5 px-3 font-semibold text-slate-900">{emp.fullName}</td>
                         <td className="py-2.5 px-3 font-mono">{emp.activeTicketsCount || 0}</td>
                         <td className="py-2.5 px-3 font-mono text-emerald-600 font-bold">{emp.completedTicketsCount || 0}</td>
-                        <td className="py-2.5 px-3 font-mono text-blue-600">{emp.slaRate || 95}%</td>
+                        <td className="py-2.5 px-3 font-mono text-blue-600">{pct(emp.slaRate)}</td>
                       </tr>
                     ))}
                   </tbody>
