@@ -1492,13 +1492,17 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Plan Identifier (ID)</label>
+                    <label className="font-bold text-slate-700">Plan Code</label>
                     <Input
                       disabled={!isCreatingNew}
-                      value={editingPlan.id}
+                      placeholder="e.g. GROWTH"
+                      value={isCreatingNew ? editingPlan.id : editingPlan.code || editingPlan.id}
                       onChange={(e) => setEditingPlan({ ...editingPlan, id: e.target.value.toUpperCase() })}
                       className="font-mono text-xs"
                     />
+                    <p className="text-[10px] text-slate-500">
+                      Short internal name used in links and billing. Cannot be changed after the plan is created.
+                    </p>
                   </div>
                   <div className="space-y-1">
                     <label className="font-bold text-slate-700">Plan Display Name *</label>
