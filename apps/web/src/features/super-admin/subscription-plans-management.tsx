@@ -494,12 +494,39 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
       return;
     }
 
+    // Only the fields the server accepts (it rejects unknown ones such as id, billingIntervals,
+    // effectiveDate, createdAt).
+    const p = editingPlan;
+    const body = {
+      name: p.name,
+      badge: p.badge,
+      description: p.description,
+      monthlyPrice: Number(p.monthlyPrice) || 0,
+      annualMonthlyPrice: Number(p.annualMonthlyPrice) || 0,
+      annualTotalPrice: Number(p.annualTotalPrice) || 0,
+      discountPercent: Number(p.discountPercent) || 0,
+      currency: 'INR',
+      trialDays: p.isFreeTrialAllowed ? Number(p.trialDays) || 0 : 0,
+      isFreeTrialAllowed: Boolean(p.isFreeTrialAllowed),
+      status: p.status,
+      isRecommended: Boolean(p.isRecommended),
+      displayOrder: Number(p.displayOrder) || 0,
+      limits: p.limits,
+      features: p.features,
+      highlights: p.highlights,
+    };
+
     try {
       setIsSavingPlan(true);
       if (isCreatingNew) {
         const payload = {
-          ...editingPlan,
-          code: (editingPlan.code || editingPlan.id).toUpperCase(),
+          ...body,
+          // Capitals, digits and _ only (used in links such as /checkout?plan=...)
+          code: (editingPlan.code || editingPlan.id || editingPlan.name)
+            .trim()
+            .toUpperCase()
+            .replace(/\s+/g, '_')
+            .replace(/[^A-Z0-9_]/g, ''),
         };
         const created = await apiClient<PlanDefinition>('/plans', {
           method: 'POST',
@@ -510,7 +537,7 @@ export function SubscriptionPlansManagement({ tenants = [], onRefreshData }: Pro
       } else {
         const updated = await apiClient<PlanDefinition>(`/plans/${editingPlan.id}`, {
           method: 'PUT',
-          body: JSON.stringify(editingPlan),
+          body: JSON.stringify(body),
         });
         setPlans((prev) =>
           prev.map((p) => (p.id === updated.id ? updated : p)).sort((a, b) => a.displayOrder - b.displayOrder)
