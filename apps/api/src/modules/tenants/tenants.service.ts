@@ -11,6 +11,7 @@ import { FeatureKey } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
 import { logger } from '@kalpak/logger';
 import { AuditService } from '../audit/audit.service';
+import { syncTenantStatus, expiredText, LONG_UNPAID_DAYS } from '../../core/billing/tenant-lifecycle';
 import { MailService } from '../../core/mail/mail.service';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
@@ -1149,6 +1150,7 @@ export class TenantsService {
     const totalTenants = dbTenants.length;
     const activeTenants = dbTenants.filter((t) => t.status === TenantStatus.ACTIVE).length;
     const trialTenants = dbTenants.filter((t) => t.status === TenantStatus.TRIAL).length;
+    const expiredTenants = dbTenants.filter((t) => (t.status as string) === 'EXPIRED').length;
     const suspendedTenants = dbTenants.filter(
       (t) => t.status === TenantStatus.SUSPENDED || t.status === TenantStatus.CANCELLED
     ).length;
@@ -1312,6 +1314,7 @@ export class TenantsService {
         totalTenants,
         activeTenants,
         trialTenants,
+        expiredTenants,
         suspendedTenants,
       },
       planBreakdown: {
@@ -1348,6 +1351,22 @@ export class TenantsService {
           clientAdminEmail: adminUser?.email || settings.businessEmail || 'Not specified',
           contactPhone: adminUser?.phoneNumber || settings.phoneNumber || settings.phone || 'Not provided',
           status: t.status,
+          // Why and since when a company is paused (EXPIRED), and its trial end date
+          billingStatus: {
+            expiredAt: typeof settings.expiredAt === 'string' ? settings.expiredAt : null,
+            expiredReason: typeof settings.expiredReason === 'string' ? settings.expiredReason : null,
+            expiredText: (t.status as string) === 'EXPIRED' ? expiredText(settings.expiredReason) : null,
+            unpaidDays:
+              (t.status as string) === 'EXPIRED' && typeof settings.expiredAt === 'string'
+                ? Math.max(0, Math.floor((now.getTime() - new Date(settings.expiredAt).getTime()) / 86_400_000))
+                : null,
+            longUnpaid:
+              (t.status as string) === 'EXPIRED' && typeof settings.expiredAt === 'string'
+                ? now.getTime() - new Date(settings.expiredAt).getTime() >= LONG_UNPAID_DAYS * 86_400_000
+                : false,
+            trialEndsAt: typeof settings.trialEndsAt === 'string' ? settings.trialEndsAt : null,
+            trialDenied: typeof settings.trialDenied === 'string',
+          },
           plan,
           planName: nameOfPlan(plan),
           planState: cur.state,
@@ -1541,6 +1560,12 @@ export class TenantsService {
         },
       },
     });
+
+    // "Activate" on a company without a running plan or trial leaves it paused (EXPIRED): it pays,
+    // or the super admin gives it a trial or a plan.
+    if (dto.status === 'ACTIVE' && this.entitlements) {
+      await syncTenantStatus(this.prisma, this.entitlements, tenantId).catch(() => null);
+    }
 
     await this.auditService.record({
       tenantId,

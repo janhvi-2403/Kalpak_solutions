@@ -34,7 +34,7 @@ import { apiClient } from '@/lib/api-client';
 
 // ── Types & Enums ─────────────────────────────────────────────────────────────
 
-export type TenantStatusType = 'Active' | 'Trial' | 'Pending' | 'Suspended' | 'Deactivated';
+export type TenantStatusType = 'Active' | 'Trial' | 'Expired' | 'Pending' | 'Suspended' | 'Deactivated';
 /** Built-in plan names, or the name of a custom plan made by the super admin */
 export type PlanTierType = 'Starter' | 'Professional' | 'Enterprise' | (string & {});
 
@@ -64,6 +64,10 @@ export interface CompanyTenantRecord {
   activeUsers: number;
   maxUsersQuota: number;
   status: TenantStatusType;
+  /** e.g. "Trial ended · 18 Dec 2026" (Expired) or "Ends 18 Dec 2026" (Trial) */
+  statusDetail?: string;
+  /** Paused (Expired) for 90 days or more: the super admin decides whether to deactivate */
+  longUnpaid?: boolean;
   // Extended profile details directly from DB
   website?: string;
   businessAddress?: string;
@@ -109,6 +113,8 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
         ? 'Active'
         : rawStatus === 'TRIAL'
         ? 'Trial'
+        : rawStatus === 'EXPIRED'
+        ? 'Expired'
         : rawStatus === 'SUSPENDED'
         ? 'Suspended'
         : rawStatus === 'CANCELLED'
@@ -165,6 +171,23 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
       maxUsersQuota:
         Number(dbTenant.maxUsersQuota) || (mappedPlan === 'Enterprise' ? 9999 : mappedPlan === 'Professional' ? 25 : 5),
       status: mappedStatus,
+      ...(() => {
+        const b = dbTenant.billingStatus || {};
+        const day = (v?: string | null) =>
+          v ? new Date(v).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+        if (mappedStatus === 'Expired') {
+          const since = day(b.expiredReason === 'TRIAL_ENDED' && b.trialEndsAt ? b.trialEndsAt : b.expiredAt);
+          return {
+            statusDetail: `${b.expiredText || 'Unpaid'}${since ? ` · ${since}` : ''}${b.unpaidDays ? ` · ${b.unpaidDays}d unpaid` : ''}`,
+            longUnpaid: Boolean(b.longUnpaid),
+          };
+        }
+        if (mappedStatus === 'Trial' && b.trialEndsAt) {
+          const ended = new Date(b.trialEndsAt).getTime() <= Date.now();
+          return { statusDetail: `${ended ? 'Ended' : 'Ends'} ${day(b.trialEndsAt)}`, longUnpaid: false };
+        }
+        return { statusDetail: undefined, longUnpaid: false };
+      })(),
       website: dbTenant.website || 'Not specified',
       businessAddress: dbTenant.businessAddress || 'Not specified',
       country: dbTenant.country || 'India',
@@ -185,7 +208,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
         : 'No recent login recorded',
       billingCycle: dbTenant.billingCycle === 'MONTHLY' ? 'Monthly' : 'Annual',
       paymentMethodStatus:
-        dbTenant.status === 'TRIAL' ? 'Trial Evaluation' : 'Verified Active',
+        dbTenant.status === 'TRIAL' ? 'Trial Evaluation' : dbTenant.status === 'EXPIRED' ? 'Unpaid (paused)' : 'Verified Active',
       members: realMembers,
       auditLogs: (dbTenant.auditLogs || []).map((a: any) => ({
         id: a.id,
@@ -318,7 +341,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
         if (!matches) return false;
       }
       // Status
-      if (statusFilter !== 'All' && c.status !== statusFilter) {
+      if (statusFilter === 'LongUnpaid' ? !c.longUnpaid : statusFilter !== 'All' && c.status !== statusFilter) {
         return false;
       }
       // Plan
@@ -778,6 +801,9 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
             <span className="px-3 py-1 rounded-full bg-blue-50 text-blue-800 font-bold border border-blue-200">
               Trial: {companies.filter((c) => c.status === 'Trial').length}
             </span>
+            <span className="px-3 py-1 rounded-full bg-orange-50 text-orange-800 font-bold border border-orange-200" title="Trial or plan ended without payment (automatic)">
+              Expired: {companies.filter((c) => c.status === 'Expired').length}
+            </span>
             <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-800 font-bold border border-amber-200">
               Suspended: {companies.filter((c) => c.status === 'Suspended').length}
             </span>
@@ -828,6 +854,8 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                 <option value="All">Status: All statuses</option>
                 <option value="Active">Active</option>
                 <option value="Trial">Trial</option>
+                <option value="Expired">Expired (unpaid, paused)</option>
+                <option value="LongUnpaid">Expired 90+ days (decide)</option>
                 <option value="Pending">Pending</option>
                 <option value="Suspended">Suspended</option>
                 <option value="Deactivated">Deactivated</option>
@@ -1161,6 +1189,8 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                               : c.status === 'Trial'
                               ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                              : c.status === 'Expired'
+                              ? 'bg-orange-100 text-orange-800 border border-orange-200'
                               : c.status === 'Pending'
                               ? 'bg-amber-100 text-amber-800 border border-amber-200'
                               : c.status === 'Suspended'
@@ -1174,6 +1204,8 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                                 ? 'bg-emerald-500'
                                 : c.status === 'Trial'
                                 ? 'bg-blue-500 animate-pulse'
+                                : c.status === 'Expired'
+                                ? 'bg-orange-500'
                                 : c.status === 'Suspended'
                                 ? 'bg-rose-500'
                                 : 'bg-slate-500'
@@ -1181,6 +1213,14 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                           />
                           {c.status}
                         </span>
+                        {c.statusDetail && (
+                          <span className="block mt-1 text-[10px] font-semibold text-slate-500 whitespace-nowrap">{c.statusDetail}</span>
+                        )}
+                        {c.longUnpaid && (
+                          <span className="block mt-0.5 text-[10px] font-bold text-rose-600" title="Unpaid for 90 days or more: decide whether to deactivate">
+                            Unpaid 90+ days
+                          </span>
+                        )}
                       </td>
 
                       {/* Actions */}

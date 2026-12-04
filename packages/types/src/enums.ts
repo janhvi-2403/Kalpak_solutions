@@ -15,6 +15,8 @@ export enum TenantStatus {
   SUSPENDED = 'SUSPENDED',
   TRIAL = 'TRIAL',
   CANCELLED = 'CANCELLED',
+  /** Trial or paid plan ended without payment (automatic; ACTIVE again once paid) */
+  EXPIRED = 'EXPIRED',
 }
 
 export enum PermissionCode {

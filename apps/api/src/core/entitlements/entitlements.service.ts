@@ -111,6 +111,10 @@ export class EntitlementsService {
       }
     } else if (subscription) {
       source = 'EXPIRED';
+    } else if (tenant?.status === 'EXPIRED' && (tenant.settings as Record<string, unknown> | null)?.trialEndsAt) {
+      // Paused after the free trial: keep the trial end date for messages and reminders.
+      trialEndsAt = await trialEndsAtOf(this.prisma, tenant);
+      source = 'EXPIRED';
     }
     // No running plan (trial over, expired, never paid): blocked; Starter features for display.
     if (!info && source !== 'TRIAL') info = await findPlan(this.prisma, 'STARTER');

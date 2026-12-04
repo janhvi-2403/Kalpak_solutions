@@ -31,6 +31,7 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
       tenant: {
         findUnique: jest.fn(),
         update: jest.fn(),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       user: {
         findUnique: jest.fn(),
@@ -227,14 +228,11 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
         }),
       })
     );
-    expect(prismaMock.tenant.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: 'tenant-100' },
-        data: expect.objectContaining({
-          status: 'ACTIVE',
-        }),
-      })
-    );
+    // Back to ACTIVE, but never lifting a super admin's suspension or deactivation
+    expect(prismaMock.tenant.updateMany).toHaveBeenCalledWith({
+      where: { id: 'tenant-100', status: { in: ['TRIAL', 'EXPIRED', 'ACTIVE'] } },
+      data: { status: 'ACTIVE' },
+    });
   });
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -275,6 +273,7 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     // Verify subscription was NOT created or activated
     expect(prismaMock.subscription.create).not.toHaveBeenCalled();
     expect(prismaMock.tenant.update).not.toHaveBeenCalled();
+    expect(prismaMock.tenant.updateMany).not.toHaveBeenCalled();
   });
 
   // ───────────────────────────────────────────────────────────────────────────

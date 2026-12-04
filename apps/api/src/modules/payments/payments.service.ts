@@ -256,7 +256,12 @@ export class PaymentsService {
           },
         });
 
-    await tx.tenant.update({ where: { id: transaction.tenantId }, data: { status: 'ACTIVE' } });
+    // Paying brings a trial or paused (EXPIRED) company back; a company the super admin suspended
+    // or deactivated stays that way until the super admin reactivates it.
+    await tx.tenant.updateMany({
+      where: { id: transaction.tenantId, status: { in: ['TRIAL', 'EXPIRED', 'ACTIVE'] as any } },
+      data: { status: 'ACTIVE' },
+    });
     if (startsNow) {
       const limit = userQuotaOf(bought);
       await tx.tenantPolicy.upsert({
@@ -960,7 +965,11 @@ export class PaymentsService {
     let planStatus: 'ACTIVE' | 'EXPIRED' | 'TRIAL' | 'TRIAL_ENDED' | 'PENDING_PAYMENT' = 'TRIAL';
     if (isSubscriptionActive) {
       planStatus = 'ACTIVE';
-    } else if (tenant?.status === 'TRIAL' && !isTrial && !activeSubscription) {
+    } else if (
+      (tenant?.status === 'TRIAL' || ((tenant?.status as string) === 'EXPIRED' && Boolean(ent?.trialEndsAt))) &&
+      !isTrial &&
+      !activeSubscription
+    ) {
       planStatus = 'TRIAL_ENDED';
     } else if (isExpired) {
       planStatus = 'EXPIRED';

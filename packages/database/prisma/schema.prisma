@@ -1312,6 +1312,8 @@ enum TenantStatus {
   SUSPENDED
   TRIAL
   CANCELLED
+  /// Trial or paid plan ended without payment (set automatically; back to ACTIVE when paid)
+  EXPIRED
 }
 
 enum BusinessType {

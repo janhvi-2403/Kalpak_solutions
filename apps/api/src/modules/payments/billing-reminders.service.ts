@@ -1,10 +1,16 @@
 /**
- * Tells company admins (bell + e-mail) before and when their free trial or paid plan ends, the
- * way SaaS products do: trial 3 days and 1 day before the end and on the day it ends; paid plan
- * 7 days and 1 day before, when the grace days start, and when the account is paused.
+ * Billing lifecycle, every hour on one API instance (database lease):
  *
- * Runs every hour on one API instance (database lease). Each reminder is sent once: its key is
- * stored on the company (tenant.settings.billingReminders).
+ * 1. Company status follows payment: TRIAL/ACTIVE -> EXPIRED when the trial or plan (plus grace
+ *    days) ends unpaid, EXPIRED -> ACTIVE once paid (tenant-lifecycle.ts). Suspended and
+ *    deactivated companies are left alone.
+ * 2. Reminders to company admins (bell + e-mail): trial 3 days and 1 day before the end and when
+ *    it ends; paid plan 7 days and 1 day before, when the grace days start, and when paused.
+ *    Sent between 9 am and 8 pm India time. Each is sent once (key kept in
+ *    tenant.settings.billingReminders); a missed day is caught up at the next run.
+ *    Billing e-mails always come from Kalpak's own mailer and are sent even when the company
+ *    switched its e-mail notifications off.
+ * 3. One daily summary e-mail to the platform super admins.
  */
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { hostname } from 'os';
@@ -13,12 +19,33 @@ import { SystemRole } from '@kalpak/types';
 import { PrismaService } from '../../core/database/prisma.service';
 import { Entitlements, EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { MailService } from '../../core/mail/mail.service';
+import { LONG_UNPAID_DAYS, StatusChange, expiredText, syncTenantStatus } from '../../core/billing/tenant-lifecycle';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const LEASE_NAME = 'billing-reminders';
 const LEASE_SECONDS = 50 * 60;
 const KEEP_KEYS = 30;
+const DIGEST_KEY = 'billing-digest';
+
+/** Hour of the day in India (0-23). */
+export const istHour = (d: Date) =>
+  Number(new Intl.DateTimeFormat('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Kolkata' }).format(d));
+const istDay = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+/** Billing e-mails go out in the day only (9 am - 8 pm India time). */
+export const inSendingHours = (d: Date) => istHour(d) >= 9 && istHour(d) < 20;
+
+const esc = (v: string) => v.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+function billingEmailHtml(title: string, message: string, link: string, button: string) {
+  return `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
+  <h2 style="margin:0 0 12px;font-size:18px">${esc(title)}</h2>
+  <p style="font-size:14px;line-height:1.6;margin:0 0 20px">${esc(message)}</p>
+  <a href="${esc(link)}" style="display:inline-block;background:#ea580c;color:#fff;text-decoration:none;font-weight:bold;font-size:14px;padding:10px 18px;border-radius:8px">${esc(button)}</a>
+  <p style="font-size:12px;color:#64748b;margin-top:24px">Kalpak Solutions &middot; billing notice for your company account</p>
+</div>`;
+}
 
 export interface BillingReminder {
   key: string;
@@ -106,6 +133,7 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationsService,
     @Optional() private readonly entitlements?: EntitlementsService,
+    @Optional() private readonly mail?: MailService,
   ) {}
 
   onModuleInit() {
@@ -133,32 +161,48 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
           WHERE scheduler_leases.lease_until < now() OR scheduler_leases.holder = EXCLUDED.holder
         RETURNING holder`;
       if (rows.length === 0) return;
-      const sent = await this.runOnce();
-      if (sent > 0) this.logger.log(`Billing reminders sent: ${sent}`);
+      const r = await this.runOnce();
+      if (r.sent > 0 || r.changes.length > 0) {
+        this.logger.log(`Billing pass: ${r.changes.length} status change(s), ${r.sent} reminder(s)`);
+      }
     } catch (err) {
-      this.logger.error(`Billing reminders pass failed: ${err}`);
+      this.logger.error(`Billing pass failed: ${err}`);
     } finally {
       this.running = false;
     }
   }
 
-  /** One pass over every company. Returns how many reminders were sent. Public for tests. */
-  async runOnce(now = new Date()): Promise<number> {
-    if (!this.entitlements) return 0;
+  /** One pass over every company. Public for tests. */
+  async runOnce(now = new Date()): Promise<{ sent: number; changes: StatusChange[] }> {
+    const changes: StatusChange[] = [];
+    if (!this.entitlements) return { sent: 0, changes };
+    const daytime = inSendingHours(now);
     const tenants = await this.prisma.tenant.findMany({
-      where: { deletedAt: null, status: { in: ['ACTIVE', 'TRIAL'] as any } },
-      select: { id: true, settings: true },
+      where: { deletedAt: null, status: { in: ['ACTIVE', 'TRIAL', 'EXPIRED'] as any } },
+      select: { id: true },
     });
+    const endingSoon: { name: string; endsAt: Date }[] = [];
     let sent = 0;
-    for (const t of tenants) {
+    for (const { id } of tenants) {
       try {
-        const ent = await this.entitlements.get(t.id);
+        const change = await syncTenantStatus(this.prisma, this.entitlements, id, now);
+        if (change) changes.push(change);
+
+        const t = await this.prisma.tenant.findUnique({ where: { id }, select: { name: true, status: true, settings: true } });
+        if (!t) continue;
+        const ent = await this.entitlements.get(id);
+        if (ent.source === 'TRIAL' && ent.trialEndsAt) {
+          const end = new Date(ent.trialEndsAt);
+          if (end.getTime() - now.getTime() <= DAY) endingSoon.push({ name: t.name, endsAt: end });
+        }
+        if (!daytime) continue;
+
         const lastOf = (status: 'ACTIVE' | 'EXPIRED') =>
-          this.prisma.subscription.findFirst({ where: { tenantId: t.id, status }, orderBy: { endsAt: 'desc' }, select: { endsAt: true } });
+          this.prisma.subscription.findFirst({ where: { tenantId: id, status }, orderBy: { endsAt: 'desc' }, select: { endsAt: true } });
         const [active, scheduled, everPaid] = await Promise.all([
           lastOf('ACTIVE'),
-          this.prisma.subscription.count({ where: { tenantId: t.id, status: 'SCHEDULED' } }),
-          this.prisma.subscription.count({ where: { tenantId: t.id, status: { in: ['ACTIVE', 'EXPIRED'] as any } } }),
+          this.prisma.subscription.count({ where: { tenantId: id, status: 'SCHEDULED' } }),
+          this.prisma.subscription.count({ where: { tenantId: id, status: { in: ['ACTIVE', 'EXPIRED'] as any } } }),
         ]);
         const latest = active ?? (await lastOf('EXPIRED'));
         const reminder = billingReminderFor(ent, { endsAt: latest?.endsAt ?? null, renewed: scheduled > 0, everPaid: everPaid > 0 }, now);
@@ -168,22 +212,24 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
         if (done.includes(reminder.key)) continue;
         // Mark first, so a failure while sending never repeats the reminder every hour.
         await this.prisma.tenant.update({
-          where: { id: t.id },
+          where: { id },
           data: { settings: { ...settings, billingReminders: [...done, reminder.key].slice(-KEEP_KEYS) } as any },
         });
-        await this.notifyAdmins(t.id, reminder);
+        await this.notifyCompany(id, settings, reminder);
         sent++;
       } catch (err) {
-        this.logger.warn(`Billing reminder failed for ${t.id}: ${err}`);
+        this.logger.warn(`Billing pass failed for ${id}: ${err}`);
       }
     }
-    return sent;
+    if (daytime) await this.sendDigest(now, endingSoon).catch((err) => this.logger.warn(`Billing summary failed: ${err}`));
+    return { sent, changes };
   }
 
-  private async notifyAdmins(tenantId: string, r: BillingReminder) {
+  /** Bell for each company admin; one e-mail to the admins and the company's business address. */
+  private async notifyCompany(tenantId: string, settings: Record<string, unknown>, r: BillingReminder) {
     const admins = await this.prisma.tenantMembership.findMany({
       where: { tenantId, role: { name: SystemRole.CLIENT_ADMIN } },
-      select: { userId: true },
+      select: { userId: true, user: { select: { email: true, isActive: true } } },
     });
     for (const a of admins) {
       await this.notifications.createNotification({
@@ -195,9 +241,76 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
         link: '/dashboard/subscription',
         metadata: { billingReminder: r.key },
       });
-      await this.notifications
-        .emailStaff({ tenantId, userId: a.userId, subject: r.title, message: r.message })
-        .catch((err) => this.logger.warn(`Billing reminder e-mail failed for ${tenantId}: ${err}`));
     }
+    const to = new Set<string>();
+    for (const a of admins) if (a.user?.isActive !== false && a.user?.email) to.add(a.user.email.trim().toLowerCase());
+    if (typeof settings.businessEmail === 'string' && settings.businessEmail.includes('@')) to.add(settings.businessEmail.trim().toLowerCase());
+    if (!this.mail || to.size === 0) return;
+    const link = `${this.notifications.getWebBaseUrl()}/dashboard/subscription`;
+    await this.mail
+      .sendEmail({
+        to: [...to],
+        subject: r.title,
+        text: `${r.message}\n\nChoose or renew your plan: ${link}`,
+        html: billingEmailHtml(r.title, r.message, link, 'Choose a plan'),
+      })
+      .catch((err) => this.logger.warn(`Billing e-mail failed for ${tenantId}: ${err}`));
+  }
+
+  /**
+   * Once a day: tells the super admins which trials end within a day, which companies were paused
+   * since the last summary, and which have been unpaid for LONG_UNPAID_DAYS (to decide about).
+   */
+  private async sendDigest(now: Date, endingSoon: { name: string; endsAt: Date }[]) {
+    if (!this.mail) return;
+    const today = istDay(now);
+    const row = await this.prisma.platformSetting.findUnique({ where: { key: DIGEST_KEY } });
+    const last = (row?.value ?? {}) as { day?: string; at?: string };
+    if (last.day === today) return;
+    const since = last.at ? new Date(last.at) : new Date(now.getTime() - DAY);
+    await this.prisma.platformSetting.upsert({
+      where: { key: DIGEST_KEY },
+      create: { key: DIGEST_KEY, value: { day: today, at: now.toISOString() } },
+      update: { value: { day: today, at: now.toISOString() } },
+    });
+
+    const expired = await this.prisma.tenant.findMany({
+      where: { deletedAt: null, status: 'EXPIRED' as any },
+      select: { name: true, settings: true },
+    });
+    const pausedNow: string[] = [];
+    const longUnpaid: string[] = [];
+    for (const t of expired) {
+      const s = (t.settings ?? {}) as Record<string, unknown>;
+      const at = typeof s.expiredAt === 'string' ? new Date(s.expiredAt) : null;
+      if (!at) continue;
+      if (at > since) pausedNow.push(`${t.name} (${expiredText(s.expiredReason)})`);
+      const days = Math.floor((now.getTime() - at.getTime()) / DAY);
+      if (days >= LONG_UNPAID_DAYS && days < LONG_UNPAID_DAYS + Math.max(1, Math.ceil((now.getTime() - since.getTime()) / DAY))) {
+        longUnpaid.push(`${t.name} (unpaid ${days} days)`);
+      }
+    }
+    if (endingSoon.length === 0 && pausedNow.length === 0 && longUnpaid.length === 0) return;
+
+    const admins = await this.prisma.user.findMany({ where: { isSuperAdmin: true, isActive: true }, select: { email: true } });
+    const to = admins.map((a) => a.email).filter(Boolean);
+    if (to.length === 0) return;
+    const section = (title: string, items: string[]) =>
+      items.length ? `<h3 style="font-size:14px;margin:16px 0 6px">${esc(title)}</h3><ul style="font-size:13px;margin:0;padding-left:18px">${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
+    const trials = endingSoon.map((t) => `${t.name} (ends ${dateText(t.endsAt)})`);
+    const link = `${this.notifications.getWebBaseUrl()}/super-admin`;
+    const html = `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
+  <h2 style="margin:0 0 8px;font-size:18px">Kalpak billing summary, ${esc(dateText(now))}</h2>
+  ${section('Free trials ending within a day', trials)}
+  ${section('Paused since the last summary (trial or plan ended unpaid)', pausedNow)}
+  ${section(`Unpaid for ${LONG_UNPAID_DAYS} days: decide whether to deactivate`, longUnpaid)}
+  <p style="margin-top:20px"><a href="${esc(link)}" style="color:#ea580c;font-weight:bold">Open Clients in Super admin</a></p>
+</div>`;
+    const text = [
+      trials.length ? `Free trials ending within a day: ${trials.join(', ')}` : '',
+      pausedNow.length ? `Paused: ${pausedNow.join(', ')}` : '',
+      longUnpaid.length ? `Unpaid ${LONG_UNPAID_DAYS}+ days: ${longUnpaid.join(', ')}` : '',
+    ].filter(Boolean).join('\n');
+    await this.mail.sendEmail({ to, subject: `Kalpak billing summary: ${dateText(now)}`, text, html });
   }
 }
