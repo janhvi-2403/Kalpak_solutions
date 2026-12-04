@@ -12,7 +12,11 @@ import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 function SignupContent() {
   const searchParams = useSearchParams();
   const plan = searchParams?.get('plan') || '';
-  const returnUrl = searchParams?.get('returnUrl') || (plan ? `/checkout?plan=${plan}` : '/plans');
+  // A new company goes to the plans page first: it starts its free trial there or chooses a
+  // plan to buy. Older links that point straight at checkout are sent there too.
+  const plansUrl = plan ? `/plans?plan=${encodeURIComponent(plan)}` : '/plans';
+  const askedReturn = searchParams?.get('returnUrl') || '';
+  const returnUrl = !askedReturn || askedReturn.startsWith('/checkout') ? plansUrl : askedReturn;
 
   // Organization Fields
   const [companyName, setCompanyName] = useState('');

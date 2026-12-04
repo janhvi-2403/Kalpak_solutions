@@ -30,12 +30,15 @@ function VerifyEmailContent() {
   const token = searchParams.get('token');
   const initialEmail = searchParams.get('email') || '';
   const plan = searchParams.get('plan') || '';
-  const returnUrl = searchParams.get('returnUrl') || '/plans';
+  // New companies land on the plans page (free trial or buy), never straight on checkout.
+  const askedReturn = searchParams.get('returnUrl') || '';
+  const returnUrl =
+    !askedReturn || askedReturn.startsWith('/checkout') ? (plan ? `/plans?plan=${encodeURIComponent(plan)}` : '/plans') : askedReturn;
   const checkoutUrl = `/login?returnUrl=${encodeURIComponent(returnUrl)}${plan ? `&plan=${encodeURIComponent(plan)}` : ''}`;
   // After 2FA is activated in this browser the session is fully verified, so the new
   // Client Admin goes straight to plan purchase -> company setup -> login -> dashboard.
   const safeReturnUrl = returnUrl.startsWith('/') && !returnUrl.startsWith('//') ? returnUrl : '/plans';
-  const purchaseUrl = plan ? `/checkout?plan=${encodeURIComponent(plan)}` : safeReturnUrl;
+  const purchaseUrl = safeReturnUrl;
 
   const [isVerifying, setIsVerifying] = useState(false);
   const [isVerified, setIsVerified] = useState(false);

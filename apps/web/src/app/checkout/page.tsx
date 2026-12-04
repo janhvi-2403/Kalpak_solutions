@@ -30,6 +30,7 @@ import {
 import { KALPAK_LOGO_DATA_URL } from '@/lib/kalpak-logo-base64';
 import { loadRazorpayScript } from '@/lib/razorpay';
 import { ALL_PLANS, PlanDetails, useLivePlans } from '@/lib/plans';
+import { loadEntitlements, type Entitlements } from '@/lib/entitlements';
 
 declare global {
   interface Window {
@@ -138,6 +139,23 @@ function CheckoutContent() {
       setCheckingSubscription(false);
     }
   }, [activeTenant, authLoading]);
+
+  // A new company with its free trial still running does not have to pay now.
+  const [entitlements, setEntitlements] = useState<Entitlements | null>(null);
+  const [startingTrial, setStartingTrial] = useState(false);
+  useEffect(() => {
+    if (activeTenant && !user?.isSuperAdmin) loadEntitlements(true).then(setEntitlements).catch(() => undefined);
+  }, [activeTenant, user]);
+  const trialEndsAt =
+    entitlements?.source === 'TRIAL' && entitlements.trialEndsAt ? new Date(entitlements.trialEndsAt) : null;
+  const trialDaysLeft = trialEndsAt ? Math.max(1, Math.ceil((trialEndsAt.getTime() - Date.now()) / 86_400_000)) : 0;
+  const startFreeTrial = async () => {
+    setStartingTrial(true);
+    if ((activeTenant?.settings as any)?.onboarding?.completed === false) {
+      await apiClient('/tenants/onboarding/complete', { method: 'POST' }).catch(() => {});
+    }
+    window.location.href = '/dashboard';
+  };
 
   // Redirect to signup/login if unauthenticated
   useEffect(() => {
@@ -904,6 +922,27 @@ function CheckoutContent() {
 
       {/* Main Content */}
       <main className="max-w-5xl mx-auto px-4 py-8 sm:py-12 flex-1 w-full">
+        {trialEndsAt && (
+          <div className="mb-6 p-4 sm:p-5 rounded-2xl border border-orange-200 bg-orange-50 text-orange-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-black">You don&apos;t have to pay now — your {trialDaysLeft}-day free trial is ready</h2>
+              <p className="text-xs mt-1 text-orange-900/80">
+                Every feature is included until{' '}
+                {trialEndsAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}. Buy a plan any
+                time before then; nothing is charged for the trial.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={startFreeTrial}
+              disabled={startingTrial}
+              className="px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap text-white bg-orange-600 hover:bg-orange-700 shadow-sm disabled:opacity-60"
+            >
+              {startingTrial ? 'Opening…' : <>Start free trial &rarr;</>}
+            </button>
+          </div>
+        )}
+
         {/* Breadcrumb / Step Indicator */}
         <div className="mb-8 text-center sm:text-left">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-orange-100/70 text-orange-700 text-xs font-extrabold uppercase tracking-wider mb-2">
