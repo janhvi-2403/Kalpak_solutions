@@ -26,6 +26,19 @@ function cleanKeywords(list: string[] | undefined): string[] {
   return [...seen].slice(0, 50);
 }
 
+/** Trimmed list with repeats dropped (any case), first spelling kept: skills, services, issue types. */
+function cleanList(list: string[] | undefined): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of list ?? []) {
+    const v = String(raw).trim().replace(/\s+/g, ' ');
+    if (!v || v.length > 80 || seen.has(v.toLowerCase())) continue;
+    seen.add(v.toLowerCase());
+    out.push(v);
+  }
+  return out.slice(0, 100);
+}
+
 /** Staff roles that may head a department or be its contact person (never a customer). */
 const STAFF_ROLES = [SystemRole.CLIENT_ADMIN, SystemRole.DEPARTMENT_ADMIN, SystemRole.SUPPORT_EMPLOYEE];
 
@@ -100,6 +113,25 @@ export class DepartmentsService {
     }
   }
 
+  /**
+   * Make exactly these products (of this company) belong to the department: the ones listed move
+   * here, the department's other products are released. A product belongs to one department.
+   */
+  private async setProducts(tenantId: string, departmentId: string, productIds: string[]) {
+    const ids = [...new Set(productIds)];
+    if (ids.length > 0) {
+      const found = await this.prisma.product.count({ where: { tenantId, id: { in: ids }, deletedAt: null } });
+      if (found !== ids.length) throw new BadRequestException('Some products were not found in your company.');
+    }
+    await this.prisma.$transaction([
+      this.prisma.product.updateMany({
+        where: { tenantId, departmentId, deletedAt: null, id: { notIn: ids } },
+        data: { departmentId: null },
+      }),
+      this.prisma.product.updateMany({ where: { tenantId, id: { in: ids }, deletedAt: null }, data: { departmentId } }),
+    ]);
+  }
+
   async listDepartments(tenantId: string, query?: DepartmentQueryDto) {
     const where: Prisma.DepartmentWhereInput = {
       tenantId,
@@ -147,8 +179,11 @@ export class DepartmentsService {
             tickets: {
               where: { deletedAt: null },
             },
+            employeeProfiles: { where: { user: { isActive: true, deletedAt: null } } },
+            products: { where: { deletedAt: null } },
           },
         },
+        products: { where: { deletedAt: null }, select: { id: true }, orderBy: { name: 'asc' } },
       },
       orderBy: { name: 'asc' },
     });
@@ -163,6 +198,12 @@ export class DepartmentsService {
       headUserId: d.headUserId,
       headUser: d.headUser,
       routingKeywords: d.routingKeywords ?? [],
+      skills: d.skills ?? [],
+      services: d.services ?? [],
+      issueTypes: d.issueTypes ?? [],
+      productIds: d.products.map((p) => p.id),
+      memberCount: d._count.employeeProfiles,
+      productCount: d._count.products,
       pocUserId: d.pocUserId,
       poc: {
         name: d.pocName || d.pocUser?.fullName || null,
@@ -454,6 +495,9 @@ export class DepartmentsService {
         pocPhone: dto.pocPhone?.trim() || null,
         pocUserId: dto.pocUserId || null,
         routingKeywords: cleanKeywords(dto.routingKeywords),
+        skills: cleanList(dto.skills),
+        services: cleanList(dto.services),
+        issueTypes: cleanList(dto.issueTypes),
         isActive: dto.isActive !== undefined ? dto.isActive : true,
       },
       include: {
@@ -475,6 +519,8 @@ export class DepartmentsService {
         },
       },
     });
+
+    if (dto.productIds !== undefined) await this.setProducts(tenantId, department.id, dto.productIds);
 
     await this.auditService.record({
       tenantId,
@@ -539,6 +585,9 @@ export class DepartmentsService {
         pocPhone: dto.pocPhone !== undefined ? (dto.pocPhone ? dto.pocPhone.trim() : null) : undefined,
         pocUserId: dto.pocUserId !== undefined ? dto.pocUserId : undefined,
         routingKeywords: dto.routingKeywords !== undefined ? cleanKeywords(dto.routingKeywords) : undefined,
+        skills: dto.skills !== undefined ? cleanList(dto.skills) : undefined,
+        services: dto.services !== undefined ? cleanList(dto.services) : undefined,
+        issueTypes: dto.issueTypes !== undefined ? cleanList(dto.issueTypes) : undefined,
         isActive: dto.isActive !== undefined ? dto.isActive : undefined,
       },
       include: {
@@ -560,6 +609,8 @@ export class DepartmentsService {
         },
       },
     });
+
+    if (dto.productIds !== undefined) await this.setProducts(tenantId, departmentId, dto.productIds);
 
     await this.auditService.record({
       tenantId,

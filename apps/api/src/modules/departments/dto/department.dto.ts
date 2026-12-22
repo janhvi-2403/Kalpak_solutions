@@ -52,6 +52,35 @@ export class CreateDepartmentDto {
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;
+
+  /** Skills, services and issue types of the department (each at most 100 entries of 80 characters) */
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  skills?: string[];
+
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  services?: string[];
+
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  issueTypes?: string[];
+
+  /** Products handled by this department (ids from the Products page); replaces the current set */
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  productIds?: string[];
 }
 
 export class UpdateDepartmentDto {
@@ -106,6 +135,35 @@ export class UpdateDepartmentDto {
   @IsBoolean()
   @IsOptional()
   isActive?: boolean;
+
+  /** Skills, services and issue types of the department (each at most 100 entries of 80 characters) */
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  skills?: string[];
+
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  services?: string[];
+
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(100)
+  @IsString({ each: true })
+  @MaxLength(80, { each: true })
+  issueTypes?: string[];
+
+  /** Products handled by this department (ids from the Products page); replaces the current set */
+  @IsArray()
+  @IsOptional()
+  @ArrayMaxSize(500)
+  @IsUUID('all', { each: true })
+  productIds?: string[];
 }
 
 export class DepartmentQueryDto {

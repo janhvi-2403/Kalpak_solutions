@@ -31,6 +31,8 @@ interface DepartmentOption {
   id: string;
   name: string;
   code: string;
+  /** Skills set on the department (Configuration page), offered as one-click suggestions */
+  skills?: string[];
 }
 
 interface Employee {
@@ -343,6 +345,31 @@ export default function TeamPage() {
               placeholder="e.g. PLC Siemens S7, SCADA, VFDs, Hydraulics"
               helperText="Used by auto-assignment engine to match tickets with qualified engineers"
             />
+            {(() => {
+              // The chosen department's skills, minus the ones already typed in
+              const typed = new Set(skillsString.split(',').map((x) => x.trim().toLowerCase()).filter(Boolean));
+              const suggestions = (departments.find((d) => d.id === departmentId)?.skills ?? []).filter(
+                (sk) => !typed.has(sk.toLowerCase()),
+              );
+              if (suggestions.length === 0) return null;
+              return (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] text-slate-500">Department skills:</span>
+                  {suggestions.map((sk) => (
+                    <button
+                      key={sk}
+                      type="button"
+                      onClick={() =>
+                        setSkillsString((prev) => (prev.trim() ? `${prev.trim().replace(/,\s*$/, '')}, ${sk}` : sk))
+                      }
+                      className="text-[11px] px-2 py-0.5 rounded border border-orange-200 bg-orange-50 text-orange-700 hover:bg-orange-100"
+                    >
+                      + {sk}
+                    </button>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
 
           <Checkbox

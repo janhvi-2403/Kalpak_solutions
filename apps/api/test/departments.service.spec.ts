@@ -16,6 +16,8 @@ interface Setup {
   deletedHolders?: { id: string }[];
   openTickets?: number;
   staffInDept?: number;
+  /** How many of the requested products exist in this company */
+  productsFound?: number;
 }
 
 function build(o: Setup = {}) {
@@ -33,6 +35,11 @@ function build(o: Setup = {}) {
     },
     serviceTicket: { count: jest.fn().mockResolvedValue(o.openTickets ?? 0) },
     employeeProfile: { count: jest.fn().mockResolvedValue(o.staffInDept ?? 0) },
+    product: {
+      count: jest.fn().mockResolvedValue(o.productsFound ?? 0),
+      updateMany: jest.fn().mockImplementation((args: any) => args),
+    },
+    $transaction: jest.fn().mockResolvedValue([]),
   };
   const audit: any = { record: jest.fn().mockResolvedValue(undefined) };
   // Real limit check, with the plan's department limit
@@ -147,5 +154,64 @@ describe('Departments: plan limit counts active departments only', () => {
     const { svc, entitlements } = build({ activeCount: 2, maxDepartments: 2 });
     await svc.createDepartment(TENANT, 'admin', { name: 'Old', code: 'OLD', isActive: false });
     expect(entitlements.requireWithinLimit).not.toHaveBeenCalled();
+  });
+});
+
+describe('Departments: skills, services, issue types and products are saved', () => {
+  it('saves the lists cleaned: trimmed, repeats (any case) and blanks dropped', async () => {
+    const { svc, prisma } = build();
+    await svc.createDepartment(TENANT, 'admin', {
+      name: 'Service',
+      code: 'SRV',
+      skills: [' PLC ', 'plc', 'VFD', '', 'Panel   Wiring'],
+      services: ['Installation', 'AMC'],
+      issueTypes: ['Motor failure'],
+    });
+    expect(prisma.department.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          skills: ['PLC', 'VFD', 'Panel Wiring'],
+          services: ['Installation', 'AMC'],
+          issueTypes: ['Motor failure'],
+        }),
+      }),
+    );
+  });
+
+  it('edit changes only the lists it sends', async () => {
+    const { svc, prisma } = build({ existing: service });
+    await svc.updateDepartment(TENANT, 'd1', 'admin', { skills: ['Hydraulics'] });
+    const data = prisma.department.update.mock.calls[0][0].data;
+    expect(data.skills).toEqual(['Hydraulics']);
+    expect(data.services).toBeUndefined();
+    expect(data.issueTypes).toBeUndefined();
+  });
+
+  it('picked products move to the department; its other products are released', async () => {
+    const { svc, prisma } = build({ existing: service, productsFound: 2 });
+    await svc.updateDepartment(TENANT, 'd1', 'admin', { productIds: ['p1', 'p2'] });
+    expect(prisma.$transaction).toHaveBeenCalled();
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, departmentId: 'd1', deletedAt: null, id: { notIn: ['p1', 'p2'] } },
+      data: { departmentId: null },
+    });
+    expect(prisma.product.updateMany).toHaveBeenCalledWith({
+      where: { tenantId: TENANT, id: { in: ['p1', 'p2'] }, deletedAt: null },
+      data: { departmentId: 'd1' },
+    });
+  });
+
+  it("refuses products that are not this company's", async () => {
+    const { svc, prisma } = build({ existing: service, productsFound: 1 });
+    await expect(svc.updateDepartment(TENANT, 'd1', 'admin', { productIds: ['p1', 'other-company-product'] })).rejects.toThrow(
+      'Some products were not found in your company.',
+    );
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('without productIds the products are left as they are', async () => {
+    const { svc, prisma } = build({ existing: service });
+    await svc.updateDepartment(TENANT, 'd1', 'admin', { name: 'Service Team' });
+    expect(prisma.product.updateMany).not.toHaveBeenCalled();
   });
 });

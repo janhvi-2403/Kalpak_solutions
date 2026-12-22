@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
 import {
   Building2,
   Layers,
@@ -81,6 +82,7 @@ interface DepartmentData {
   description: string;
   status: 'ACTIVE' | 'INACTIVE';
   skills: string[];
+  /** Ids of the company's products (Products page) that belong to this department */
   products: string[];
   services: string[];
   issueTypes: string[];
@@ -137,15 +139,14 @@ const DEFAULT_SKILLS = [
   'Calibration & Testing',
 ];
 
-const DEFAULT_PRODUCTS = [
-  'Gearbox',
-  'Motor',
-  'Conveyor',
-  'Hydraulic Press',
-  'CNC Milling Unit',
-  'Industrial Chiller',
-  'Pneumatic Feeder',
-];
+/** A product from the Products page, as the department form shows it. */
+interface CatalogProduct {
+  id: string;
+  name: string;
+  modelNumber?: string;
+  departmentId: string | null;
+  departmentName: string | null;
+}
 
 const DEFAULT_SERVICES = [
   'Installation',
@@ -185,6 +186,19 @@ const DATE_FORMATS = [
   { value: 'YYYY-MM-DD HH:mm', label: 'YYYY-MM-DD HH:mm (2026-09-23 19:30)' },
   { value: 'DD MMM YYYY, hh:mm A', label: 'DD MMM YYYY (23 Sep 2026, 07:30 PM)' },
 ];
+
+/** "PLC, VFD ; Wiring" → ["PLC", "VFD", "Wiring"]: trimmed, blanks and repeats (any case) dropped. */
+function splitItems(text: string): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of text.split(/[,;\n]/)) {
+    const v = raw.trim().replace(/\s+/g, ' ');
+    if (!v || seen.has(v.toLowerCase())) continue;
+    seen.add(v.toLowerCase());
+    out.push(v);
+  }
+  return out;
+}
 
 export default function ConfigurationPage() {
   const { user } = useAuth();
@@ -241,8 +255,7 @@ export default function ConfigurationPage() {
   const [customSkillInput, setCustomSkillInput] = useState('');
 
   const [selectedProducts, setSelectedProducts] = useState<string[]>([]);
-  const [availableProducts, setAvailableProducts] = useState<string[]>(DEFAULT_PRODUCTS);
-  const [customProductInput, setCustomProductInput] = useState('');
+  const [catalogProducts, setCatalogProducts] = useState<CatalogProduct[]>([]);
 
   const [selectedServices, setSelectedServices] = useState<string[]>([]);
   const [availableServices, setAvailableServices] = useState<string[]>(DEFAULT_SERVICES);
@@ -316,7 +329,20 @@ export default function ConfigurationPage() {
       }
 
       // 2. Fetch departments
-      const deptsRes = await apiClient<any[]>('/departments').catch(() => []);
+      const [deptsRes, productsRes] = await Promise.all([
+        apiClient<any[]>('/departments').catch(() => []),
+        apiClient<any>('/products').catch(() => []),
+      ]);
+      const productList: any[] = Array.isArray(productsRes) ? productsRes : productsRes?.items ?? productsRes?.data ?? [];
+      setCatalogProducts(
+        productList.map((p) => ({
+          id: p.id,
+          name: p.name,
+          modelNumber: p.modelNumber,
+          departmentId: p.departmentId ?? null,
+          departmentName: p.departmentName ?? p.department?.name ?? null,
+        })),
+      );
       if (deptsRes && Array.isArray(deptsRes)) {
         const enriched = deptsRes.map((d) => {
           return {
@@ -325,21 +351,10 @@ export default function ConfigurationPage() {
             code: d.code,
             description: d.description || '',
             status: (d.isActive !== undefined ? (d.isActive ? 'ACTIVE' : 'INACTIVE') : (d.status || 'ACTIVE')) as 'ACTIVE' | 'INACTIVE',
-            skills: d.skills || [
-              'Gearbox Repair',
-              'Motor Repair',
-              'Electrical Maintenance',
-              'Preventive Maintenance',
-            ],
-            products: d.products || ['Gearbox', 'Motor', 'Conveyor'],
-            services: d.services || ['Installation', 'Repair', 'Maintenance'],
-            issueTypes: d.issueTypes || [
-              'Machine Breakdown',
-              'Gearbox Problem',
-              'Motor Failure',
-              'Installation Request',
-              'Preventive Maintenance',
-            ],
+            skills: d.skills ?? [],
+            products: d.productIds ?? [],
+            services: d.services ?? [],
+            issueTypes: d.issueTypes ?? [],
             headUser: d.headUser || null,
             memberCount: d.memberCount || 0,
             productCount: d.productCount || 0,
@@ -347,33 +362,7 @@ export default function ConfigurationPage() {
           };
         });
 
-        if (enriched.length === 0) {
-          setDepartments([
-            {
-              id: 'dept-demo-1',
-              name: 'Maintenance Department',
-              code: 'MAINT',
-              description: 'Responsible for electro-mechanical equipment repairs, motor overhauls, and preventive maintenance.',
-              status: 'ACTIVE',
-              skills: ['Gearbox Repair', 'Motor Repair', 'Electrical Maintenance', 'Preventive Maintenance'],
-              products: ['Gearbox', 'Motor', 'Conveyor'],
-              services: ['Installation', 'Repair', 'Maintenance'],
-              issueTypes: [
-                'Machine Breakdown',
-                'Gearbox Problem',
-                'Motor Failure',
-                'Installation Request',
-                'Preventive Maintenance',
-              ],
-              headUser: null,
-              memberCount: 2,
-              productCount: 3,
-              createdAt: new Date().toISOString(),
-            },
-          ]);
-        } else {
-          setDepartments(enriched);
-        }
+        setDepartments(enriched);
       }
 
       // 3. Fetch Invitations and team members
@@ -542,14 +531,14 @@ export default function ConfigurationPage() {
     setDeptName('');
     setDeptCode('');
     setDeptDescription('');
+    // Suggestions are listed, but a new department starts with nothing selected
     setAvailableSkills([...DEFAULT_SKILLS]);
-    setSelectedSkills([...DEFAULT_SKILLS.slice(0, 4)]);
-    setAvailableProducts([...DEFAULT_PRODUCTS]);
-    setSelectedProducts([...DEFAULT_PRODUCTS.slice(0, 3)]);
+    setSelectedSkills([]);
+    setSelectedProducts([]);
     setAvailableServices([...DEFAULT_SERVICES]);
-    setSelectedServices([...DEFAULT_SERVICES.slice(0, 3)]);
+    setSelectedServices([]);
     setAvailableIssueTypes([...DEFAULT_ISSUE_TYPES]);
-    setSelectedIssueTypes([...DEFAULT_ISSUE_TYPES.slice(0, 5)]);
+    setSelectedIssueTypes([]);
     setIsDeptModalOpen(true);
   };
 
@@ -567,11 +556,6 @@ export default function ConfigurationPage() {
         ? Array.from(new Set([...DEFAULT_SKILLS, ...dept.skills]))
         : [...DEFAULT_SKILLS]
     );
-    setAvailableProducts(
-      dept.products && dept.products.length > 0
-        ? Array.from(new Set([...DEFAULT_PRODUCTS, ...dept.products]))
-        : [...DEFAULT_PRODUCTS]
-    );
     setAvailableServices(
       dept.services && dept.services.length > 0
         ? Array.from(new Set([...DEFAULT_SERVICES, ...dept.services]))
@@ -584,6 +568,14 @@ export default function ConfigurationPage() {
     );
     setIsDeptModalOpen(true);
   };
+
+  /** Skills, services, issue types and products as the API stores them. */
+  const deptLists = () => ({
+    skills: selectedSkills,
+    services: selectedServices,
+    issueTypes: selectedIssueTypes,
+    productIds: selectedProducts,
+  });
 
   const handleSaveDepartment = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -602,7 +594,7 @@ export default function ConfigurationPage() {
             name: deptName.trim(),
             code: deptCode.trim().toUpperCase(),
             description: deptDescription.trim() || undefined,
-            isActive: true,
+            ...deptLists(),
           }),
         });
       } else if (!editingDeptId) {
@@ -613,6 +605,7 @@ export default function ConfigurationPage() {
             code: deptCode.trim().toUpperCase(),
             description: deptDescription.trim() || undefined,
             isActive: true,
+            ...deptLists(),
           }),
         });
         if (res?.id) {
@@ -629,13 +622,16 @@ export default function ConfigurationPage() {
                   name: deptName.trim(),
                   code: deptCode.trim().toUpperCase(),
                   description: deptDescription.trim(),
-                  status: 'ACTIVE',
                   skills: selectedSkills,
                   products: selectedProducts,
                   services: selectedServices,
                   issueTypes: selectedIssueTypes,
+                  productCount: selectedProducts.length,
                 }
-              : d
+              : d.products.some((id) => selectedProducts.includes(id))
+                ? // A product belongs to one department: it left the one it was in
+                  { ...d, products: d.products.filter((id) => !selectedProducts.includes(id)), productCount: d.products.filter((id) => !selectedProducts.includes(id)).length }
+                : d
           );
         } else {
           const newDept: DepartmentData = {
@@ -653,9 +649,26 @@ export default function ConfigurationPage() {
             productCount: selectedProducts.length,
             createdAt: new Date().toISOString(),
           };
-          return [...prev, newDept];
+          const others = prev.map((d) =>
+            d.products.some((id) => selectedProducts.includes(id))
+              ? { ...d, products: d.products.filter((id) => !selectedProducts.includes(id)), productCount: d.products.filter((id) => !selectedProducts.includes(id)).length }
+              : d,
+          );
+          return [...others, newDept];
         }
       });
+      // Products moved here now show this department in the picker
+      const ownerId = savedId;
+      const ownerName = deptName.trim();
+      setCatalogProducts((prev) =>
+        prev.map((p) =>
+          selectedProducts.includes(p.id)
+            ? { ...p, departmentId: ownerId, departmentName: ownerName }
+            : p.departmentId === ownerId
+              ? { ...p, departmentId: null, departmentName: null }
+              : p,
+        ),
+      );
 
       setFeedback({
         type: 'success',
@@ -704,10 +717,16 @@ export default function ConfigurationPage() {
     setAvailableList: React.Dispatch<React.SetStateAction<string[]>>,
     setSelectedList: React.Dispatch<React.SetStateAction<string[]>>
   ) => {
-    const trimmed = input.trim();
-    if (!trimmed) return;
-    setAvailableList((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
-    setSelectedList((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    // "PLC, VFD, Wiring" adds three at once (commas, semicolons or new lines separate them)
+    const items = splitItems(input);
+    if (items.length === 0) return;
+    const merge = (prev: string[]) => {
+      const seen = new Set(prev.map((x) => x.toLowerCase()));
+      const added = items.filter((x) => !seen.has(x.toLowerCase()));
+      return added.length ? [...prev, ...added] : prev;
+    };
+    setAvailableList(merge);
+    setSelectedList(merge);
     setInput('');
   };
 
@@ -1617,7 +1636,7 @@ export default function ConfigurationPage() {
                                 {dept.products && dept.products.length > 0 ? (
                                   dept.products.map((p) => (
                                     <span key={p} className="text-[10px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded border border-blue-100">
-                                      {p}
+                                      {catalogProducts.find((c) => c.id === p)?.name ?? 'Product'}
                                     </span>
                                   ))
                                 ) : (
@@ -2101,7 +2120,7 @@ export default function ConfigurationPage() {
                     addCustomItem(customSkillInput, setCustomSkillInput, setAvailableSkills, setSelectedSkills);
                   }
                 }}
-                placeholder="+ Add custom skill tag..."
+                placeholder="+ Add skills, comma separated (e.g. PLC, VFD, Wiring)"
                 className="flex-1 text-xs rounded-lg border border-slate-200 p-2 bg-white focus:outline-none focus:ring-2 focus:ring-orange-500"
               />
               <Button
@@ -2118,7 +2137,7 @@ export default function ConfigurationPage() {
             </div>
           </div>
 
-          {/* 2. Products Handled */}
+          {/* 2. Products Handled: the company's products from the Products page */}
           <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 space-y-2.5">
             <div className="text-xs font-bold text-slate-800 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
@@ -2129,98 +2148,72 @@ export default function ConfigurationPage() {
                 <span className="text-[11px] text-slate-500 font-normal">
                   {selectedProducts.length} selected
                 </span>
-                {availableProducts.length > 0 && (
+                {selectedProducts.length > 0 && (
                   <>
                     <span className="text-slate-300">&bull;</span>
                     <button
                       type="button"
-                      onClick={() => clearList(setAvailableProducts, setSelectedProducts)}
+                      onClick={() => setSelectedProducts([])}
                       className="text-[11px] text-red-600 hover:text-red-700 font-semibold hover:underline"
                     >
-                      Clear List
+                      Clear
                     </button>
                   </>
                 )}
-                <span className="text-slate-300">&bull;</span>
-                <button
-                  type="button"
-                  onClick={() => resetListDefaults(DEFAULT_PRODUCTS, setAvailableProducts, setSelectedProducts)}
-                  className="text-[11px] text-blue-600 hover:text-blue-700 font-semibold hover:underline"
-                >
-                  Reset Defaults
-                </button>
               </div>
             </div>
 
-            {availableProducts.length === 0 ? (
-              <div className="p-3 rounded-lg border border-dashed border-slate-300 text-center text-xs text-slate-400 bg-white">
-                No products in list. Type below and click Add to create your custom products.
+            {catalogProducts.length === 0 ? (
+              <div className="p-3 rounded-lg border border-dashed border-slate-300 text-center text-xs text-slate-500 bg-white">
+                No products yet. Add them on the{' '}
+                <Link href="/dashboard/products" className="text-blue-600 font-semibold hover:underline">
+                  Products
+                </Link>{' '}
+                page, then pick them here.
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
-                {availableProducts.map((prod) => {
-                  const isChecked = selectedProducts.includes(prod);
+                {catalogProducts.map((prod) => {
+                  const isChecked = selectedProducts.includes(prod.id);
+                  // A product belongs to one department: picking it here moves it from the other one
+                  const elsewhere =
+                    prod.departmentId && prod.departmentId !== editingDeptId ? prod.departmentName : null;
                   return (
-                    <div
-                      key={prod}
-                      className={`flex items-center justify-between p-2 rounded-lg text-xs border transition-colors ${
+                    <label
+                      key={prod.id}
+                      className={`flex items-center gap-2 p-2 rounded-lg text-xs border cursor-pointer transition-colors ${
                         isChecked
                           ? 'bg-blue-50/80 border-blue-200 text-blue-950 font-semibold'
                           : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100/60'
                       }`}
                     >
-                      <label className="flex items-center gap-2 cursor-pointer flex-1 mr-2 overflow-hidden">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => toggleItem(setSelectedProducts, prod)}
-                          className="rounded text-blue-600 focus:ring-blue-500 shrink-0"
-                        />
-                        <span className="truncate">{prod}</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeItemFromList(prod, setAvailableProducts, setSelectedProducts);
-                        }}
-                        title={`Remove "${prod}" from list`}
-                        className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded transition-colors shrink-0"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => toggleItem(setSelectedProducts, prod.id)}
+                        className="rounded text-blue-600 focus:ring-blue-500 shrink-0"
+                      />
+                      <span className="truncate flex-1">{prod.name}</span>
+                      {elsewhere && (
+                        <span
+                          className="text-[10px] text-amber-700 shrink-0"
+                          title={isChecked ? `Will move from ${elsewhere} to this department` : `Now in ${elsewhere}`}
+                        >
+                          {isChecked ? `moves from ${elsewhere}` : `in ${elsewhere}`}
+                        </span>
+                      )}
+                    </label>
                   );
                 })}
               </div>
             )}
-
-            <div className="flex items-center gap-2 pt-1">
-              <input
-                type="text"
-                value={customProductInput}
-                onChange={(e) => setCustomProductInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    addCustomItem(customProductInput, setCustomProductInput, setAvailableProducts, setSelectedProducts);
-                  }
-                }}
-                placeholder="+ Add custom product..."
-                className="flex-1 text-xs rounded-lg border border-slate-200 p-2 bg-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  addCustomItem(customProductInput, setCustomProductInput, setAvailableProducts, setSelectedProducts)
-                }
-                className="text-xs font-bold"
-              >
-                Add
-              </Button>
-            </div>
+            <p className="text-[11px] text-slate-500">
+              New products are added on the{' '}
+              <Link href="/dashboard/products" className="text-blue-600 hover:underline">
+                Products
+              </Link>{' '}
+              page (they need a model number and category).
+            </p>
           </div>
 
           {/* 3. Services Handled */}
@@ -2311,7 +2304,7 @@ export default function ConfigurationPage() {
                     addCustomItem(customServiceInput, setCustomServiceInput, setAvailableServices, setSelectedServices);
                   }
                 }}
-                placeholder="+ Add custom service..."
+                placeholder="+ Add services, comma separated"
                 className="flex-1 text-xs rounded-lg border border-slate-200 p-2 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
               />
               <Button
@@ -2416,7 +2409,7 @@ export default function ConfigurationPage() {
                     addCustomItem(customIssueTypeInput, setCustomIssueTypeInput, setAvailableIssueTypes, setSelectedIssueTypes);
                   }
                 }}
-                placeholder="+ Add custom issue type..."
+                placeholder="+ Add issue types, comma separated"
                 className="flex-1 text-xs rounded-lg border border-slate-200 p-2 bg-white focus:outline-none focus:ring-2 focus:ring-purple-500"
               />
               <Button
