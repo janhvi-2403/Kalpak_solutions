@@ -169,11 +169,14 @@ export class EntitlementsService {
    * `used` is how many the company has now (or this month, for tickets).
    */
   async requireWithinLimit(tenantId: string, key: LimitKey, used: number | (() => Promise<number>)): Promise<void> {
-    const max = (await this.get(tenantId)).limits[key];
+    const { limits, plan } = await this.get(tenantId);
+    const max = limits[key];
     if (max === null) return;
     const count = typeof used === 'function' ? await used() : used;
     if (count >= max) {
-      throw new ForbiddenException(`${LIMIT_TEXT[key](max)} Upgrade under Subscription to add more.`);
+      // Enterprise has no plan above it: larger teams are arranged with Kalpak directly
+      const next = plan === 'ENTERPRISE' ? 'Contact Kalpak support to add more.' : 'Upgrade under Subscription to add more.';
+      throw new ForbiddenException(`${LIMIT_TEXT[key](max)} ${next}`);
     }
   }
 

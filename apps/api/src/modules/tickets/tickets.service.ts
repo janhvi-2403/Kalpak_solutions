@@ -246,6 +246,7 @@ export class TicketsService {
         where: { id: dto.departmentId, tenantId, deletedAt: null },
       });
       if (!dept) throw new NotFoundException(`Department not found`);
+      if (dept.isActive === false) throw new BadRequestException(`The ${dept.name} department is switched off. Pick an active department.`);
     }
 
     let assetProductId: string | null = null;

@@ -27,8 +27,10 @@ export const FEATURES = {
   whatsappNotifications: { label: 'WhatsApp notifications', minPlan: 'ENTERPRISE' },
   advancedReports: { label: 'Advanced reports', minPlan: 'PROFESSIONAL' },
   customSla: { label: 'Custom deadlines and escalation rules', minPlan: 'ENTERPRISE' },
-  bulkImportExport: { label: 'Bulk import and export', minPlan: 'PROFESSIONAL' },
-  chatbot: { label: 'Customer chatbot', minPlan: 'PROFESSIONAL' },
+  bulkImport: { label: 'Bulk import of customers', minPlan: 'STARTER' },
+  // Key kept from when import and export were one switch, so saved per-company settings still apply
+  bulkImportExport: { label: 'Bulk export', minPlan: 'PROFESSIONAL' },
+  chatbot: { label: 'Customer chatbot (answers from your FAQ)', minPlan: 'STARTER' },
   aiChatbot: { label: 'AI answers in the chatbot', minPlan: 'PROFESSIONAL' },
   aiRouting: { label: 'AI ticket routing (Indian languages, unclear tickets)', minPlan: 'PROFESSIONAL' },
 } satisfies Record<string, FeatureInfo>;

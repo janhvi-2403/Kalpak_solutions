@@ -217,7 +217,7 @@ export default function TicketsPage() {
   const fetchLookupData = useCallback(async () => {
     try {
       const [depts, custs, assts] = await Promise.all([
-        apiClient<Department[]>('/departments').catch(() => []),
+        apiClient<Department[]>('/departments?status=ACTIVE').catch(() => []),
         apiClient<Customer[]>('/customers').catch(() => []),
         apiClient<Asset[]>('/assets').catch(() => []),
       ]);

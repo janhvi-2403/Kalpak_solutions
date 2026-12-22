@@ -12,6 +12,7 @@ export type FeatureKey =
   | 'whatsappNotifications'
   | 'advancedReports'
   | 'customSla'
+  | 'bulkImport'
   | 'bulkImportExport'
   | 'chatbot'
   | 'aiChatbot'

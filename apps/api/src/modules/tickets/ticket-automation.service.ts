@@ -34,6 +34,8 @@ interface PolicyView extends SlaPolicy, EscalationSettings {
   assignmentStrategy: string;
   acceptTimeoutMinutes: number;
   autoCloseResolvedDays: number;
+  /** Plan without head/admin escalation (Starter): an overdue ticket also e-mails the admins once */
+  basicOverdueAlert: boolean;
 }
 
 export interface AutomationSummary {
@@ -235,6 +237,7 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
       // Paused companies (trial or plan ended without payment): no reminders or escalations.
       if (this.entitlements && (await this.entitlements.get(tenant.id).catch(() => null))?.access === 'BLOCKED') continue;
       summary.companies++;
+      const planEscalates = await this.planAllows(tenant.id, 'ticketAgingAlerts');
       const policy: PolicyView = {
         assignmentStrategy: await this.assignmentService.effectiveStrategy(tenant.id, tenant.policy?.assignmentStrategy),
         acceptTimeoutMinutes: tenant.policy?.acceptTimeoutMinutes ?? 120,
@@ -244,7 +247,8 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
         slaHoursMedium: tenant.policy?.slaHoursMedium,
         slaHoursLow: tenant.policy?.slaHoursLow,
         // Head/admin escalation is a plan feature; without it only the assignee is reminded
-        escalationEnabled: (tenant.policy?.escalationEnabled ?? true) && (await this.planAllows(tenant.id, 'ticketAgingAlerts')),
+        escalationEnabled: (tenant.policy?.escalationEnabled ?? true) && planEscalates,
+        basicOverdueAlert: !planEscalates,
         escalateHeadAfterHours: tenant.policy?.escalateHeadAfterHours ?? null,
         escalateAdminsAfterHours: tenant.policy?.escalateAdminsAfterHours ?? null,
       };
@@ -388,7 +392,7 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
     // Escalation steps scale with each priority's deadline (Critical within hours, Low in days)
     for (const priority of PRIORITIES) {
       const delays = escalationDelaysMs(slaHoursFor(policy, priority), policy);
-      await this.escalatePriority(tenantId, priority, delays, now, alerts, staff, summary);
+      await this.escalatePriority(tenantId, priority, delays, now, alerts, staff, summary, policy.basicOverdueAlert);
     }
   }
 
@@ -400,6 +404,7 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
     alerts: AlertBatch,
     staff: StaffDirectory,
     summary: AutomationSummary,
+    basicOverdueAlert = false,
   ) {
     const headCutoff = new Date(now.getTime() - delays.head);
     const adminCutoff = new Date(now.getTime() - delays.admins);
@@ -459,6 +464,8 @@ export class TicketAutomationService implements OnModuleInit, OnModuleDestroy {
       let recipients: string[];
       if (target === 1) {
         recipients = t.assignedToUserId ? [t.assignedToUserId] : await staff.headOrAdmins(t.departmentId, []);
+        // Starter has no escalation steps, so the admins hear about every overdue ticket once, here
+        if (basicOverdueAlert) recipients = [...new Set([...recipients, ...(await staff.admins())])];
       } else if (target === 2) {
         recipients = await staff.headOrAdmins(t.departmentId, t.assignedToUserId ? [t.assignedToUserId] : []);
       } else {
@@ -547,9 +554,11 @@ class StaffDirectory {
       if (!this.heads.has(departmentId)) {
         const dept = await this.prisma.department.findFirst({
           where: { id: departmentId, tenantId: this.tenantId, deletedAt: null },
-          select: { headUserId: true },
+          select: { headUserId: true, headUser: { select: { isActive: true, deletedAt: true } } },
         });
-        this.heads.set(departmentId, dept?.headUserId ?? null);
+        // A head who was switched off or removed cannot act: their alerts go to the admins
+        const headActive = !dept?.headUser || (dept.headUser.isActive !== false && !dept.headUser.deletedAt);
+        this.heads.set(departmentId, headActive ? (dept?.headUserId ?? null) : null);
       }
       const head = this.heads.get(departmentId);
       if (head && !exclude.includes(head)) return [head];

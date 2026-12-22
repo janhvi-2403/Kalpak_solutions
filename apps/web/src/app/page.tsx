@@ -788,8 +788,8 @@ export default function HomePage() {
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
                           {billingCycle === 'annual'
-                            ? `Billed annually (${formatPriceINR(plan.annualTotalPrice)}/yr)`
-                            : 'Billed monthly'}
+                            ? `Billed annually (${formatPriceINR(plan.annualTotalPrice)}/yr) + 18% GST`
+                            : 'Billed monthly + 18% GST'}
                           {plan.isFreeTrialAllowed ? ` • ${plan.trialDays}-Day Free Trial` : ''}
                         </p>
                       </div>

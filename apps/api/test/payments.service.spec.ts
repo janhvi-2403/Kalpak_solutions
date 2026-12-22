@@ -440,7 +440,7 @@ describe('PaymentsService - Real Razorpay Production Integration', () => {
     expect(prismaMock.subscription.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ tenantId: 'tenant-100', status: 'ACTIVE' }), data: { status: 'EXPIRED' } }),
     );
-    expect(prismaMock.tenantPolicy.upsert).toHaveBeenCalledWith(expect.objectContaining({ update: expect.objectContaining({ maxUsersQuota: 9999 }) }));
+    expect(prismaMock.tenantPolicy.upsert).toHaveBeenCalledWith(expect.objectContaining({ update: expect.objectContaining({ maxUsersQuota: 75 }) }));
     expect(entitlements.invalidate).toHaveBeenCalledWith('tenant-100');
   });
 

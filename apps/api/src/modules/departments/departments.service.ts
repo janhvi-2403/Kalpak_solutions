@@ -3,6 +3,7 @@ import {
   Injectable,
   NotFoundException,
   ConflictException,
+  BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
@@ -12,7 +13,7 @@ import {
   UpdateDepartmentDto,
   DepartmentQueryDto,
 } from './dto/department.dto';
-import { AuditEventType } from '@kalpak/types';
+import { AuditEventType, SystemRole } from '@kalpak/types';
 import { Prisma } from '@prisma/client';
 
 /** Trimmed, lower-case, de-duplicated routing keywords (max 50). */
@@ -25,6 +26,19 @@ function cleanKeywords(list: string[] | undefined): string[] {
   return [...seen].slice(0, 50);
 }
 
+/** Staff roles that may head a department or be its contact person (never a customer). */
+const STAFF_ROLES = [SystemRole.CLIENT_ADMIN, SystemRole.DEPARTMENT_ADMIN, SystemRole.SUPPORT_EMPLOYEE];
+
+/** Tickets still being worked on: a department holding any of these cannot be closed down. */
+const OPEN_TICKET_STATUSES = ['OPEN', 'ASSIGNED', 'IN_PROGRESS', 'AWAITING_CUSTOMER'] as const;
+
+/** Code given to a deleted department so its old code is free again (fits the 50-character column). */
+function deletedCode(code: string, id: string): string {
+  return `${code.slice(0, 36)}~DEL-${id.slice(0, 8)}`;
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 @Injectable()
 export class DepartmentsService {
   constructor(
@@ -32,6 +46,59 @@ export class DepartmentsService {
     private readonly auditService: AuditService,
     @Optional() private readonly entitlements?: EntitlementsService,
   ) {}
+
+  /** Head and contact person must be active staff of this company: a customer would see internal alerts. */
+  private async assertStaff(tenantId: string, userId: string | null | undefined, field: string) {
+    if (!userId) return;
+    const member = await this.prisma.tenantMembership.findFirst({
+      where: { tenantId, userId, role: { name: { in: STAFF_ROLES } }, user: { isActive: true, deletedAt: null } },
+      select: { id: true },
+    });
+    if (!member) throw new BadRequestException(`${field} must be an active staff member of your company.`);
+  }
+
+  /** Active departments count against the plan; checked when one is added or switched back on. */
+  private async requireDepartmentSlot(tenantId: string) {
+    await this.entitlements?.requireWithinLimit(tenantId, 'maxDepartments', () =>
+      this.prisma.department.count({ where: { tenantId, deletedAt: null, isActive: true } }),
+    );
+  }
+
+  /**
+   * A deleted department keeps its row (history), and the database keeps codes unique per company
+   * including deleted rows. Rename a deleted holder of the code so the code can be used again.
+   */
+  private async releaseCodeFromDeleted(tenantId: string, code: string) {
+    const holders = await this.prisma.department.findMany({
+      where: { tenantId, code, deletedAt: { not: null } },
+      select: { id: true },
+    });
+    for (const h of holders) {
+      await this.prisma.department.update({ where: { id: h.id }, data: { code: deletedCode(code, h.id) } });
+    }
+  }
+
+  /** Open tickets and active staff still in a department, for the close-down checks. */
+  private async workLeftIn(tenantId: string, departmentId: string) {
+    const [openTickets, staff] = await Promise.all([
+      this.prisma.serviceTicket.count({
+        where: { tenantId, departmentId, deletedAt: null, status: { in: [...OPEN_TICKET_STATUSES] as any } },
+      }),
+      this.prisma.employeeProfile.count({
+        where: { tenantId, departmentId, user: { isActive: true, deletedAt: null } },
+      }),
+    ]);
+    return { openTickets, staff };
+  }
+
+  private async assertCanDeactivate(tenantId: string, departmentId: string, name: string) {
+    const { openTickets } = await this.workLeftIn(tenantId, departmentId);
+    if (openTickets > 0) {
+      throw new BadRequestException(
+        `'${name}' still has ${plural(openTickets, 'open ticket')}. Move or close them before switching the department off.`,
+      );
+    }
+  }
 
   async listDepartments(tenantId: string, query?: DepartmentQueryDto) {
     const where: Prisma.DepartmentWhereInput = {
@@ -370,9 +437,10 @@ export class DepartmentsService {
       throw new ConflictException(`Department code '${dto.code}' is already registered`);
     }
 
-    await this.entitlements?.requireWithinLimit(tenantId, 'maxDepartments', () =>
-      this.prisma.department.count({ where: { tenantId, deletedAt: null } }),
-    );
+    await this.assertStaff(tenantId, dto.headUserId, 'Department head');
+    await this.assertStaff(tenantId, dto.pocUserId, 'Contact person');
+    if (dto.isActive !== false) await this.requireDepartmentSlot(tenantId);
+    await this.releaseCodeFromDeleted(tenantId, dto.code.trim().toUpperCase());
 
     const department = await this.prisma.department.create({
       data: {
@@ -451,7 +519,13 @@ export class DepartmentsService {
       if (duplicate) {
         throw new ConflictException(`Department code '${dto.code}' is already in use`);
       }
+      await this.releaseCodeFromDeleted(tenantId, dto.code.trim().toUpperCase());
     }
+
+    if (dto.headUserId) await this.assertStaff(tenantId, dto.headUserId, 'Department head');
+    if (dto.pocUserId) await this.assertStaff(tenantId, dto.pocUserId, 'Contact person');
+    if (dto.isActive === true && !existing.isActive) await this.requireDepartmentSlot(tenantId);
+    if (dto.isActive === false && existing.isActive) await this.assertCanDeactivate(tenantId, departmentId, existing.name);
 
     const updated = await this.prisma.department.update({
       where: { id: departmentId },
@@ -516,6 +590,8 @@ export class DepartmentsService {
     if (!existing) {
       throw new NotFoundException('Department not found');
     }
+    if (isActive && !existing.isActive) await this.requireDepartmentSlot(tenantId);
+    if (!isActive && existing.isActive) await this.assertCanDeactivate(tenantId, departmentId, existing.name);
 
     const updated = await this.prisma.department.update({
       where: { id: departmentId },
@@ -555,9 +631,18 @@ export class DepartmentsService {
       throw new NotFoundException('Department not found');
     }
 
+    const { openTickets, staff } = await this.workLeftIn(tenantId, departmentId);
+    if (openTickets > 0 || staff > 0) {
+      const left = [openTickets > 0 ? plural(openTickets, 'open ticket') : '', staff > 0 ? plural(staff, 'staff member') : '']
+        .filter(Boolean)
+        .join(' and ');
+      throw new BadRequestException(`'${existing.name}' still has ${left}. Move them to another department before deleting it.`);
+    }
+
+    // Free the code at once, so a new department can use it
     await this.prisma.department.update({
       where: { id: departmentId },
-      data: { deletedAt: new Date() },
+      data: { deletedAt: new Date(), code: deletedCode(existing.code, existing.id) },
     });
 
     await this.auditService.record({
@@ -577,6 +662,7 @@ export class DepartmentsService {
     const memberships = await this.prisma.tenantMembership.findMany({
       where: {
         tenantId,
+        role: { name: { in: STAFF_ROLES } },
         user: {
           deletedAt: null,
           isActive: true,

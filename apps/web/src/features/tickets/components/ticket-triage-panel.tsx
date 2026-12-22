@@ -24,7 +24,7 @@ export function TicketTriagePanel({ ticketId, departmentId, category, disabled, 
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
-    apiClient<{ id: string; name: string }[]>('/departments')
+    apiClient<{ id: string; name: string }[]>('/departments?status=ACTIVE')
       .then((d) => setDepartments(Array.isArray(d) ? d : []))
       .catch(() => setDepartments([]));
   }, []);

@@ -34,6 +34,11 @@ export interface AutoAssignResult {
  * Owns every change of a ticket's assignee: automatic assignment, manual (re)assignment by a
  * department head or admin, and employees taking tickets from their department queue.
  */
+/** Whether a department head can still act on an alert: false only when switched off or removed. */
+function isActiveUser(u: { isActive: boolean; deletedAt: Date | null } | null | undefined): boolean {
+  return !u || (u.isActive !== false && !u.deletedAt);
+}
+
 @Injectable()
 export class TicketAssignmentService {
   private readonly logger = new Logger(TicketAssignmentService.name);
@@ -184,10 +189,13 @@ export class TicketAssignmentService {
     try {
       const [ticket, dept, tech] = await Promise.all([
         this.prisma.serviceTicket.findFirst({ where: { id: ticketId, tenantId }, select: { ticketNumber: true, title: true } }),
-        this.prisma.department.findFirst({ where: { id: departmentId, tenantId }, select: { headUserId: true } }),
+        this.prisma.department.findFirst({
+          where: { id: departmentId, tenantId },
+          select: { headUserId: true, headUser: { select: { isActive: true, deletedAt: true } } },
+        }),
         this.prisma.user.findUnique({ where: { id: assigneeId }, select: { fullName: true } }),
       ]);
-      if (!ticket || !dept?.headUserId || dept.headUserId === assigneeId) return;
+      if (!ticket || !dept?.headUserId || !isActiveUser(dept.headUser) || dept.headUserId === assigneeId) return;
       await this.notificationsService.createNotification({
         tenantId,
         userId: dept.headUserId,
@@ -846,10 +854,11 @@ export class TicketAssignmentService {
         where: { id: ticketId, tenantId, deletedAt: null },
         select: { departmentId: true, assignedToUserId: true, status: true, routingMethod: true, title: true, description: true },
       }),
-      this.prisma.department.findFirst({ where: { id: departmentId, tenantId, deletedAt: null }, select: { id: true, name: true } }),
+      this.prisma.department.findFirst({ where: { id: departmentId, tenantId, deletedAt: null }, select: { id: true, name: true, isActive: true } }),
     ]);
     if (!ticket) throw new NotFoundException('Ticket not found');
     if (!dept) throw new NotFoundException('Department not found in this organization');
+    if (dept.isActive === false) throw new BadRequestException(`The ${dept.name} department is switched off. Pick an active department.`);
     if (FINAL_STATUSES.includes(ticket.status)) throw new BadRequestException(`Cannot move a ${ticket.status} ticket`);
     if (ticket.departmentId === departmentId) return { moved: false, requeued: false };
 
@@ -960,9 +969,13 @@ ${ticket.description ?? ''}`.slice(0, 1200),
     try {
       const [ticket, dept] = await Promise.all([
         this.prisma.serviceTicket.findFirst({ where: { id: ticketId, tenantId }, select: { ticketNumber: true, title: true } }),
-        this.prisma.department.findFirst({ where: { id: departmentId, tenantId }, select: { name: true, headUserId: true } }),
+        this.prisma.department.findFirst({
+          where: { id: departmentId, tenantId },
+          select: { name: true, headUserId: true, headUser: { select: { isActive: true, deletedAt: true } } },
+        }),
       ]);
-      if (!ticket || !dept?.headUserId) {
+      // No head, or the head was switched off or removed: the admins pick it up instead
+      if (!ticket || !dept?.headUserId || !isActiveUser(dept.headUser)) {
         await this.notifyAdminsUnrouted(tenantId, ticketId);
         return;
       }

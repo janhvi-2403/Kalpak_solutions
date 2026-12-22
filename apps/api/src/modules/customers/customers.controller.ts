@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth, ApiQuery } from '@nestjs/swagger';
 import { CustomersService } from './customers.service';
+import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import {
   CreateCustomerDto,
   UpdateCustomerDto,
@@ -35,7 +36,10 @@ import { RequirePermissions } from '../../core/rbac/require-permissions.decorato
 @Controller('customers')
 @UseGuards(TenantGuard, PermissionsGuard)
 export class CustomersController {
-  constructor(private readonly customersService: CustomersService) {}
+  constructor(
+    private readonly customersService: CustomersService,
+    private readonly entitlements: EntitlementsService,
+  ) {}
 
   @Get()
   @RequirePermissions(PermissionCode.CUSTOMER_READ)
@@ -89,6 +93,7 @@ export class CustomersController {
   @RequirePermissions(PermissionCode.CUSTOMER_READ)
   @ApiOperation({ summary: 'Export customers dataset' })
   async exportCustomers(@CurrentTenant() tenantCtx: TenantContext) {
+    await this.entitlements.require(tenantCtx.tenantId, 'bulkImportExport');
     return this.customersService.exportCustomers(tenantCtx.tenantId);
   }
 
@@ -100,6 +105,7 @@ export class CustomersController {
     @CurrentUser() user: UserPrincipal,
     @Body() records: CreateCustomerDto[]
   ) {
+    await this.entitlements.require(tenantCtx.tenantId, 'bulkImport');
     return this.customersService.importCustomers(tenantCtx.tenantId, user.id, records);
   }
 

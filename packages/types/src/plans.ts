@@ -20,8 +20,9 @@ export const PLAN_FEATURE_LABELS: Record<string, string> = {
   employeeOnBehalf: 'Employees raise tickets for customers',
   ticketAgingAlerts: 'Overdue escalation to heads and admins',
   advancedReports: 'Advanced reports',
-  bulkImportExport: 'Bulk import and export',
-  chatbot: 'Customer chatbot',
+  bulkImport: 'Bulk import of customers',
+  bulkImportExport: 'Bulk export',
+  chatbot: 'Customer chatbot (answers from your FAQ)',
   aiChatbot: 'AI answers in the chatbot',
   aiRouting: 'AI ticket routing (Indian languages, unclear tickets)',
   whatsappNotifications: 'WhatsApp notifications',
@@ -33,14 +34,17 @@ const features = (on: string[]): PlanFeatures => {
   return Object.fromEntries(Object.keys(PLAN_FEATURE_LABELS).map((k) => [k, always.includes(k) || on.includes(k)])) as PlanFeatures;
 };
 
+/** In Starter and every plan above it. */
+const STARTER_FEATURES = ['bulkImport', 'chatbot'];
+
 const PROFESSIONAL_FEATURES = [
+  ...STARTER_FEATURES,
   'autoAssignment',
   'workloadBalancing',
   'employeeOnBehalf',
   'ticketAgingAlerts',
   'advancedReports',
   'bulkImportExport',
-  'chatbot',
   'aiChatbot',
   'aiRouting',
 ];
@@ -66,19 +70,21 @@ export const CANONICAL_PLANS: PlanDefinition[] = [
     displayOrder: 1,
     limits: {
       maxUsers: 5,
-      maxDepartments: 1,
+      maxDepartments: 2,
       maxTicketsMonthly: 'Unlimited',
       storageGb: 5,
       maxIntegrations: 0,
       aiCallsMonthly: 0,
     },
-    features: features([]),
+    features: features(STARTER_FEATURES),
     highlights: [
-      'Up to 5 staff members, 1 department',
+      'Up to 5 staff members, 2 departments',
+      'Unlimited customers and customer-portal users',
       'Unlimited tickets from the customer portal and e-mail',
       'Manual assignment by department heads',
-      'Customer, machine and product records',
-      'Deadline (SLA) tracking on every ticket',
+      'Customer, machine and product records, with bulk import',
+      'Deadline (SLA) tracking, with an e-mail to admins when a ticket is overdue',
+      'Customer chatbot answering from your FAQ',
       'E-mail and in-app notifications',
       'Basic dashboard and reports',
       'Two-factor login and audit log',
@@ -115,12 +121,12 @@ export const CANONICAL_PLANS: PlanDefinition[] = [
       'Everything in Starter',
       'Up to 25 staff members, 5 departments',
       'Automatic and Hybrid assignment (department, skill, workload)',
-      'Customer chatbot with AI answers',
+      'AI answers in the customer chatbot',
       'AI routing for unclear and Indian-language tickets',
       '1,000 AI calls a month included',
       'Overdue escalation to heads and admins',
       'Employees raise tickets for customers',
-      'Advanced reports, bulk import and export',
+      'Advanced reports and bulk export',
     ],
   },
   {
@@ -128,7 +134,7 @@ export const CANONICAL_PLANS: PlanDefinition[] = [
     code: 'ENTERPRISE',
     name: 'Enterprise',
     badge: 'Enterprise → Scale',
-    description: 'For larger service organisations: no staff or department limits, WhatsApp alerts and your own escalation rules.',
+    description: 'For larger service organisations: up to 75 staff, no department limit, WhatsApp alerts and your own escalation rules.',
     monthlyPrice: 14999,
     annualMonthlyPrice: 11999,
     annualTotalPrice: 143988,
@@ -142,7 +148,7 @@ export const CANONICAL_PLANS: PlanDefinition[] = [
     isRecommended: false,
     displayOrder: 3,
     limits: {
-      maxUsers: 'Unlimited',
+      maxUsers: 75,
       maxDepartments: 'Unlimited',
       maxTicketsMonthly: 'Unlimited',
       storageGb: 'Unlimited',
@@ -152,7 +158,7 @@ export const CANONICAL_PLANS: PlanDefinition[] = [
     features: features([...PROFESSIONAL_FEATURES, 'whatsappNotifications', 'customSla']),
     highlights: [
       'Everything in Professional',
-      'Unlimited staff members and departments',
+      'Up to 75 staff members, unlimited departments',
       'WhatsApp notifications',
       'Custom deadlines and escalation rules',
       '5,000 AI calls a month included',

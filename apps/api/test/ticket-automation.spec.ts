@@ -13,6 +13,8 @@ interface Data {
   overdue?: any[];
   resolved?: any[];
   claim?: number;
+  /** Features the plan has; omitted = no plan checks (everything allowed) */
+  plan?: Record<string, boolean>;
 }
 
 function build(d: Data = {}) {
@@ -34,7 +36,7 @@ function build(d: Data = {}) {
     },
     ticketTimeline: { create: jest.fn().mockResolvedValue({}) },
     tenantMembership: { findMany: jest.fn().mockResolvedValue([{ userId: 'admin1' }]) },
-    department: { findFirst: jest.fn().mockResolvedValue({ headUserId: 'head1' }) },
+    department: { findFirst: jest.fn().mockResolvedValue({ headUserId: 'head1', headUser: { isActive: true, deletedAt: null } }) },
   };
   const tickets: any = { updateStatus: jest.fn().mockResolvedValue({}) };
   const assignment: any = {
@@ -46,7 +48,13 @@ function build(d: Data = {}) {
     createNotification: jest.fn().mockResolvedValue({}),
     emailStaff: jest.fn().mockResolvedValue(undefined),
   };
-  const svc = new TicketAutomationService(prisma, tickets, assignment, notifications);
+  const entitlements: any = d.plan
+    ? {
+        get: jest.fn().mockResolvedValue({ access: 'FULL' }),
+        has: jest.fn().mockImplementation((_t: string, f: string) => Promise.resolve(d.plan![f] ?? true)),
+      }
+    : undefined;
+  const svc = new TicketAutomationService(prisma, tickets, assignment, notifications, entitlements);
   return { svc, prisma, tickets, assignment, notifications };
 }
 
@@ -162,6 +170,41 @@ describe('Ticket automation (Phase 4)', () => {
       expect(bellsFor(notifications, 'admin1')).toHaveLength(1);
       expect(bellsFor(notifications, 'rahul')).toHaveLength(0);
     });
+
+    it('Starter (no escalation in the plan): an overdue ticket alerts the assignee and the admins, and goes no further', async () => {
+      const { svc, notifications, prisma } = build({
+        plan: { ticketAgingAlerts: false },
+        overdue: [{ ...base, id: 'o4', ticketNumber: 'KAL-7', dueAt: ago(5 * DAY), escalationLevel: 0 }],
+      });
+      await svc.runOnce(NOW);
+      expect(prisma.serviceTicket.updateMany).toHaveBeenCalledWith({
+        where: expect.objectContaining({ id: 'o4', escalationLevel: 0 }),
+        data: { escalationLevel: 1, isOverdue: true },
+      });
+      expect(bellsFor(notifications, 'rahul')).toEqual(['KAL-7 is overdue']);
+      expect(bellsFor(notifications, 'admin1')).toEqual(['KAL-7 is overdue']);
+      expect(bellsFor(notifications, 'head1')).toHaveLength(0);
+    });
+
+    it('a department head who was switched off is skipped: the escalation goes to the admins', async () => {
+      const { svc, notifications, prisma } = build({
+        overdue: [{ ...base, id: 'o6', ticketNumber: 'KAL-9', dueAt: ago(DAY + HOUR), escalationLevel: 1 }],
+      });
+      prisma.department.findFirst.mockResolvedValue({ headUserId: 'head1', headUser: { isActive: false, deletedAt: null } });
+      await svc.runOnce(NOW);
+      expect(bellsFor(notifications, 'head1')).toHaveLength(0);
+      expect(bellsFor(notifications, 'admin1')).toEqual([expect.stringContaining('Escalation: KAL-9')]);
+    });
+
+    it('plans with escalation keep the level-1 alert for the assignee only', async () => {
+      const { svc, notifications } = build({
+        plan: { ticketAgingAlerts: true },
+        overdue: [{ ...base, id: 'o5', ticketNumber: 'KAL-8', dueAt: ago(2 * HOUR), escalationLevel: 0 }],
+      });
+      await svc.runOnce(NOW);
+      expect(bellsFor(notifications, 'rahul')).toEqual(['KAL-8 is overdue']);
+      expect(bellsFor(notifications, 'admin1')).toHaveLength(0);
+    });
   });
 
   it('critical tickets escalate to the head within hours, not a day', async () => {
@@ -222,7 +265,7 @@ describe('TicketAssignmentService.reassignAfterAcceptTimeout', () => {
         groupBy: jest.fn().mockResolvedValue([]),
       },
       tenantPolicy: { findUnique: jest.fn().mockResolvedValue({ assignmentStrategy: strategy, maxOpenTicketsPerAgent: 10 }) },
-      department: { findFirst: jest.fn().mockResolvedValue({ headUserId: 'head1' }) },
+      department: { findFirst: jest.fn().mockResolvedValue({ headUserId: 'head1', headUser: { isActive: true, deletedAt: null } }) },
       employeeProfile: { findMany: jest.fn().mockResolvedValue(profiles) },
     };
     const notifications: any = { createNotification: jest.fn().mockResolvedValue({}) };

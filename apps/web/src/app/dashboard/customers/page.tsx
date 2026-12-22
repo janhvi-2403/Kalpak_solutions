@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { apiClient } from '@/lib/api-client';
+import { useEntitlements, UpgradeBadge } from '@/lib/entitlements';
 import {
   Users,
   Plus,
@@ -122,6 +123,7 @@ export default function CustomersPage() {
   });
 
   const [showImportModal, setShowImportModal] = useState(false);
+  const { can, planFor } = useEntitlements();
   const [importText, setImportText] = useState('');
   const [importing, setImporting] = useState(false);
 
@@ -536,18 +538,23 @@ export default function CustomersPage() {
             variant="outline"
             size="sm"
             onClick={() => handleExport('csv')}
+            disabled={!can('bulkImportExport')}
+            title={can('bulkImportExport') ? undefined : `Bulk export is on the ${planFor('bulkImportExport')} plan`}
             className="text-slate-700 hover:bg-slate-50"
           >
             <Download className="w-4 h-4 mr-1.5" /> Export CSV
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setShowImportModal(true)}
-            className="text-slate-700 hover:bg-slate-50"
-          >
-            <Upload className="w-4 h-4 mr-1.5" /> Import
-          </Button>
+          {!can('bulkImportExport') && <UpgradeBadge plan={planFor('bulkImportExport')} />}
+          {can('bulkImport') && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowImportModal(true)}
+              className="text-slate-700 hover:bg-slate-50"
+            >
+              <Upload className="w-4 h-4 mr-1.5" /> Import
+            </Button>
+          )}
           <Button
             size="sm"
             onClick={openCreateModal}
