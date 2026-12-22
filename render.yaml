@@ -55,13 +55,13 @@ services:
       - key: CLOUDMAILIN_FORWARD_TARGET
         value: support@kalpak.solutions
       - key: WEB_BASE_URL
-        value: https://kalpak-web-wzow.onrender.com
+        value: https://kalpak-web.onrender.com
       - key: API_BASE_URL
-        value: https://kalpak-api-o6cm.onrender.com
+        value: https://kalpak-api.onrender.com
       - key: AUTO_SEED_DEMO
         value: "true"
       - key: GOOGLE_REDIRECT_URI
-        value: https://kalpak-api-o6cm.onrender.com/api/v1/email-integration/gmail/oauth/callback
+        value: https://kalpak-api.onrender.com/api/v1/email-integration/gmail/oauth/callback
       - key: RAZORPAY_KEY_ID
         value: rzp_test_Tf0YvouIm2RxyJ
       - key: RAZORPAY_KEY_SECRET
@@ -89,8 +89,8 @@ services:
       - key: APP_BASE_DOMAIN
         value: onrender.com
       - key: API_BASE_URL
-        value: https://kalpak-api-o6cm.onrender.com
+        value: https://kalpak-api.onrender.com
       - key: NEXT_PUBLIC_API_URL
-        value: https://kalpak-api-o6cm.onrender.com
+        value: https://kalpak-api.onrender.com
       - key: NEXT_PUBLIC_RAZORPAY_KEY_ID
         value: rzp_test_Tf0YvouIm2RxyJ

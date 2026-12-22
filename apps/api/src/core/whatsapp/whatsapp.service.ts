@@ -95,7 +95,7 @@ export class WhatsAppService {
   apiBaseUrl(): string {
     const configured = (this.config.API_BASE_URL || '').replace(/\/+$/, '');
     if (process.env.NODE_ENV === 'production' && (!configured || configured.includes('localhost'))) {
-      return 'https://kalpak-api-o6cm.onrender.com';
+      return 'https://kalpak-api.onrender.com';
     }
     return configured || 'http://localhost:4000';
   }

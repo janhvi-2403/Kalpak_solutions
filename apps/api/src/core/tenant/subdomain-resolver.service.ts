@@ -74,7 +74,7 @@ export class SubdomainResolverService {
           const parts = hostname.replace(/\.lvh\.me$/, '').split('.');
           candidate = parts[parts.length - 1] || null;
         } else if (hostname.endsWith('.onrender.com')) {
-          // Render's shared domain: a single label (e.g. kalpak-api-o6cm.onrender.com) is the
+          // Render's shared domain: a single label (e.g. kalpak-api.onrender.com) is the
           // service's own hostname, never a tenant. Must run before the APP_BASE_DOMAIN check,
           // because APP_BASE_DOMAIN is set to onrender.com on Render.
           const parts = hostname.replace(/\.onrender\.com$/, '').split('.');
