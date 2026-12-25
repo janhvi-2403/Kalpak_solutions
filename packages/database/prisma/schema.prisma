@@ -312,6 +312,9 @@ model TenantPolicy {
   escalateAdminsAfterHours Int?             @map("escalate_admins_after_hours")
   /// Super admin per-company feature switches, e.g. {"whatsappNotifications": true}; override the plan
   featureOverrides         Json             @default("{}") @map("feature_overrides")
+  /// Super admin per-company changes to plan limits: a number is added to (or taken from) the
+  /// plan's limit, "UNLIMITED" removes it, e.g. {"maxUsers": 10}
+  limitAdjustments         Json             @default("{}") @map("limit_adjustments")
   /// Automatic ticket flow: sort new tickets into a department and set priority from what was written
   autoRouting              Boolean          @default(true) @map("auto_routing")
   /// Hybrid assignment: auto-assign only when routing confidence (0-100) is at least this

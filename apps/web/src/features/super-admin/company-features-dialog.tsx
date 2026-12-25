@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Dialog } from '@/components/ui/dialog';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 import type { Entitlements, FeatureKey } from '@/lib/entitlements';
+import { LimitAdjuster, type LimitAdjustments } from './limit-adjuster';
 
 const SOURCE_TEXT: Record<Entitlements['source'], string> = {
   SUBSCRIPTION: 'from their paid subscription',
@@ -27,13 +28,19 @@ export function CompanyFeaturesDialog({
   const [data, setData] = useState<Entitlements | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<FeatureKey | null>(null);
+  const [limitDraft, setLimitDraft] = useState<LimitAdjustments>({});
+  const [savingLimits, setSavingLimits] = useState(false);
+  const [limitsSaved, setLimitsSaved] = useState(false);
 
   useEffect(() => {
     if (!tenant) return;
     setData(null);
     setError(null);
     apiClient<Entitlements>(`/tenants/${tenant.id}/features`)
-      .then(setData)
+      .then((d) => {
+        setData(d);
+        setLimitDraft(d.limitAdjustments ?? {});
+      })
       .catch(() => setError('Could not load this company’s features.'));
   }, [tenant]);
 
@@ -55,12 +62,38 @@ export function CompanyFeaturesDialog({
     }
   };
 
+  const savedLimits = JSON.stringify(data?.limitAdjustments ?? {});
+  const limitsDirty = JSON.stringify(limitDraft) !== savedLimits;
+
+  const saveLimits = async () => {
+    if (!tenant || !data) return;
+    setSavingLimits(true);
+    setError(null);
+    // Every limit is sent: a removed change goes as null (follow the plan)
+    const body: Record<string, number | 'UNLIMITED' | null> = {};
+    for (const k of ['maxUsers', 'maxDepartments', 'maxTicketsMonthly', 'aiCallsMonthly'] as const) body[k] = limitDraft[k] ?? null;
+    try {
+      const next = await apiClient<Entitlements>(`/tenants/${tenant.id}/features`, {
+        method: 'PATCH',
+        body: JSON.stringify({ limitAdjustments: body }),
+      });
+      setData(next);
+      setLimitDraft(next.limitAdjustments ?? {});
+      setLimitsSaved(true);
+      setTimeout(() => setLimitsSaved(false), 2000);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.errorResponse.message : 'Could not save the limits.');
+    } finally {
+      setSavingLimits(false);
+    }
+  };
+
   return (
     <Dialog
       open={Boolean(tenant)}
       onClose={onClose}
       title={tenant ? `Features for ${tenant.name}` : ''}
-      description="Follow the plan, or switch a feature on or off for this company only."
+      description="Follow the plan, or give this company more or fewer limits and features."
     >
       {error && <p className="mb-3 text-sm text-rose-700">{error}</p>}
       {!data && !error && <p className="text-sm text-slate-500">Loading...</p>}
@@ -69,6 +102,40 @@ export function CompanyFeaturesDialog({
           <p className="text-xs text-slate-600">
             Plan: <strong>{data.planName}</strong> ({SOURCE_TEXT[data.source]})
           </p>
+          {data.planLimits && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-black text-slate-800">Limits</p>
+                {Object.keys(limitDraft).length > 0 && (
+                  <button type="button" onClick={() => setLimitDraft({})} className="text-[11px] font-bold text-orange-600 hover:underline">
+                    Back to plan limits
+                  </button>
+                )}
+              </div>
+              <LimitAdjuster planLimits={data.planLimits} adjustments={limitDraft} onChange={setLimitDraft} disabled={savingLimits} />
+              <div className="flex items-center justify-end gap-2">
+                {limitsSaved && <span className="text-[11px] font-semibold text-emerald-700">Saved</span>}
+                {limitsDirty && (
+                  <button
+                    type="button"
+                    onClick={() => setLimitDraft(data.limitAdjustments ?? {})}
+                    className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-700 hover:bg-slate-200"
+                  >
+                    Undo
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!limitsDirty || savingLimits}
+                  onClick={saveLimits}
+                  className="rounded-lg bg-orange-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-orange-500 disabled:opacity-40"
+                >
+                  {savingLimits ? 'Saving...' : 'Save limits'}
+                </button>
+              </div>
+            </div>
+          )}
+          <p className="text-xs font-black text-slate-800">Features</p>
           <ul className="divide-y divide-slate-100 rounded-xl border border-slate-200">
             {data.catalog.map((f) => {
               const mode = data.overrides[f.key] === undefined ? 'PLAN' : data.overrides[f.key] ? 'ON' : 'OFF';
@@ -113,7 +180,7 @@ export function CompanyFeaturesDialog({
               );
             })}
           </ul>
-          <p className="text-[11px] text-slate-500">Changes apply immediately.</p>
+          <p className="text-[11px] text-slate-500">Feature switches apply immediately. Limit changes apply when you press Save limits.</p>
         </div>
       )}
     </Dialog>

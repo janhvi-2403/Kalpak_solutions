@@ -7,6 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
+import { effectiveUserQuota, readLimitAdjustments } from '../../core/entitlements/limit-adjustments';
 import { FEATURE_KEYS, FEATURES, FeatureKey, defaultFeatureFor, isFeatureKey } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
 import { logger } from '@kalpak/logger';
@@ -578,7 +579,8 @@ export class TenantsService {
     // 3.5. Enforce Starter Plan Max Employee / Technicians Quota (applicable to staff roles)
     if (roleRecord.name !== 'CLIENT_ADMIN') {
       const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId } });
-      const maxQuota = policy?.maxUsersQuota ?? 5;
+      // Plan quota with the Super Admin's extra (or fewer) for this company
+      const maxQuota = effectiveUserQuota(policy, 5);
       const currentActiveEmployees = await this.prisma.tenantMembership.count({
         where: {
           tenantId,
@@ -1415,7 +1417,11 @@ export class TenantsService {
           endsAt: sub?.endsAt || (t.policy?.subscriptionEndsAt) || null,
           createdAt: t.createdAt,
           policy: t.policy,
-          maxUsersQuota: t.policy?.maxUsersQuota || (cur.tier === 'ENTERPRISE' ? 9999 : cur.tier === 'PROFESSIONAL' ? 25 : 5),
+          maxUsersQuota: effectiveUserQuota(t.policy, cur.tier === 'ENTERPRISE' ? 9999 : cur.tier === 'PROFESSIONAL' ? 25 : 5),
+          // Super Admin changed features or limits for this company only
+          customized:
+            Object.keys((t.policy?.featureOverrides as object) || {}).length > 0 ||
+            Object.keys(readLimitAdjustments(t.policy?.limitAdjustments)).length > 0,
           activeUsers: t.memberships?.length || 0,
           departmentsCount: t.departments?.length || 0,
           customersCount: t.customers?.length || 0,
@@ -1577,6 +1583,24 @@ export class TenantsService {
    * Super Admin adds a company by hand: the company gets the chosen plan until the chosen date,
    * without paying online, and its Client Admin is e-mailed an invite to set a password.
    */
+  /** Audit log entry when the Super Admin changes one company's features or limits. */
+  async recordCompanyCustomization(tenantId: string, actorId: string, changes: { overrides?: unknown; limitAdjustments?: unknown }) {
+    await this.auditService
+      .record({
+        tenantId,
+        actorId,
+        eventType: AuditEventType.POLICY_UPDATED,
+        resourceType: 'TENANT',
+        resourceId: tenantId,
+        action: 'SUPER_ADMIN_CHANGED_COMPANY_FEATURES',
+        metadata: {
+          ...(changes.overrides !== undefined && { featureChanges: changes.overrides }),
+          ...(changes.limitAdjustments !== undefined && { limitChanges: changes.limitAdjustments }),
+        } as any,
+      })
+      .catch((e: any) => logger.warn({ tenantId, error: e?.message }, '[TenantsService] Could not record feature change'));
+  }
+
   /** Super Admin: what a plan includes (features and limits), shown before giving it to a company. */
   async planFeaturesPreview(code: string) {
     const plan = await findPlan(this.prisma, code);
@@ -1654,10 +1678,17 @@ export class TenantsService {
         if (isFeatureKey(k) && typeof v === 'boolean') featureOverrides[k] = v;
       }
       const hasOverrides = Object.keys(featureOverrides).length > 0;
-      if (ticketPrefix || hasOverrides) {
+      // Extra (or fewer) users, departments, tickets or AI calls than the plan gives
+      const limitAdjustments = readLimitAdjustments(dto.limitAdjustments);
+      const hasLimits = Object.keys(limitAdjustments).length > 0;
+      if (ticketPrefix || hasOverrides || hasLimits) {
         await this.prisma.tenantPolicy.update({
           where: { tenantId: tenant.id },
-          data: { ...(ticketPrefix && { ticketPrefix }), ...(hasOverrides && { featureOverrides }) },
+          data: {
+            ...(ticketPrefix && { ticketPrefix }),
+            ...(hasOverrides && { featureOverrides }),
+            ...(hasLimits && { limitAdjustments }),
+          },
         });
         this.entitlements?.invalidate(tenant.id);
       }
@@ -1675,7 +1706,7 @@ export class TenantsService {
         resourceType: 'TENANT',
         resourceId: tenant.id,
         action: 'SUPER_ADMIN_ADDED_COMPANY',
-        metadata: { slug, companyName: name, plan: planInfo.code, accessUntil: endsAt.toISOString(), adminEmail, featureOverrides },
+        metadata: { slug, companyName: name, plan: planInfo.code, accessUntil: endsAt.toISOString(), adminEmail, featureOverrides, limitAdjustments },
       });
 
       const delivered = Boolean(invite.invitation?.emailDelivered) && !invite.invitation?.sandboxRerouted;

@@ -3,6 +3,7 @@ import { PrismaService } from '../database/prisma.service';
 import { activateDueSubscriptions } from '../billing/plan-schedule';
 import { AI_CALLS_MONTHLY_DEFAULT, findPlan, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
 import { defaultFeatureFor, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
+import { applyLimitAdjustments, cleanAdjustment, isLimitKey, LimitAdjustment, LimitAdjustments, readLimitAdjustments } from './limit-adjustments';
 
 export type PlanSource = 'SUBSCRIPTION' | 'GRACE' | 'TRIAL' | 'EXPIRED' | 'NONE';
 
@@ -45,6 +46,10 @@ export interface Entitlements {
   features: Record<FeatureKey, boolean>;
   /** Features a super admin switched on/off for this company only */
   overrides: Partial<Record<FeatureKey, boolean>>;
+  /** The plan's own limits, before the super admin's per-company change */
+  planLimits: PlanLimits;
+  /** Super admin's per-company change to each limit (number added, or UNLIMITED) */
+  limitAdjustments: LimitAdjustments;
 }
 
 const CACHE_MS = 60_000;
@@ -82,7 +87,7 @@ export class EntitlementsService {
         orderBy: { createdAt: 'desc' },
         select: { plan: true, planCode: true, endsAt: true },
       }),
-      this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { featureOverrides: true } }),
+      this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { featureOverrides: true, limitAdjustments: true } }),
     ]);
 
     let source: PlanSource = 'NONE';
@@ -120,7 +125,10 @@ export class EntitlementsService {
     if (!info && source !== 'TRIAL') info = await findPlan(this.prisma, 'STARTER');
     const plan: PlanCode = info?.tier ?? (allOn ? 'ENTERPRISE' : 'STARTER');
     const planCode = info?.code ?? plan;
-    const limits: PlanLimits = info?.limits ?? { maxUsers: null, maxDepartments: null, maxTicketsMonthly: null, aiCallsMonthly: AI_CALLS_MONTHLY_DEFAULT[plan] };
+    const planLimits: PlanLimits = info?.limits ?? { maxUsers: null, maxDepartments: null, maxTicketsMonthly: null, aiCallsMonthly: AI_CALLS_MONTHLY_DEFAULT[plan] };
+    // Super admin's extra (or fewer) for this company, on top of the plan's own limits
+    const limitAdjustments = readLimitAdjustments(policy?.limitAdjustments);
+    const limits = applyLimitAdjustments(planLimits, limitAdjustments);
 
     const recordFeatures = (allOn ? {} : (info?.features ?? {})) as Record<string, unknown>;
 
@@ -145,6 +153,8 @@ export class EntitlementsService {
       planCode,
       planName: info?.name ?? PLAN_NAMES[plan] ?? plan,
       limits,
+      planLimits,
+      limitAdjustments,
       trialEndsAt: trialEndsAt ? trialEndsAt.toISOString() : null,
       source,
       features,
@@ -184,6 +194,22 @@ export class EntitlementsService {
   invalidate(tenantId?: string) {
     if (tenantId) this.cache.delete(tenantId);
     else this.cache.clear();
+  }
+
+  /** Super admin: change one company's limits (number added to the plan's, UNLIMITED, or null = follow the plan). */
+  async setLimitAdjustments(tenantId: string, changes: Record<string, unknown>) {
+    const policy = await this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { limitAdjustments: true } });
+    if (!policy) throw new ForbiddenException('Company policy not found');
+    const next: Record<string, LimitAdjustment> = { ...readLimitAdjustments(policy.limitAdjustments) };
+    for (const [k, v] of Object.entries(changes)) {
+      if (!isLimitKey(k)) continue;
+      const a = v === null ? undefined : cleanAdjustment(v);
+      if (a === undefined) delete next[k];
+      else next[k] = a;
+    }
+    await this.prisma.tenantPolicy.update({ where: { tenantId }, data: { limitAdjustments: next } });
+    this.invalidate(tenantId);
+    return this.get(tenantId);
   }
 
   /** Super admin: switch features on/off for one company; null removes the override. */

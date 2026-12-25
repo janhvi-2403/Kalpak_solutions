@@ -43,6 +43,10 @@ export interface Entitlements {
   graceEndsAt?: string | null;
   /** USED_BEFORE when this business already had its free trial */
   trialDenied?: string | null;
+  /** The plan's own limits, before the Super Admin's change for this company */
+  planLimits?: { maxUsers: number | null; maxDepartments: number | null; maxTicketsMonthly: number | null; aiCallsMonthly?: number | null };
+  /** Super Admin's change to each limit for this company: number added, or UNLIMITED */
+  limitAdjustments?: Partial<Record<'maxUsers' | 'maxDepartments' | 'maxTicketsMonthly' | 'aiCallsMonthly', number | 'UNLIMITED'>>;
   features: Record<FeatureKey, boolean>;
   overrides: Partial<Record<FeatureKey, boolean>>;
   catalog: FeatureCatalogItem[];

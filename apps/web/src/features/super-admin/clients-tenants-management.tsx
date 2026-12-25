@@ -66,6 +66,8 @@ export interface CompanyTenantRecord {
   planCode?: string;
   /** MANUAL = access given by the Super Admin; PAID = bought online; TRIAL; EXPIRED; NONE */
   accessType?: string;
+  /** Super Admin changed features or limits for this company only */
+  customized?: boolean;
   registeredOn: string;
   planExpiry: string;
   activeUsers: number;
@@ -173,6 +175,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
       plan: mappedPlan,
       planCode: rawPlan || 'STARTER',
       accessType: String(dbTenant.accessType || dbTenant.planState || ''),
+      customized: Boolean(dbTenant.customized),
       registeredOn: dbTenant.createdAt ? String(dbTenant.createdAt).substring(0, 10) : '2026-10-10',
       planExpiry: dbTenant.endsAt ? String(dbTenant.endsAt).substring(0, 10) : 'No expiration set',
       activeUsers: Number(dbTenant.activeUsers ?? realMembers.length ?? 0),
@@ -1148,6 +1151,16 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                             Trial
                           </span>
                         ) : null}
+                        {c.customized && (
+                          <button
+                            type="button"
+                            onClick={() => setFeaturesTarget({ id: c.id, name: c.name })}
+                            title="Features or limits changed for this company only. Click to see them."
+                            className="mt-1 block w-fit rounded-md border border-orange-200 bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-orange-800 hover:bg-orange-100"
+                          >
+                            Custom
+                          </button>
+                        )}
                       </td>
 
                       {/* Registered on */}
@@ -2521,7 +2534,13 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
         />
       )}
 
-      <CompanyFeaturesDialog tenant={featuresTarget} onClose={() => setFeaturesTarget(null)} />
+      <CompanyFeaturesDialog
+        tenant={featuresTarget}
+        onClose={() => {
+          setFeaturesTarget(null);
+          void onRefresh?.(); // the Custom tag and user limit may have changed
+        }}
+      />
 
       {manualAccessTarget && (
         <ManualAccessDialog

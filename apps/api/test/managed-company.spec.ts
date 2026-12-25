@@ -104,10 +104,14 @@ describe('Super Admin chooses features for a company', () => {
       ...base,
       accessUntil: inAYear(),
       featureOverrides: { whatsappNotifications: true, chatbot: false, madeUp: true } as any,
+      limitAdjustments: { maxUsers: 10, maxDepartments: 'UNLIMITED', storage: 5 } as any,
     });
     expect(prisma.tenantPolicy.update).toHaveBeenCalledWith({
       where: { tenantId: 't-new' },
-      data: { featureOverrides: { whatsappNotifications: true, chatbot: false } },
+      data: {
+        featureOverrides: { whatsappNotifications: true, chatbot: false },
+        limitAdjustments: { maxUsers: 10, maxDepartments: 'UNLIMITED' },
+      },
     });
   });
 

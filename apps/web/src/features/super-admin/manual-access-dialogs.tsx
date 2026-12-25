@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { Building2, CalendarClock, Check, Copy, KeyRound, Minus, X } from 'lucide-react';
 import { apiClient, ApiClientError } from '@/lib/api-client';
+import { LimitAdjuster, type LimitAdjustments } from './limit-adjuster';
 
 interface PlanOption {
   code: string;
@@ -67,10 +68,14 @@ export function PlanFeaturesPicker({
   planCode,
   overrides,
   onChange,
+  limitAdjustments,
+  onLimitsChange,
 }: {
   planCode: string;
   overrides?: Record<string, boolean>;
   onChange?: (next: Record<string, boolean>) => void;
+  limitAdjustments?: LimitAdjustments;
+  onLimitsChange?: (next: LimitAdjustments) => void;
 }) {
   const [preview, setPreview] = useState<PlanPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -92,32 +97,44 @@ export function PlanFeaturesPicker({
   if (!preview) return <p className="text-[11px] text-slate-500">Loading plan features...</p>;
 
   const editable = Boolean(onChange);
-  const changed = Object.keys(overrides ?? {}).length;
+  const changed = Object.keys(overrides ?? {}).length + Object.keys(limitAdjustments ?? {}).length;
 
   return (
     <div className="space-y-2 rounded-2xl border border-slate-200 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-black text-slate-800">{preview.name} includes</span>
         {editable && changed > 0 && (
-          <button type="button" onClick={() => onChange?.({})} className="text-[11px] font-bold text-orange-600 hover:underline">
+          <button
+            type="button"
+            onClick={() => {
+              onChange?.({});
+              onLimitsChange?.({});
+            }}
+            className="text-[11px] font-bold text-orange-600 hover:underline"
+          >
             Reset to plan ({changed} changed)
           </button>
         )}
       </div>
-      <div className="grid grid-cols-3 gap-2 text-center">
-        {(
-          [
-            ['Users', preview.limits.maxUsers],
-            ['Departments', preview.limits.maxDepartments],
-            ['Tickets / month', preview.limits.maxTicketsMonthly],
-          ] as const
-        ).map(([label, n]) => (
-          <div key={label} className="rounded-xl bg-slate-50 px-2 py-1.5">
-            <p className="text-sm font-black text-slate-900">{limitText(n)}</p>
-            <p className="text-[10px] text-slate-500">{label}</p>
-          </div>
-        ))}
-      </div>
+      {onLimitsChange ? (
+        <LimitAdjuster planLimits={preview.limits} adjustments={limitAdjustments ?? {}} onChange={onLimitsChange} />
+      ) : (
+        <div className="grid grid-cols-4 gap-2 text-center">
+          {(
+            [
+              ['Users', preview.limits.maxUsers],
+              ['Departments', preview.limits.maxDepartments],
+              ['Tickets / month', preview.limits.maxTicketsMonthly],
+              ['AI calls / month', preview.limits.aiCallsMonthly],
+            ] as const
+          ).map(([label, n]) => (
+            <div key={label} className="rounded-xl bg-slate-50 px-2 py-1.5">
+              <p className="text-sm font-black text-slate-900">{limitText(n)}</p>
+              <p className="text-[10px] text-slate-500">{label}</p>
+            </div>
+          ))}
+        </div>
+      )}
       <ul className="divide-y divide-slate-100">
         {preview.features.map((f) => {
           const override = overrides?.[f.key];
@@ -157,7 +174,12 @@ export function PlanFeaturesPicker({
           );
         })}
       </ul>
-      {editable && <p className="text-[11px] text-slate-500">Switch a feature to give or remove it for this company only. The rest follow the plan.</p>}
+      {editable && (
+        <p className="text-[11px] text-slate-500">
+          Use + / – to give more or fewer users, departments, tickets or AI calls, and the switches to give or remove a feature, for this
+          company only. Everything else follows the plan.
+        </p>
+      )}
     </div>
   );
 }
@@ -201,6 +223,7 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
     accessUntil: dayFromToday(365),
   });
   const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const [limitAdjustments, setLimitAdjustments] = useState<LimitAdjustments>({});
   const [slugTouched, setSlugTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -229,6 +252,7 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
           plan: form.plan,
           accessUntil: form.accessUntil,
           ...(Object.keys(overrides).length > 0 && { featureOverrides: overrides }),
+          ...(Object.keys(limitAdjustments).length > 0 && { limitAdjustments }),
         }),
       });
       setResult({ message: res.message, inviteUrl: res.invitation?.inviteUrl, emailDelivered: Boolean(res.invitation?.emailDelivered) });
@@ -283,8 +307,9 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
     <Shell title="Add a company" kicker="Manual access (given by Kalpak)" icon={<Building2 className="h-5 w-5" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3.5 text-xs">
         <p className="rounded-xl bg-slate-50 p-3 text-slate-600">
-          The company gets the plan you choose until the date you choose, with no online payment. Its features follow that plan; you can
-          switch single features on or off below, or later with the Features button. When the date passes, the company is paused like an unpaid one.
+          The company gets the plan you choose until the date you choose, with no online payment. Its features and limits follow that plan; below
+          you can add or remove single features and give more or fewer users, departments, tickets or AI calls (or later with the Features
+          button). When the date passes, the company is paused like an unpaid one.
         </p>
 
         <div className="space-y-1">
@@ -362,7 +387,13 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
           </div>
         </div>
 
-        <PlanFeaturesPicker planCode={form.plan} overrides={overrides} onChange={setOverrides} />
+        <PlanFeaturesPicker
+          planCode={form.plan}
+          overrides={overrides}
+          onChange={setOverrides}
+          limitAdjustments={limitAdjustments}
+          onLimitsChange={setLimitAdjustments}
+        />
 
         {error && <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-800">{error}</p>}
 
@@ -438,7 +469,8 @@ export function ManualAccessDialog({
           </div>
         </div>
         <PlanFeaturesPicker planCode={plan} />
-        <p className="text-[11px] text-slate-500">Features switched on or off for this company only stay as they are; change them with the Features button.</p>
+        <p className="text-[11px] text-slate-500">Features and limits changed for this company only stay as they are (an extra +10 users stays +10 on the new plan); change them with
+          the Features button.</p>
         <p className="flex items-start gap-1.5 text-[11px] text-slate-500">
           <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           To stop access before this date, use Suspend on the company row.

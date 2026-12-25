@@ -61,4 +61,12 @@ export class CreateManagedCompanyDto {
   @IsOptional()
   @IsObject()
   featureOverrides?: Record<string, boolean>;
+
+  @ApiPropertyOptional({
+    example: { maxUsers: 10, maxDepartments: 'UNLIMITED' },
+    description: "Change to the plan's limits for this company: number added (negative takes away) or UNLIMITED",
+  })
+  @IsOptional()
+  @IsObject()
+  limitAdjustments?: Record<string, number | 'UNLIMITED'>;
 }

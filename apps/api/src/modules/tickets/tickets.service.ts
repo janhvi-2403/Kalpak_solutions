@@ -1,3 +1,4 @@
+import { effectiveUserQuota } from '../../core/entitlements/limit-adjustments';
 import {
   Injectable,
   Logger,
@@ -1624,7 +1625,7 @@ ${dto.description ?? ''}`, departments, products);
       aging: agingCount,
       totalCustomers,
       totalEmployees,
-      maxUsersQuota: policy?.maxUsersQuota ?? 5,
+      maxUsersQuota: effectiveUserQuota(policy, 5),
 
       // Group Breakdowns
       ticketsByDepartment,

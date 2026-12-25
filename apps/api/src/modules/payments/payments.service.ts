@@ -12,6 +12,7 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { activateDueSubscriptions } from '../../core/billing/plan-schedule';
 import { comparePlans, findPlan, planCodeOf, PlanInfo, planLabel, userQuotaOf } from '../../core/billing/plan-catalog';
+import { effectiveUserQuota } from '../../core/entitlements/limit-adjustments';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
 import { CreatePaymentOrderDto } from './dto/create-order.dto';
@@ -1043,7 +1044,8 @@ export class PaymentsService {
 
     // Plan Limits
     // 9999 = unlimited (shown as "Unlimited")
-    const allowedEmployees = Math.min(limits.maxUsers ?? 9999, tenant?.policy?.maxUsersQuota || 9999);
+    // limits already carry the Super Admin's per-company change; so does the stored quota here
+    const allowedEmployees = Math.min(limits.maxUsers ?? 9999, effectiveUserQuota(tenant?.policy, 9999));
     const allowedDepartments = limits.maxDepartments ?? 9999;
     const allowedTickets = limits.maxTicketsMonthly ?? 9999;
     const allowedStorageMB = currentPlanTier === 'ENTERPRISE' ? 500000 : currentPlanTier === 'PROFESSIONAL' ? 50000 : 5000;

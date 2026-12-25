@@ -21,14 +21,21 @@ import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invit
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
 import { CreateManagedCompanyDto } from './dto/create-managed-company.dto';
 import { UpdateTenantPolicyDto } from './dto/update-tenant-policy.dto';
-import { IsObject } from 'class-validator';
+import { IsObject, IsOptional } from 'class-validator';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { FEATURE_KEYS, FEATURES, PLAN_NAMES } from '../../core/entitlements/features';
+import { LIMIT_LABELS } from '../../core/entitlements/limit-adjustments';
 
 class FeatureOverridesDto {
   /** e.g. { "whatsappNotifications": true, "chatbot": null } */
+  @IsOptional()
   @IsObject()
-  overrides!: Record<string, boolean | null>;
+  overrides?: Record<string, boolean | null>;
+
+  /** e.g. { "maxUsers": 10, "maxDepartments": "UNLIMITED", "aiCallsMonthly": null } */
+  @IsOptional()
+  @IsObject()
+  limitAdjustments?: Record<string, number | 'UNLIMITED' | null>;
 }
 import { UpdateCompanyProfileDto } from './dto/update-company-profile.dto';
 import { CurrentUser } from '../../core/auth/current-user.decorator';
@@ -308,8 +315,14 @@ export class TenantsController {
   @UseGuards(PermissionsGuard)
   @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
   @ApiOperation({ summary: 'Super Admin: switch features on/off for one company (null = follow the plan)' })
-  async setFeatures(@Param('id', ParseUUIDPipe) tenantId: string, @Body() body: FeatureOverridesDto) {
-    await this.entitlements.setOverrides(tenantId, body.overrides);
+  async setFeatures(
+    @Param('id', ParseUUIDPipe) tenantId: string,
+    @CurrentUser() user: UserPrincipal,
+    @Body() body: FeatureOverridesDto,
+  ) {
+    if (body.overrides) await this.entitlements.setOverrides(tenantId, body.overrides);
+    if (body.limitAdjustments) await this.entitlements.setLimitAdjustments(tenantId, body.limitAdjustments);
+    await this.tenantsService.recordCompanyCustomization(tenantId, user.id, body);
     return this.entitlementsView(tenantId);
   }
 
@@ -325,6 +338,7 @@ export class TenantsController {
         enabled: e.features[key],
         overridden: e.overrides[key] !== undefined,
       })),
+      limitLabels: LIMIT_LABELS,
     };
   }
 
