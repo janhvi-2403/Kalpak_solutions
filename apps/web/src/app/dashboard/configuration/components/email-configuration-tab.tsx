@@ -49,6 +49,21 @@ export interface InboundEmailItem {
   createdAt: string;
 }
 
+/** Fields the email settings API accepts (it rejects any other field) */
+const EMAIL_CONFIG_FIELDS = [
+  'supportEmail', 'enabled', 'autoCreateTicket', 'autoRoute', 'customerRepliesEnabled', 'unknownCustomerPolicy',
+  'defaultDepartmentId', 'defaultPriority', 'notifyTicketCreated', 'notifyTicketAssigned', 'notifyTicketStatusChanged',
+  'notifyCustomerReply', 'notifyTicketResolved', 'notifyTicketClosed', 'notifyLongOpenTicket',
+];
+
+function pickEmailConfigFields(saved: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key of EMAIL_CONFIG_FIELDS) {
+    if (saved[key] !== undefined) out[key] = saved[key];
+  }
+  return out;
+}
+
 export function EmailConfigurationTab() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -129,7 +144,9 @@ export function EmailConfigurationTab() {
 
       const updated = await apiClient<EmailConfigurationData>('/tenants/email-config', {
         method: 'PUT',
+        // Saving replaces every email setting: send back the saved ones too (default priority, notifications...)
         body: JSON.stringify({
+          ...pickEmailConfigFields(config as unknown as Record<string, unknown>),
           supportEmail: config.supportEmail.trim().toLowerCase(),
           enabled: config.enabled,
           autoCreateTicket: config.autoCreateTicket,

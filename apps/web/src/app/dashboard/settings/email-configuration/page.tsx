@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { apiClient, ApiClientError } from '@/lib/api-client';
@@ -41,6 +41,13 @@ interface InboundPolicyConfig {
   status: string;
 }
 
+/** Fields the email settings API accepts; saving replaces them all, so we send back every saved value */
+const EMAIL_CONFIG_FIELDS = [
+  'supportEmail', 'enabled', 'autoCreateTicket', 'autoRoute', 'customerRepliesEnabled', 'unknownCustomerPolicy',
+  'defaultDepartmentId', 'defaultPriority', 'notifyTicketCreated', 'notifyTicketAssigned', 'notifyTicketStatusChanged',
+  'notifyCustomerReply', 'notifyTicketResolved', 'notifyTicketClosed', 'notifyLongOpenTicket',
+] as const;
+
 interface InboundEmailAuditItem {
   id: string;
   fromEmail: string;
@@ -75,6 +82,8 @@ export default function EmailConfigurationPage() {
   const searchParams = useSearchParams();
 
   // Automated Inbound Channels State (Option 1 & Option 2)
+  // Last saved email settings from the server (sent back in full when saving)
+  const savedEmailConfigRef = useRef<Record<string, any> | null>(null);
   const [incomingConfig, setIncomingConfig] = useState<IncomingConfigState | null>(null);
   const [gmailConnection, setGmailConnection] = useState<GmailConnectionState>({
     isConnected: false,
@@ -143,8 +152,10 @@ export default function EmailConfigurationPage() {
 
   const fetchPolicyConfig = useCallback(async () => {
     try {
-      const data = await apiClient<any>('/email-config');
+      const data = await apiClient<any>('/tenants/email-config');
+      if (Array.isArray(data?.recentInboundEmails)) setRecentInboundEmails(data.recentInboundEmails);
       if (data?.emailConfig) {
+        savedEmailConfigRef.current = data.emailConfig;
         setPolicyConfig({
           id: data.emailConfig.id,
           supportEmail: data.emailConfig.supportEmail || '',
@@ -168,8 +179,8 @@ export default function EmailConfigurationPage() {
   const fetchRecentEmails = useCallback(async () => {
     setIsLoadingEmails(true);
     try {
-      const data = await apiClient<InboundEmailAuditItem[]>('/email-config/recent-inbound');
-      setRecentInboundEmails(Array.isArray(data) ? data : []);
+      const data = await apiClient<{ recentInboundEmails?: InboundEmailAuditItem[] }>('/tenants/email-config');
+      setRecentInboundEmails(Array.isArray(data?.recentInboundEmails) ? data.recentInboundEmails : []);
     } catch {
       setRecentInboundEmails([]);
     } finally {
@@ -366,14 +377,21 @@ export default function EmailConfigurationPage() {
     setFeedback(null);
 
     try {
-      await apiClient('/email-config', {
-        method: 'POST',
-        body: JSON.stringify({
-          supportEmail: policyConfig.supportEmail?.trim() || `support@kalpak.solutions`,
-          enabled: policyConfig.enabled,
-          autoCreateTicket: policyConfig.autoCreateTicket,
-          autoRoute: policyConfig.autoRoute,
-        }),
+      // Keep every other saved setting (default priority, department, notifications...)
+      const saved = savedEmailConfigRef.current || {};
+      const body: Record<string, unknown> = {};
+      for (const key of EMAIL_CONFIG_FIELDS) {
+        if (saved[key] !== undefined) body[key] = saved[key];
+      }
+      const supportEmail = policyConfig.supportEmail?.trim();
+      if (supportEmail) body.supportEmail = supportEmail;
+      else delete body.supportEmail;
+      body.enabled = policyConfig.enabled;
+      body.autoCreateTicket = policyConfig.autoCreateTicket;
+      body.autoRoute = policyConfig.autoRoute;
+      await apiClient('/tenants/email-config', {
+        method: 'PUT',
+        body: JSON.stringify(body),
       });
 
       setFeedback({
