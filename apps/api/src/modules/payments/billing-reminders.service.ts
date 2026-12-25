@@ -61,7 +61,7 @@ const daysLeft = (end: Date, now: Date) => Math.ceil((end.getTime() - now.getTim
  * `paidEndsAt`: end of the running (or just-ended) paid plan; `renewed`: a next plan is already paid.
  */
 export function billingReminderFor(
-  ent: Pick<Entitlements, 'access' | 'source' | 'trialEndsAt' | 'graceEndsAt' | 'trialDenied'>,
+  ent: Pick<Entitlements, 'access' | 'source' | 'trialEndsAt' | 'graceEndsAt' | 'trialDenied'> & { custom?: boolean },
   paid: { endsAt: Date | null; renewed: boolean; everPaid: boolean },
   now = new Date(),
 ): BillingReminder | null {
@@ -76,6 +76,33 @@ export function billingReminderFor(
     }
     if (left <= 3) {
       return { key: `trial-3:${tag}`, title: `Your free trial ends in ${left} days`, message: `Your Kalpak free trial ends on ${dateText(end)}. ${choose} to keep every feature. Your data stays as it is.` };
+    }
+    return null;
+  }
+
+  // Custom company (set up by Kalpak): nothing to buy; Kalpak extends the access
+  if (ent.custom && paid.endsAt) {
+    const tag = paid.endsAt.toISOString().slice(0, 10);
+    const ask = 'Contact Kalpak to extend it.';
+    if (ent.source === 'SUBSCRIPTION') {
+      const left = daysLeft(paid.endsAt, now);
+      if (left <= 1) return { key: `custom-1:${tag}`, title: 'Your Kalpak access ends tomorrow', message: `Your company's Kalpak access ends on ${dateText(paid.endsAt)}. ${ask}` };
+      if (left <= 7) return { key: `custom-7:${tag}`, title: `Your Kalpak access ends in ${left} days`, message: `Your company's Kalpak access ends on ${dateText(paid.endsAt)}. ${ask}` };
+      return null;
+    }
+    if (ent.access === 'GRACE' && ent.graceEndsAt) {
+      return {
+        key: `custom-grace:${tag}`,
+        title: 'Your Kalpak access has ended',
+        message: `Your company's Kalpak access ended on ${dateText(paid.endsAt)}. Everything keeps working until ${dateText(new Date(ent.graceEndsAt))}; after that the account becomes read-only. ${ask}`,
+      };
+    }
+    if (ent.access === 'BLOCKED') {
+      return {
+        key: `custom-paused:${tag}`,
+        title: 'Your account is paused',
+        message: `Your company's Kalpak access has ended. The account is read-only and customers cannot raise new requests. ${ask} All your data is kept.`,
+      };
     }
     return null;
   }
@@ -182,6 +209,8 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
       select: { id: true },
     });
     const endingSoon: { name: string; endsAt: Date }[] = [];
+    // Custom companies (set up by Kalpak) whose access ends within 7 days: the super admin extends them
+    const customEnding: { name: string; endsAt: Date }[] = [];
     let sent = 0;
     for (const { id } of tenants) {
       try {
@@ -194,6 +223,10 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
         if (ent.source === 'TRIAL' && ent.trialEndsAt) {
           const end = new Date(ent.trialEndsAt);
           if (end.getTime() - now.getTime() <= DAY) endingSoon.push({ name: t.name, endsAt: end });
+        }
+        if (ent.custom && ent.source === 'SUBSCRIPTION') {
+          const run = await this.prisma.subscription.findFirst({ where: { tenantId: id, status: 'ACTIVE' }, orderBy: { endsAt: 'desc' }, select: { endsAt: true } });
+          if (run && run.endsAt.getTime() - now.getTime() <= 7 * DAY) customEnding.push({ name: t.name, endsAt: run.endsAt });
         }
         if (!daytime) continue;
 
@@ -221,7 +254,7 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
         this.logger.warn(`Billing pass failed for ${id}: ${err}`);
       }
     }
-    if (daytime) await this.sendDigest(now, endingSoon).catch((err) => this.logger.warn(`Billing summary failed: ${err}`));
+    if (daytime) await this.sendDigest(now, endingSoon, customEnding).catch((err) => this.logger.warn(`Billing summary failed: ${err}`));
     return { sent, changes };
   }
 
@@ -251,8 +284,8 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
       .sendEmail({
         to: [...to],
         subject: r.title,
-        text: `${r.message}\n\nChoose or renew your plan: ${link}`,
-        html: billingEmailHtml(r.title, r.message, link, 'Choose a plan'),
+        text: r.key.startsWith('custom-') ? `${r.message}\n\nOpen Kalpak: ${link}` : `${r.message}\n\nChoose or renew your plan: ${link}`,
+        html: billingEmailHtml(r.title, r.message, link, r.key.startsWith('custom-') ? 'Open Kalpak' : 'Choose a plan'),
       })
       .catch((err) => this.logger.warn(`Billing e-mail failed for ${tenantId}: ${err}`));
   }
@@ -261,7 +294,7 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
    * Once a day: tells the super admins which trials end within a day, which companies were paused
    * since the last summary, and which have been unpaid for LONG_UNPAID_DAYS (to decide about).
    */
-  private async sendDigest(now: Date, endingSoon: { name: string; endsAt: Date }[]) {
+  private async sendDigest(now: Date, endingSoon: { name: string; endsAt: Date }[], customEnding: { name: string; endsAt: Date }[] = []) {
     if (!this.mail) return;
     const today = istDay(now);
     const row = await this.prisma.platformSetting.findUnique({ where: { key: DIGEST_KEY } });
@@ -290,7 +323,7 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
         longUnpaid.push(`${t.name} (unpaid ${days} days)`);
       }
     }
-    if (endingSoon.length === 0 && pausedNow.length === 0 && longUnpaid.length === 0) return;
+    if (endingSoon.length === 0 && customEnding.length === 0 && pausedNow.length === 0 && longUnpaid.length === 0) return;
 
     const admins = await this.prisma.user.findMany({ where: { isSuperAdmin: true, isActive: true }, select: { email: true } });
     const to = admins.map((a) => a.email).filter(Boolean);
@@ -298,16 +331,19 @@ export class BillingRemindersService implements OnModuleInit, OnModuleDestroy {
     const section = (title: string, items: string[]) =>
       items.length ? `<h3 style="font-size:14px;margin:16px 0 6px">${esc(title)}</h3><ul style="font-size:13px;margin:0;padding-left:18px">${items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>` : '';
     const trials = endingSoon.map((t) => `${t.name} (ends ${dateText(t.endsAt)})`);
+    const customs = customEnding.map((t) => `${t.name} (ends ${dateText(t.endsAt)})`);
     const link = `${this.notifications.getWebBaseUrl()}/super-admin`;
     const html = `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;color:#0f172a">
   <h2 style="margin:0 0 8px;font-size:18px">Kalpak billing summary, ${esc(dateText(now))}</h2>
   ${section('Free trials ending within a day', trials)}
+  ${section('Custom companies whose access ends within 7 days (extend under Tenants)', customs)}
   ${section('Paused since the last summary (trial or plan ended unpaid)', pausedNow)}
   ${section(`Unpaid for ${LONG_UNPAID_DAYS} days: decide whether to deactivate`, longUnpaid)}
   <p style="margin-top:20px"><a href="${esc(link)}" style="color:#ea580c;font-weight:bold">Open Clients in Super admin</a></p>
 </div>`;
     const text = [
       trials.length ? `Free trials ending within a day: ${trials.join(', ')}` : '',
+      customs.length ? `Custom companies ending within 7 days: ${customs.join(', ')}` : '',
       pausedNow.length ? `Paused: ${pausedNow.join(', ')}` : '',
       longUnpaid.length ? `Unpaid ${LONG_UNPAID_DAYS}+ days: ${longUnpaid.join(', ')}` : '',
     ].filter(Boolean).join('\n');

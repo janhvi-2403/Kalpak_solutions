@@ -50,6 +50,8 @@ interface PlatformOverviewData {
     starter: number;
     professional: number;
     enterprise: number;
+    /** Custom companies set up by Kalpak (no plan) */
+    custom?: number;
   };
   revenueMetrics: {
     mrr: number;
@@ -171,9 +173,9 @@ export default function SuperAdminDashboardPage() {
   const { overview, planBreakdown, revenueMetrics, recentActivity, tenants = [] } = data;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex selection:bg-orange-500 selection:text-white font-sans">
+    <div className="h-screen overflow-hidden bg-slate-50 text-slate-900 flex selection:bg-orange-500 selection:text-white font-sans">
       {/* ─── SIDEBAR NAVIGATION (EXECUTIVE PLATFORM CONSOLE) ─── */}
-      <aside className="w-80 bg-slate-900 text-slate-300 flex flex-col shrink-0 border-r border-slate-800 shadow-2xl z-30">
+      <aside className="w-80 bg-slate-900 text-slate-300 flex flex-col shrink-0 h-full border-r border-slate-800 shadow-2xl z-30">
         {/* Brand Header */}
         <div className="p-5 border-b border-slate-800/80 bg-slate-950/50">
           <div className="flex items-center justify-between gap-3">
@@ -410,6 +412,10 @@ export default function SuperAdminDashboardPage() {
                     <div className="flex items-center justify-between p-3 rounded-xl bg-orange-50/60 border border-orange-200">
                       <span className="text-sm font-bold text-orange-900">Enterprise</span>
                       <span className="text-base font-black text-orange-950">{planBreakdown.enterprise}</span>
+                    </div>
+                    <div className="flex items-center justify-between p-3 rounded-xl bg-violet-50/60 border border-violet-200">
+                      <span className="text-sm font-bold text-violet-900">Custom (set up by Kalpak)</span>
+                      <span className="text-base font-black text-violet-950">{planBreakdown.custom ?? 0}</span>
                     </div>
                   </div>
                 </div>

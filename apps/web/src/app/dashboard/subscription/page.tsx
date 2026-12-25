@@ -23,7 +23,8 @@ import {
 } from 'lucide-react';
 import { Button, Badge, Dialog } from '@/components/ui';
 import { loadRazorpayScript } from '@/lib/razorpay';
-import { loadEntitlements } from '@/lib/entitlements';
+import { loadEntitlements, type Entitlements } from '@/lib/entitlements';
+import { CustomSetupView } from '@/features/subscription/custom-setup-view';
 
 const PLAN_RANK: Record<string, number> = { STARTER: 0, PROFESSIONAL: 1, ENTERPRISE: 2 };
 
@@ -224,6 +225,13 @@ export default function SubscriptionHubPage() {
   const { activeTenant, user } = useAuth();
   const [data, setData] = useState<FullSubscriptionResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  // Custom company (set up by Kalpak): its own setup page instead of plans to buy
+  const [ent, setEnt] = useState<Entitlements | null>(null);
+  useEffect(() => {
+    loadEntitlements()
+      .then(setEnt)
+      .catch(() => undefined);
+  }, []);
 
   // Modals & Triggers
   const [showRenewModal, setShowRenewModal] = useState(false);
@@ -389,6 +397,17 @@ export default function SubscriptionHubPage() {
         <div className="w-8 h-8 border-3 border-orange-500 border-t-transparent rounded-full animate-spin mb-3" />
         <span>Loading subscription &amp; entitlements...</span>
       </div>
+    );
+  }
+
+  if (ent?.custom) {
+    return (
+      <CustomSetupView
+        ent={ent}
+        endsAt={data.currentPlan?.endsAt ?? null}
+        isExpired={Boolean(data.currentPlan?.isExpired) || ent.access === 'BLOCKED'}
+        usage={data.usageAndLimits ?? {}}
+      />
     );
   }
 

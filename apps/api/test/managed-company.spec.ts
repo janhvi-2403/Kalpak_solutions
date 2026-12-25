@@ -21,6 +21,8 @@ function build(existingSlug = false) {
       create: jest.fn(async ({ data }: any) => ({ id: 't-new', ...data })),
     },
     tenantPolicy: { update: jest.fn() },
+    subscriptionPlan: { upsert: jest.fn() },
+    subscription: { findFirst: jest.fn().mockResolvedValue({ plan: 'ENTERPRISE', planCode: 'CUSTOM-TNEW' }) },
   };
   const audit = { record: jest.fn() };
   const svc = new TenantsService(prisma, audit as any, {} as any);
@@ -36,7 +38,8 @@ const base = {
   companyName: 'Infosys',
   adminName: 'Janhvi Pagare',
   adminEmail: 'Admin@Infosys.com',
-  plan: 'PROFESSIONAL',
+  features: { autoAssignment: true, whatsappNotifications: false },
+  limits: { maxUsers: 20, maxDepartments: null, maxTicketsMonthly: 2000, aiCallsMonthly: 0 },
 };
 
 describe('helpers', () => {
@@ -57,16 +60,23 @@ describe('helpers', () => {
 });
 
 describe('Super Admin adds a company by hand', () => {
-  it('creates the company, gives the plan for free until the date, and invites the Client Admin', async () => {
+  it('creates a custom company with its own features and limits, access until the date, and invites the Client Admin', async () => {
     const { svc, prisma, sub, invite, purge } = build();
     const until = inAYear();
-    const r = await svc.createManagedCompany('sa1', { ...base, accessUntil: until, ticketPrefix: 'inf' });
+    const r = await svc.createManagedCompany('sa1', { ...base, accessUntil: until, ticketPrefix: 'inf' } as any);
 
     const created = prisma.tenant.create.mock.calls[0][0].data;
     expect(created).toMatchObject({ name: 'Infosys', slug: 'infosys', status: 'ACTIVE' });
-    expect(created.settings).toMatchObject({ accessType: 'MANUAL', onboarding: { completed: true } });
+    expect(created.settings).toMatchObject({ accessType: 'CUSTOM', onboarding: { completed: true } });
 
-    expect(sub).toHaveBeenCalledWith('t-new', 'sa1', expect.objectContaining({ plan: 'PROFESSIONAL', status: 'ACTIVE', manual: true }));
+    // Its setup: every feature written (unticked = off), limits as typed, never on sale
+    const plan = prisma.subscriptionPlan.upsert.mock.calls[0][0];
+    expect(plan.where.code).toBe('CUSTOM-TNEW');
+    expect(plan.create).toMatchObject({ status: 'PRIVATE', monthlyPrice: 0 });
+    expect(plan.create.features).toMatchObject({ autoAssignment: true, whatsappNotifications: false, chatbot: false, aiRouting: false });
+    expect(plan.create.limits).toEqual({ maxUsers: 20, maxDepartments: 'Unlimited', maxTicketsMonthly: 2000, aiCallsMonthly: 0 });
+
+    expect(sub).toHaveBeenCalledWith('t-new', 'sa1', expect.objectContaining({ plan: 'CUSTOM-TNEW', status: 'ACTIVE', manual: true }));
     expect(new Date(sub.mock.calls[0]![2].endsAt!).toISOString()).toBe(endOfAccessDay(until).toISOString());
     expect(prisma.tenantPolicy.update).toHaveBeenCalledWith({ where: { tenantId: 't-new' }, data: { ticketPrefix: 'INF' } });
     expect(invite).toHaveBeenCalledWith('t-new', 'sa1', expect.objectContaining({ email: 'admin@infosys.com', role: 'CLIENT_ADMIN', fullName: 'Janhvi Pagare' }));
@@ -75,44 +85,56 @@ describe('Super Admin adds a company by hand', () => {
     expect(purge).not.toHaveBeenCalled();
   });
 
+  it('without automatic assignment, the department head assigns', async () => {
+    const { svc, prisma } = build();
+    await svc.createManagedCompany('sa1', { ...base, features: {}, accessUntil: inAYear() } as any);
+    expect(prisma.tenantPolicy.update).toHaveBeenCalledWith({ where: { tenantId: 't-new' }, data: { assignmentStrategy: 'MANUAL_DEPT_HEAD' } });
+  });
+
   it('refuses a web address another company uses', async () => {
     const { svc, prisma } = build(true);
-    await expect(svc.createManagedCompany('sa1', { ...base, accessUntil: inAYear() })).rejects.toThrow(/already used/);
+    await expect(svc.createManagedCompany('sa1', { ...base, accessUntil: inAYear() } as any)).rejects.toThrow(/already used/);
     expect(prisma.tenant.create).not.toHaveBeenCalled();
   });
 
-  it('refuses a date in the past, a plan that does not exist and reserved names', async () => {
+  it('refuses a date in the past and reserved names', async () => {
     const { svc, prisma } = build();
-    await expect(svc.createManagedCompany('sa1', { ...base, accessUntil: '2020-01-01' })).rejects.toThrow(/future/);
-    await expect(svc.createManagedCompany('sa1', { ...base, plan: 'GOLD', accessUntil: inAYear() })).rejects.toThrow(/does not exist/);
-    await expect(svc.createManagedCompany('sa1', { ...base, slug: 'admin', accessUntil: inAYear() })).rejects.toThrow(/reserved/);
+    await expect(svc.createManagedCompany('sa1', { ...base, accessUntil: '2020-01-01' } as any)).rejects.toThrow(/future/);
+    await expect(svc.createManagedCompany('sa1', { ...base, slug: 'admin', accessUntil: inAYear() } as any)).rejects.toThrow(/reserved/);
     expect(prisma.tenant.create).not.toHaveBeenCalled();
   });
 
   it('removes the half-made company when the invite fails', async () => {
     const { svc, invite, purge } = build();
     invite.mockRejectedValueOnce(new Error('mail down'));
-    await expect(svc.createManagedCompany('sa1', { ...base, accessUntil: inAYear() })).rejects.toThrow('mail down');
+    await expect(svc.createManagedCompany('sa1', { ...base, accessUntil: inAYear() } as any)).rejects.toThrow('mail down');
     expect(purge).toHaveBeenCalledWith('t-new', 'sa1');
   });
 });
 
-describe('Super Admin chooses features for a company', () => {
-  it('saves features switched on or off for this company only, ignoring unknown names', async () => {
+describe('Super Admin changes a custom company later', () => {
+  it('saves the new ticks and limits and clears plan switches', async () => {
     const { svc, prisma } = build();
-    await svc.createManagedCompany('sa1', {
-      ...base,
-      accessUntil: inAYear(),
-      featureOverrides: { whatsappNotifications: true, chatbot: false, madeUp: true } as any,
-      limitAdjustments: { maxUsers: 10, maxDepartments: 'UNLIMITED', storage: 5 } as any,
-    });
+    prisma.tenant.findUnique.mockResolvedValue({ name: 'Infosys', settings: { accessType: 'CUSTOM' } });
+    const r = await svc.updateCustomSetup('t-new', 'sa1', {
+      features: { whatsappNotifications: true, autoAssignment: true },
+      limits: { maxUsers: null, maxDepartments: 4, maxTicketsMonthly: null, aiCallsMonthly: 500 },
+    } as any);
+    expect(prisma.subscriptionPlan.upsert.mock.calls[0][0].update.features).toMatchObject({ whatsappNotifications: true, chatbot: false });
     expect(prisma.tenantPolicy.update).toHaveBeenCalledWith({
       where: { tenantId: 't-new' },
-      data: {
-        featureOverrides: { whatsappNotifications: true, chatbot: false },
-        limitAdjustments: { maxUsers: 10, maxDepartments: 'UNLIMITED' },
-      },
+      data: { maxUsersQuota: 9999, featureOverrides: {}, limitAdjustments: {} },
     });
+    expect(r.success).toBe(true);
+  });
+
+  it('refuses a company that is on a plan', async () => {
+    const { svc, prisma } = build();
+    prisma.tenant.findUnique.mockResolvedValue({ name: 'Acme', settings: {} });
+    prisma.subscription.findFirst.mockResolvedValue({ plan: 'PROFESSIONAL', planCode: 'PROFESSIONAL' });
+    await expect(
+      svc.updateCustomSetup('t1', 'sa1', { features: {}, limits: { maxUsers: 5, maxDepartments: 1, maxTicketsMonthly: null, aiCallsMonthly: 0 } } as any),
+    ).rejects.toThrow(/on a plan/);
   });
 
   it('shows what a plan includes before it is given', async () => {
@@ -120,8 +142,8 @@ describe('Super Admin chooses features for a company', () => {
     const p = await svc.planFeaturesPreview('professional');
     const byKey = Object.fromEntries(p.features.map((f) => [f.key, f.included]));
     expect(p.code).toBe('PROFESSIONAL');
-    expect(byKey.autoAssignment).toBe(true); // Professional and above
-    expect(byKey.whatsappNotifications).toBe(false); // Enterprise only
+    expect(byKey.autoAssignment).toBe(true);
+    expect(byKey.whatsappNotifications).toBe(false);
     await expect(svc.planFeaturesPreview('GOLD')).rejects.toThrow(/does not exist/);
   });
 });

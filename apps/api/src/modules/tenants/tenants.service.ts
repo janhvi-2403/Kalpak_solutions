@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
 import { effectiveUserQuota, readLimitAdjustments } from '../../core/entitlements/limit-adjustments';
-import { FEATURE_KEYS, FEATURES, FeatureKey, defaultFeatureFor, isFeatureKey } from '../../core/entitlements/features';
+import { FEATURE_KEYS, FEATURES, FeatureKey, defaultFeatureFor } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
 import { logger } from '@kalpak/logger';
 import { AuditService } from '../audit/audit.service';
@@ -17,9 +17,9 @@ import { MailService } from '../../core/mail/mail.service';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
 import { AuditEventType, RESERVED_SUBDOMAINS, SystemRole, TenantStatus } from '@kalpak/types';
-import { CreateManagedCompanyDto } from './dto/create-managed-company.dto';
+import { CreateManagedCompanyDto, CustomSetupDto } from './dto/create-managed-company.dto';
 import { generateSessionToken, hashToken } from '@kalpak/auth';
-import { findPlan, planCodeOf, planLabel, userQuotaOf } from '../../core/billing/plan-catalog';
+import { CUSTOM_PLAN_STATUS, customPlanCodeFor, findPlan, isCustomPlanCode, planCodeOf, planLabel, UNLIMITED, userQuotaOf } from '../../core/billing/plan-catalog';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 
 /**
@@ -1205,11 +1205,14 @@ export class TenantsService {
     let starterCount = 0;
     let professionalCount = 0;
     let enterpriseCount = 0;
+    let customCount = 0;
 
     for (const tenant of dbTenants) {
-      const { tier: plan } = currentPlanOf(tenant, now);
+      const { tier: plan, plan: code } = currentPlanOf(tenant, now);
 
-      if (plan === 'ENTERPRISE') {
+      if (isCustomPlanCode(code)) {
+        customCount++;
+      } else if (plan === 'ENTERPRISE') {
         enterpriseCount++;
       } else if (plan === 'PROFESSIONAL') {
         professionalCount++;
@@ -1360,6 +1363,7 @@ export class TenantsService {
         starter: starterCount,
         professional: professionalCount,
         enterprise: enterpriseCount,
+        custom: customCount,
       },
       revenueMetrics: {
         mrr,
@@ -1407,12 +1411,17 @@ export class TenantsService {
             trialDenied: typeof settings.trialDenied === 'string',
           },
           plan,
-          planName: nameOfPlan(plan),
+          planName: isCustomPlanCode(plan) || settings.accessType === 'CUSTOM' ? 'Custom' : nameOfPlan(plan),
           planState: cur.state,
           // MANUAL = access given by the Super Admin; otherwise bought (PAID), trial or expired
-          accessType: cur.state === 'PAID' && isManualAccess(sub) ? 'MANUAL' : cur.state,
+          accessType:
+            isCustomPlanCode(plan) || (cur.state !== 'PAID' && settings.accessType === 'CUSTOM')
+              ? 'CUSTOM'
+              : cur.state === 'PAID' && isManualAccess(sub)
+                ? 'MANUAL'
+                : cur.state,
           billingCycle: sub?.billingCycle || 'ANNUAL',
-          amount: sub?.amount ? Number(sub.amount) : (cur.tier === 'ENTERPRISE' ? 143988 : cur.tier === 'PROFESSIONAL' ? 67188 : 28788),
+          amount: sub ? Number(sub.amount) || 0 : (cur.tier === 'ENTERPRISE' ? 143988 : cur.tier === 'PROFESSIONAL' ? 67188 : 28788),
           startsAt: sub?.startsAt || t.createdAt,
           endsAt: sub?.endsAt || (t.policy?.subscriptionEndsAt) || null,
           createdAt: t.createdAt,
@@ -1546,7 +1555,7 @@ export class TenantsService {
         settings: {
           ...currentSettings,
           selectedPlan: dto.plan,
-          accessType: isManual ? 'MANUAL' : 'SUBSCRIPTION',
+          accessType: isCustomPlanCode(planInfo.code) ? 'CUSTOM' : isManual ? 'MANUAL' : 'SUBSCRIPTION',
         },
       },
     });
@@ -1583,10 +1592,92 @@ export class TenantsService {
    * Super Admin adds a company by hand: the company gets the chosen plan until the chosen date,
    * without paying online, and its Client Admin is e-mailed an invite to set a password.
    */
+  /**
+   * A custom company's features and limits, kept in its private plan record (never on sale,
+   * not in plan lists). Every feature key is written, so nothing falls back to a plan default.
+   */
+  async saveCustomSetup(tenantId: string, companyName: string, setup: { features: Record<string, unknown>; limits: Partial<Record<'maxUsers' | 'maxDepartments' | 'maxTicketsMonthly' | 'aiCallsMonthly', unknown>> }) {
+    const code = customPlanCodeFor(tenantId);
+    const features: Record<string, boolean> = {};
+    for (const key of FEATURE_KEYS) features[key] = setup.features?.[key] === true;
+    const num = (v: unknown, min: number) => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Math.floor(Number(v));
+      if (!Number.isFinite(n) || n < min) throw new BadRequestException('Limits must be whole numbers (or unlimited).');
+      return n >= UNLIMITED ? null : n;
+    };
+    const limits = {
+      maxUsers: num(setup.limits?.maxUsers, 1),
+      maxDepartments: num(setup.limits?.maxDepartments, 1),
+      maxTicketsMonthly: num(setup.limits?.maxTicketsMonthly, 1),
+      aiCallsMonthly: num(setup.limits?.aiCallsMonthly, 0),
+    };
+    // Stored the way plan records keep limits: a number, or "Unlimited"
+    const stored = Object.fromEntries(Object.entries(limits).map(([k, v]) => [k, v === null ? 'Unlimited' : v]));
+    const data = {
+      name: 'Custom',
+      description: `Custom setup for ${companyName}`.slice(0, 500),
+      monthlyPrice: 0,
+      annualMonthlyPrice: 0,
+      annualTotalPrice: 0,
+      discountPercent: 0,
+      trialDays: 0,
+      isFreeTrialAllowed: false,
+      status: CUSTOM_PLAN_STATUS,
+      displayOrder: 9999,
+      limits: stored,
+      features,
+      highlights: [] as string[],
+    };
+    await (this.prisma as any).subscriptionPlan.upsert({ where: { code }, create: { code, ...data }, update: data });
+    return { code, features, limits };
+  }
+
+  /** Super Admin changes a custom company's features and limits; applies immediately. */
+  async updateCustomSetup(tenantId: string, actorId: string, dto: CustomSetupDto) {
+    const tenant = await this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, settings: true } });
+    if (!tenant) throw new NotFoundException('Company not found');
+    const settings = (tenant.settings ?? {}) as Record<string, unknown>;
+    const active = await this.prisma.subscription.findFirst({
+      where: { tenantId, status: 'ACTIVE' },
+      orderBy: { createdAt: 'desc' },
+      select: { plan: true, planCode: true },
+    });
+    if (!(active ? isCustomPlanCode(planCodeOf(active)) : settings.accessType === 'CUSTOM')) {
+      throw new BadRequestException(`${tenant.name} is on a plan, not a custom setup. Change its features with the plan switches.`);
+    }
+    const setup = await this.saveCustomSetup(tenantId, tenant.name, dto);
+    await this.prisma.tenantPolicy.update({
+      where: { tenantId },
+      data: {
+        maxUsersQuota: setup.limits.maxUsers ?? UNLIMITED,
+        // A custom company has no plan switches on top: its setup is the whole truth
+        featureOverrides: {},
+        limitAdjustments: {},
+        ...(!setup.features.autoAssignment && { assignmentStrategy: 'MANUAL_DEPT_HEAD' as const }),
+      },
+    });
+    this.entitlements?.invalidate(tenantId);
+    try {
+      await this.auditService.record({
+        tenantId,
+        actorId,
+        eventType: AuditEventType.POLICY_UPDATED,
+        resourceType: 'TENANT',
+        resourceId: tenantId,
+        action: 'SUPER_ADMIN_CHANGED_CUSTOM_SETUP',
+        metadata: { features: setup.features, limits: setup.limits } as any,
+      });
+    } catch (e: any) {
+      logger.warn({ tenantId, error: e?.message }, '[TenantsService] Could not record custom setup change');
+    }
+    return { success: true, message: `Saved. ${tenant.name} now has the features and limits you chose.` };
+  }
+
   /** Audit log entry when the Super Admin changes one company's features or limits. */
   async recordCompanyCustomization(tenantId: string, actorId: string, changes: { overrides?: unknown; limitAdjustments?: unknown }) {
-    await this.auditService
-      .record({
+    try {
+      await this.auditService.record({
         tenantId,
         actorId,
         eventType: AuditEventType.POLICY_UPDATED,
@@ -1597,8 +1688,10 @@ export class TenantsService {
           ...(changes.overrides !== undefined && { featureChanges: changes.overrides }),
           ...(changes.limitAdjustments !== undefined && { limitChanges: changes.limitAdjustments }),
         } as any,
-      })
-      .catch((e: any) => logger.warn({ tenantId, error: e?.message }, '[TenantsService] Could not record feature change'));
+      });
+    } catch (e: any) {
+      logger.warn({ tenantId, error: e?.message }, '[TenantsService] Could not record feature change');
+    }
   }
 
   /** Super Admin: what a plan includes (features and limits), shown before giving it to a company. */
@@ -1632,9 +1725,6 @@ export class TenantsService {
     if (await this.prisma.tenant.findUnique({ where: { slug }, select: { id: true } })) {
       throw new ConflictException(`The web address "${slug}" is already used by another company.`);
     }
-    const planInfo = await findPlan(this.prisma, dto.plan);
-    if (!planInfo) throw new BadRequestException(`Plan '${dto.plan}' does not exist.`);
-
     const endsAt = endOfAccessDay(dto.accessUntil);
     const now = Date.now();
     if (Number.isNaN(endsAt.getTime()) || endsAt.getTime() <= now) {
@@ -1656,8 +1746,7 @@ export class TenantsService {
           phoneNumber: phone,
           country: 'India',
           timezone: 'Asia/Kolkata',
-          selectedPlan: planInfo.code,
-          accessType: 'MANUAL',
+          accessType: 'CUSTOM',
           addedBySuperAdminId: actorId,
           onboarding: { completed: true, currentStep: 9 },
         },
@@ -1665,33 +1754,23 @@ export class TenantsService {
     });
 
     try {
+      // Its own features and limits, kept in a private plan record, then access until the date
+      const setup = await this.saveCustomSetup(tenant.id, name, dto);
       await this.updateTenantSubscription(tenant.id, actorId, {
-        plan: planInfo.code,
+        plan: setup.code,
         status: 'ACTIVE',
         endsAt: endsAt.toISOString(),
-        billingCycle: dto.billingCycle,
         manual: true,
       });
-      // Features switched on or off for this company only (the rest follow the plan)
-      const featureOverrides: Record<string, boolean> = {};
-      for (const [k, v] of Object.entries(dto.featureOverrides ?? {})) {
-        if (isFeatureKey(k) && typeof v === 'boolean') featureOverrides[k] = v;
-      }
-      const hasOverrides = Object.keys(featureOverrides).length > 0;
-      // Extra (or fewer) users, departments, tickets or AI calls than the plan gives
-      const limitAdjustments = readLimitAdjustments(dto.limitAdjustments);
-      const hasLimits = Object.keys(limitAdjustments).length > 0;
-      if (ticketPrefix || hasOverrides || hasLimits) {
-        await this.prisma.tenantPolicy.update({
-          where: { tenantId: tenant.id },
-          data: {
-            ...(ticketPrefix && { ticketPrefix }),
-            ...(hasOverrides && { featureOverrides }),
-            ...(hasLimits && { limitAdjustments }),
-          },
-        });
-        this.entitlements?.invalidate(tenant.id);
-      }
+      await this.prisma.tenantPolicy.update({
+        where: { tenantId: tenant.id },
+        data: {
+          ...(ticketPrefix && { ticketPrefix }),
+          // Without automatic assignment the department head assigns
+          ...(!setup.features.autoAssignment && { assignmentStrategy: 'MANUAL_DEPT_HEAD' as const }),
+        },
+      });
+      this.entitlements?.invalidate(tenant.id);
       const invite = await this.createInvitation(tenant.id, actorId, {
         email: adminEmail,
         role: SystemRole.CLIENT_ADMIN,
@@ -1706,17 +1785,16 @@ export class TenantsService {
         resourceType: 'TENANT',
         resourceId: tenant.id,
         action: 'SUPER_ADMIN_ADDED_COMPANY',
-        metadata: { slug, companyName: name, plan: planInfo.code, accessUntil: endsAt.toISOString(), adminEmail, featureOverrides, limitAdjustments },
+        metadata: { slug, companyName: name, custom: true, features: setup.features, limits: setup.limits, accessUntil: endsAt.toISOString(), adminEmail } as any,
       });
 
       const delivered = Boolean(invite.invitation?.emailDelivered) && !invite.invitation?.sandboxRerouted;
       return {
         success: true,
         message: delivered
-          ? `${name} is added on ${planInfo.name} until ${endsAt.toLocaleDateString('en-IN')}. An invite was e-mailed to ${adminEmail}.`
-          : `${name} is added on ${planInfo.name} until ${endsAt.toLocaleDateString('en-IN')}. The invite e-mail could not be sent; copy the invite link and send it to ${adminEmail}.`,
+          ? `${name} is set up until ${endsAt.toLocaleDateString('en-IN')}. An invite was e-mailed to ${adminEmail}.`
+          : `${name} is set up until ${endsAt.toLocaleDateString('en-IN')}. The invite e-mail could not be sent; copy the invite link and send it to ${adminEmail}.`,
         tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
-        plan: planInfo.code,
         accessUntil: endsAt.toISOString(),
         invitation: {
           email: adminEmail,
@@ -2030,6 +2108,10 @@ export class TenantsService {
     );
 
     this.entitlements?.invalidate(tenant.id);
+    // A custom company's private setup record goes with it
+    await (this.prisma as any).subscriptionPlan
+      .deleteMany({ where: { code: customPlanCodeFor(tenant.id) } })
+      .catch(() => undefined);
     logger.warn({ tenantId: tenant.id, slug: tenant.slug, deletedLogins: userIds.length, actorId }, 'Company permanently deleted');
     return {
       success: true,

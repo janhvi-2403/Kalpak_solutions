@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
@@ -19,7 +20,7 @@ import { TenantsService } from './tenants.service';
 import { SwitchTenantDto } from './dto/switch-tenant.dto';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
-import { CreateManagedCompanyDto } from './dto/create-managed-company.dto';
+import { CreateManagedCompanyDto, CustomSetupDto } from './dto/create-managed-company.dto';
 import { UpdateTenantPolicyDto } from './dto/update-tenant-policy.dto';
 import { IsObject, IsOptional } from 'class-validator';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
@@ -295,6 +296,14 @@ export class TenantsController {
     return this.entitlementsView(tenantCtx.tenantId);
   }
 
+  @Get('feature-catalog')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: every feature that can be given to a company' })
+  getFeatureCatalog() {
+    return FEATURE_KEYS.map((key) => ({ key, label: FEATURES[key].label }));
+  }
+
   @Get('plan-features/:code')
   @UseGuards(PermissionsGuard)
   @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
@@ -368,6 +377,14 @@ export class TenantsController {
   @ApiOperation({ summary: 'Super Admin: add a company by hand with a plan until a date; its Client Admin gets an invite' })
   async createManagedCompany(@CurrentUser() user: UserPrincipal, @Body() dto: CreateManagedCompanyDto) {
     return this.tenantsService.createManagedCompany(user.id, dto);
+  }
+
+  @Put(':id/custom-setup')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: "Super Admin: change a custom company's features and limits" })
+  async updateCustomSetup(@Param('id', ParseUUIDPipe) tenantId: string, @CurrentUser() user: UserPrincipal, @Body() dto: CustomSetupDto) {
+    return this.tenantsService.updateCustomSetup(tenantId, user.id, dto);
   }
 
   @Patch(':id/subscription')

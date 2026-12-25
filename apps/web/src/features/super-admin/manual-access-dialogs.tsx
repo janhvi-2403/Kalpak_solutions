@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Building2, CalendarClock, Check, Copy, KeyRound, Minus, X } from 'lucide-react';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 import { LimitAdjuster, type LimitAdjustments } from './limit-adjuster';
+import { CustomSetupEditor, EMPTY_CUSTOM_SETUP, type CustomSetup } from './custom-setup-editor';
 
 interface PlanOption {
   code: string;
@@ -209,9 +210,8 @@ function Shell({ title, kicker, icon, onClose, children }: { title: string; kick
   );
 }
 
-/** Super Admin adds a company by hand: plan until a date, Client Admin invited by e-mail. */
+/** Super Admin adds a custom company: its own features and limits until a date, Client Admin invited by e-mail. */
 export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const plans = usePlanOptions();
   const [form, setForm] = useState({
     companyName: '',
     slug: '',
@@ -219,11 +219,9 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
     adminName: '',
     adminEmail: '',
     adminPhone: '',
-    plan: 'PROFESSIONAL',
     accessUntil: dayFromToday(365),
   });
-  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
-  const [limitAdjustments, setLimitAdjustments] = useState<LimitAdjustments>({});
+  const [setup, setSetup] = useState<CustomSetup>(EMPTY_CUSTOM_SETUP);
   const [slugTouched, setSlugTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -249,10 +247,9 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
           adminName: form.adminName.trim(),
           adminEmail: form.adminEmail.trim(),
           adminPhone: form.adminPhone.trim() || undefined,
-          plan: form.plan,
           accessUntil: form.accessUntil,
-          ...(Object.keys(overrides).length > 0 && { featureOverrides: overrides }),
-          ...(Object.keys(limitAdjustments).length > 0 && { limitAdjustments }),
+          features: setup.features,
+          limits: setup.limits,
         }),
       });
       setResult({ message: res.message, inviteUrl: res.invitation?.inviteUrl, emailDelivered: Boolean(res.invitation?.emailDelivered) });
@@ -266,7 +263,7 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
 
   if (result) {
     return (
-      <Shell title="Company added" kicker="Manual access" icon={<Check className="h-5 w-5" />} onClose={onClose}>
+      <Shell title="Company added" kicker="Custom setup by Kalpak" icon={<Check className="h-5 w-5" />} onClose={onClose}>
         <div className="space-y-4 text-xs">
           <p className={`rounded-xl border p-3 font-semibold ${result.emailDelivered ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
             {result.message}
@@ -304,12 +301,11 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
   }
 
   return (
-    <Shell title="Add a company" kicker="Manual access (given by Kalpak)" icon={<Building2 className="h-5 w-5" />} onClose={onClose}>
+    <Shell title="Add a company" kicker="Custom setup by Kalpak" icon={<Building2 className="h-5 w-5" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3.5 text-xs">
         <p className="rounded-xl bg-slate-50 p-3 text-slate-600">
-          The company gets the plan you choose until the date you choose, with no online payment. Its features and limits follow that plan; below
-          you can add or remove single features and give more or fewer users, departments, tickets or AI calls (or later with the Features
-          button). When the date passes, the company is paused like an unpaid one.
+          No plan and no online payment: you tick exactly the features this company gets and set its limits, until the date you choose.
+          Its Client Admin gets an invite e-mail. When the date passes, the company is paused until you extend it.
         </p>
 
         <div className="space-y-1">
@@ -362,38 +358,14 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
         </div>
 
         <div className="border-t border-slate-100 pt-3 font-black uppercase tracking-wider text-[11px] text-slate-500">Access</div>
-        <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1">
-            <label className="font-bold text-slate-700">Plan</label>
-            <select
-              className={field}
-              value={form.plan}
-              onChange={(e) => {
-                set('plan', e.target.value);
-                setOverrides({});
-              }}
-              required
-            >
-              {plans.map((p) => (
-                <option key={p.code} value={p.code}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="space-y-1">
-            <label className="font-bold text-slate-700">Access until</label>
-            <input type="date" className={field} value={form.accessUntil} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => set('accessUntil', e.target.value)} required />
-          </div>
+        <div className="space-y-1">
+          <label className="font-bold text-slate-700">Access until</label>
+          <input type="date" className={field} value={form.accessUntil} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => set('accessUntil', e.target.value)} required />
+          <p className="text-[11px] text-slate-500">Starts today. You can extend it later with the calendar button.</p>
         </div>
 
-        <PlanFeaturesPicker
-          planCode={form.plan}
-          overrides={overrides}
-          onChange={setOverrides}
-          limitAdjustments={limitAdjustments}
-          onLimitsChange={setLimitAdjustments}
-        />
+        <div className="border-t border-slate-100 pt-3" />
+        <CustomSetupEditor value={setup} onChange={setSetup} disabled={busy} />
 
         {error && <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-800">{error}</p>}
 
@@ -422,7 +394,10 @@ export function ManualAccessDialog({
 }) {
   const plans = usePlanOptions();
   const currentEnd = company.planExpiry && /^\d{4}-\d{2}-\d{2}$/.test(company.planExpiry) ? company.planExpiry : '';
-  const [plan, setPlan] = useState((company.planCode || 'PROFESSIONAL').toUpperCase());
+  const isCustom = company.accessType === 'CUSTOM' || String(company.planCode || '').toUpperCase().startsWith('CUSTOM-');
+  // A custom company keeps its own setup; only the date changes, unless it is put on a plan
+  const [toPlan, setToPlan] = useState(false);
+  const [plan, setPlan] = useState(isCustom ? 'PROFESSIONAL' : (company.planCode || 'PROFESSIONAL').toUpperCase());
   const [until, setUntil] = useState(currentEnd && currentEnd > dayFromToday(0) ? currentEnd : dayFromToday(365));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -434,7 +409,12 @@ export function ManualAccessDialog({
     try {
       const res = await apiClient<{ message: string }>(`/tenants/${company.id}/subscription`, {
         method: 'PATCH',
-        body: JSON.stringify({ plan, status: 'ACTIVE', endsAt: `${until}T23:59:59+05:30`, manual: true }),
+        body: JSON.stringify({
+          plan: isCustom && !toPlan ? String(company.planCode).toUpperCase() : plan,
+          status: 'ACTIVE',
+          endsAt: `${until}T23:59:59+05:30`,
+          manual: true,
+        }),
       });
       onSaved(res.message || `Access saved for ${company.name}.`);
     } catch (err) {
@@ -445,32 +425,42 @@ export function ManualAccessDialog({
   };
 
   return (
-    <Shell title={company.name} kicker="Manual access (given by Kalpak)" icon={<CalendarClock className="h-5 w-5" />} onClose={onClose}>
+    <Shell title={company.name} kicker={isCustom ? 'Custom setup by Kalpak' : 'Manual access (given by Kalpak)'} icon={<CalendarClock className="h-5 w-5" />} onClose={onClose}>
       <form onSubmit={save} className="space-y-3.5 text-xs">
         <p className="rounded-xl bg-slate-50 p-3 text-slate-600">
-          {company.accessType === 'MANUAL'
+          {isCustom && !toPlan
+            ? 'Custom company: change how long its access lasts. Its features and limits stay as set (change them with the Features button).'
+            : company.accessType === 'MANUAL'
             ? 'This company has manual access. Change its plan or extend its last day here.'
             : 'Give this company a plan until a date without online payment. This replaces its current plan.'}
         </p>
         <div className="grid grid-cols-2 gap-3">
+          {(!isCustom || toPlan) && (
           <div className="space-y-1">
-            <label className="font-bold text-slate-700">Plan</label>
-            <select className={field} value={plan} onChange={(e) => setPlan(e.target.value)} required>
-              {plans.map((p) => (
-                <option key={p.code} value={p.code}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
+              <label className="font-bold text-slate-700">Plan</label>
+              <select className={field} value={plan} onChange={(e) => setPlan(e.target.value)} required>
+                {plans.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="space-y-1">
             <label className="font-bold text-slate-700">Access until</label>
             <input type="date" className={field} value={until} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => setUntil(e.target.value)} required />
           </div>
         </div>
-        <PlanFeaturesPicker planCode={plan} />
-        <p className="text-[11px] text-slate-500">Features and limits changed for this company only stay as they are (an extra +10 users stays +10 on the new plan); change them with
-          the Features button.</p>
+        {isCustom && (
+          <label className="flex items-start gap-2 text-[11px] text-slate-600">
+            <input type="checkbox" checked={toPlan} onChange={(e) => setToPlan(e.target.checked)} className="mt-0.5 h-3.5 w-3.5 accent-orange-600" />
+            Put this company on a normal plan instead (its custom setup stops)
+          </label>
+        )}
+        {(!isCustom || toPlan) && <PlanFeaturesPicker planCode={plan} />}
+        {!isCustom && <p className="text-[11px] text-slate-500">Features and limits changed for this company only stay as they are (an extra +10 users stays +10 on the new plan); change them with
+          the Features button.</p>}
         <p className="flex items-start gap-1.5 text-[11px] text-slate-500">
           <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           To stop access before this date, use Suspend on the company row.

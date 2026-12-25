@@ -5,6 +5,7 @@ import { Dialog } from '@/components/ui/dialog';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 import type { Entitlements, FeatureKey } from '@/lib/entitlements';
 import { LimitAdjuster, type LimitAdjustments } from './limit-adjuster';
+import { CustomSetupEditor, type CustomSetup } from './custom-setup-editor';
 
 const SOURCE_TEXT: Record<Entitlements['source'], string> = {
   SUBSCRIPTION: 'from their paid subscription',
@@ -31,6 +32,9 @@ export function CompanyFeaturesDialog({
   const [limitDraft, setLimitDraft] = useState<LimitAdjustments>({});
   const [savingLimits, setSavingLimits] = useState(false);
   const [limitsSaved, setLimitsSaved] = useState(false);
+  // Custom company: the whole setup (ticks + actual limits) is edited and saved together
+  const [customDraft, setCustomDraft] = useState<CustomSetup | null>(null);
+  const [customSaved, setCustomSaved] = useState<string | null>(null);
 
   useEffect(() => {
     if (!tenant) return;
@@ -40,6 +44,8 @@ export function CompanyFeaturesDialog({
       .then((d) => {
         setData(d);
         setLimitDraft(d.limitAdjustments ?? {});
+        setCustomDraft(d.custom ? setupOf(d) : null);
+        setCustomSaved(null);
       })
       .catch(() => setError('Could not load this company’s features.'));
   }, [tenant]);
@@ -59,6 +65,26 @@ export function CompanyFeaturesDialog({
       setError(err instanceof ApiClientError ? err.errorResponse.message : 'Could not save.');
     } finally {
       setBusyKey(null);
+    }
+  };
+
+  const saveCustom = async () => {
+    if (!tenant || !customDraft) return;
+    setSavingLimits(true);
+    setError(null);
+    try {
+      const res = await apiClient<{ message: string }>(`/tenants/${tenant.id}/custom-setup`, {
+        method: 'PUT',
+        body: JSON.stringify(customDraft),
+      });
+      const next = await apiClient<Entitlements>(`/tenants/${tenant.id}/features`);
+      setData(next);
+      setCustomDraft(setupOf(next));
+      setCustomSaved(res.message || 'Saved.');
+    } catch (err) {
+      setError(err instanceof ApiClientError ? String(err.errorResponse.message) : 'Could not save.');
+    } finally {
+      setSavingLimits(false);
     }
   };
 
@@ -97,7 +123,33 @@ export function CompanyFeaturesDialog({
     >
       {error && <p className="mb-3 text-sm text-rose-700">{error}</p>}
       {!data && !error && <p className="text-sm text-slate-500">Loading...</p>}
-      {data && (
+      {data?.custom && customDraft && (
+        <div className="space-y-3">
+          <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+            Custom setup by Kalpak: this company gets exactly what is ticked here, with these limits. Saving applies it right away.
+          </p>
+          <CustomSetupEditor
+            value={customDraft}
+            onChange={(v) => {
+              setCustomDraft(v);
+              setCustomSaved(null);
+            }}
+            disabled={savingLimits}
+          />
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+            {customSaved && <span className="text-[11px] font-semibold text-emerald-700">{customSaved}</span>}
+            <button
+              type="button"
+              disabled={savingLimits || JSON.stringify(customDraft) === JSON.stringify(setupOf(data))}
+              onClick={saveCustom}
+              className="rounded-lg bg-orange-600 px-4 py-2 text-xs font-bold text-white hover:bg-orange-500 disabled:opacity-40"
+            >
+              {savingLimits ? 'Saving...' : 'Save setup'}
+            </button>
+          </div>
+        </div>
+      )}
+      {data && !data.custom && (
         <div className="space-y-3">
           <p className="text-xs text-slate-600">
             Plan: <strong>{data.planName}</strong> ({SOURCE_TEXT[data.source]})
@@ -185,4 +237,18 @@ export function CompanyFeaturesDialog({
       )}
     </Dialog>
   );
+}
+
+/** A custom company's setup as the editor shows it, from what the server says it has */
+function setupOf(e: Entitlements): CustomSetup {
+  const l = e.limits ?? e.planLimits;
+  return {
+    features: Object.fromEntries(e.catalog.map((f) => [f.key, f.enabled])),
+    limits: {
+      maxUsers: l?.maxUsers ?? null,
+      maxDepartments: l?.maxDepartments ?? null,
+      maxTicketsMonthly: l?.maxTicketsMonthly ?? null,
+      aiCallsMonthly: l?.aiCallsMonthly ?? null,
+    },
+  };
 }

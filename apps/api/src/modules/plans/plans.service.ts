@@ -91,6 +91,8 @@ export class PlansService implements OnModuleInit {
   async getAllPlansForManagement(): Promise<PlanDefinition[]> {
     try {
       const dbPlans = await (this.prisma as any).subscriptionPlan.findMany({
+        // Custom companies' private setups are not plans to manage or sell
+        where: { status: { not: 'PRIVATE' } },
         orderBy: { displayOrder: 'asc' },
       });
 

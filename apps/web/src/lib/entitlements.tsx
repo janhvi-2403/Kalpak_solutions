@@ -41,6 +41,8 @@ export interface Entitlements {
   /** FULL, GRACE (plan ended, renew soon) or BLOCKED (read-only until a plan is bought) */
   access?: 'FULL' | 'GRACE' | 'BLOCKED';
   graceEndsAt?: string | null;
+  /** Custom company: set up by Kalpak with its own features and limits, no plan to buy */
+  custom?: boolean;
   /** USED_BEFORE when this business already had its free trial */
   trialDenied?: string | null;
   /** The plan's own limits, before the Super Admin's change for this company */
@@ -108,6 +110,18 @@ export function useEntitlements() {
 
 /** Small "Professional plan" badge with a link to upgrade. */
 export function UpgradeBadge({ plan }: { plan: string }) {
+  const { entitlements } = useEntitlements();
+  // A custom company (set up by Kalpak) has nothing to upgrade: Kalpak adds features
+  if (entitlements?.custom) {
+    return (
+      <span
+        className="ml-2 inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-600"
+        title="Not part of your company's setup. Contact Kalpak to add it."
+      >
+        🔒 Not in your setup
+      </span>
+    );
+  }
   return (
     <Link
       href="/dashboard/subscription"

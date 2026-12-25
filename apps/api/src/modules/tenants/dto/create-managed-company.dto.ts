@@ -1,7 +1,39 @@
-import { IsDateString, IsEmail, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsDateString, IsEmail, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength, ValidateIf, ValidateNested } from 'class-validator';
+import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
-/** Super Admin adds a company by hand: access is given by Kalpak, no online payment. */
+/** Limits of a custom company: actual numbers; null = unlimited */
+export class CustomLimitsDto {
+  @ApiPropertyOptional({ example: 25, nullable: true })
+  @ValidateIf((_o, v) => v !== null)
+  @IsInt({ message: 'Staff users must be a whole number' })
+  @Min(1, { message: 'Allow at least 1 staff user' })
+  @Max(9998)
+  maxUsers!: number | null;
+
+  @ApiPropertyOptional({ example: 5, nullable: true })
+  @ValidateIf((_o, v) => v !== null)
+  @IsInt({ message: 'Departments must be a whole number' })
+  @Min(1, { message: 'Allow at least 1 department' })
+  @Max(9998)
+  maxDepartments!: number | null;
+
+  @ApiPropertyOptional({ example: 1000, nullable: true })
+  @ValidateIf((_o, v) => v !== null)
+  @IsInt({ message: 'Tickets a month must be a whole number' })
+  @Min(1, { message: 'Allow at least 1 ticket a month' })
+  @Max(999999)
+  maxTicketsMonthly!: number | null;
+
+  @ApiPropertyOptional({ example: 500, nullable: true, description: '0 = no AI' })
+  @ValidateIf((_o, v) => v !== null)
+  @IsInt({ message: 'AI calls a month must be a whole number' })
+  @Min(0)
+  @Max(999999)
+  aiCallsMonthly!: number | null;
+}
+
+/** Super Admin adds a custom company: Kalpak chooses its features and limits, no plan or online payment. */
 export class CreateManagedCompanyDto {
   @ApiProperty({ example: 'Infosys' })
   @IsString()
@@ -39,34 +71,31 @@ export class CreateManagedCompanyDto {
   @MaxLength(30)
   adminPhone?: string;
 
-  @ApiProperty({ example: 'PROFESSIONAL', description: 'Any plan code the Super Admin created' })
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(50)
-  plan!: string;
-
   @ApiProperty({ example: '2027-12-31', description: 'Last day of access' })
   @IsDateString({}, { message: 'Access until must be a date' })
   accessUntil!: string;
 
-  @ApiPropertyOptional({ enum: ['MONTHLY', 'ANNUAL'] })
-  @IsOptional()
-  @IsIn(['MONTHLY', 'ANNUAL'])
-  billingCycle?: 'MONTHLY' | 'ANNUAL';
-
-  @ApiPropertyOptional({
-    example: { whatsappNotifications: true, chatbot: false },
-    description: 'Features switched on or off for this company only; features not listed follow the plan',
+  @ApiProperty({
+    example: { autoAssignment: true, whatsappNotifications: false },
+    description: 'Every extra feature, ticked (true) or not; basic ticketing is always included',
   })
-  @IsOptional()
   @IsObject()
-  featureOverrides?: Record<string, boolean>;
+  features!: Record<string, boolean>;
 
-  @ApiPropertyOptional({
-    example: { maxUsers: 10, maxDepartments: 'UNLIMITED' },
-    description: "Change to the plan's limits for this company: number added (negative takes away) or UNLIMITED",
-  })
-  @IsOptional()
+  @ApiProperty({ type: () => CustomLimitsDto })
+  @ValidateNested()
+  @Type(() => CustomLimitsDto)
+  limits!: CustomLimitsDto;
+}
+
+/** Super Admin changes a custom company's features and limits */
+export class CustomSetupDto {
+  @ApiProperty({ example: { autoAssignment: true } })
   @IsObject()
-  limitAdjustments?: Record<string, number | 'UNLIMITED'>;
+  features!: Record<string, boolean>;
+
+  @ApiProperty({ type: () => CustomLimitsDto })
+  @ValidateNested()
+  @Type(() => CustomLimitsDto)
+  limits!: CustomLimitsDto;
 }

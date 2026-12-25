@@ -75,10 +75,21 @@ const BUILT_IN_PRICE: Record<PlanTierCode, number> = Object.fromEntries(
   INITIAL_CANONICAL_PLANS.map((p) => [p.code, p.monthlyPrice]),
 ) as Record<PlanTierCode, number>;
 
+/**
+ * A custom company (set up by Kalpak, not bought) keeps its own features and limits in a private
+ * plan record, code CUSTOM-<company id>, status PRIVATE: never on sale or in plan lists.
+ */
+export const CUSTOM_PLAN_PREFIX = 'CUSTOM-';
+export const CUSTOM_PLAN_STATUS = 'PRIVATE';
+export const isCustomPlanCode = (code: unknown) => String(code ?? '').toUpperCase().startsWith(CUSTOM_PLAN_PREFIX);
+export const customPlanCodeFor = (tenantId: string) => `${CUSTOM_PLAN_PREFIX}${tenantId.replace(/-/g, '').toUpperCase()}`;
+
 /** Built-in plan a plan is filed under: itself, or the closest built-in plan by monthly price. */
 export function tierFor(code: string, monthlyPrice: number): PlanTierCode {
   const c = String(code).toUpperCase();
   if (c in PLAN_RANK) return c as PlanTierCode;
+  // A custom setup has every option open (its own record says what is on); limit messages say "contact Kalpak"
+  if (isCustomPlanCode(c)) return 'ENTERPRISE';
   if (monthlyPrice >= BUILT_IN_PRICE.ENTERPRISE) return 'ENTERPRISE';
   if (monthlyPrice >= BUILT_IN_PRICE.PROFESSIONAL) return 'PROFESSIONAL';
   return 'STARTER';
@@ -145,6 +156,7 @@ export async function activePlans(prisma: any): Promise<PlanInfo[]> {
 /** Display name of a plan code, without a database read. */
 export const planLabel = (plan: string) => {
   const c = String(plan ?? '').toUpperCase();
+  if (isCustomPlanCode(c)) return 'Custom';
   const built = BUILT_IN_PLANS.find((p) => p.code === c);
   if (built) return built.name;
   return c

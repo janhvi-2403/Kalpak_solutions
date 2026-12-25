@@ -1,8 +1,8 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { activateDueSubscriptions } from '../billing/plan-schedule';
-import { AI_CALLS_MONTHLY_DEFAULT, findPlan, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
-import { defaultFeatureFor, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
+import { AI_CALLS_MONTHLY_DEFAULT, customPlanCodeFor, findPlan, isCustomPlanCode, planCodeOf, PlanInfo, PlanLimits, trialEndsAtOf, trialPlanFor } from '../billing/plan-catalog';
+import { defaultFeatureFor, FEATURES, FEATURE_KEYS, FeatureKey, isFeatureKey, PLAN_NAMES, PlanCode, upgradeMessage } from './features';
 import { applyLimitAdjustments, cleanAdjustment, isLimitKey, LimitAdjustment, LimitAdjustments, readLimitAdjustments } from './limit-adjustments';
 
 export type PlanSource = 'SUBSCRIPTION' | 'GRACE' | 'TRIAL' | 'EXPIRED' | 'NONE';
@@ -18,6 +18,8 @@ export type AccessState = 'FULL' | 'GRACE' | 'BLOCKED';
 export const GRACE_DAYS = 3;
 
 export type LimitKey = keyof PlanLimits;
+
+const FEATURE_LABEL = (f: FeatureKey) => FEATURES[f].label;
 
 const LIMIT_TEXT: Record<LimitKey, (n: number) => string> = {
   maxUsers: (n) => `Your plan allows ${n} staff member${n === 1 ? '' : 's'}.`,
@@ -46,6 +48,8 @@ export interface Entitlements {
   features: Record<FeatureKey, boolean>;
   /** Features a super admin switched on/off for this company only */
   overrides: Partial<Record<FeatureKey, boolean>>;
+  /** Custom company: set up by Kalpak with its own features and limits, no plan bought */
+  custom: boolean;
   /** The plan's own limits, before the super admin's per-company change */
   planLimits: PlanLimits;
   /** Super admin's per-company change to each limit (number added, or UNLIMITED) */
@@ -122,7 +126,11 @@ export class EntitlementsService {
       source = 'EXPIRED';
     }
     // No running plan (trial over, expired, never paid): blocked; Starter features for display.
-    if (!info && source !== 'TRIAL') info = await findPlan(this.prisma, 'STARTER');
+    if (!info && source !== 'TRIAL') {
+      // A paused custom company still shows its own setup (it stays blocked until Kalpak extends it)
+      const pausedCustom = (tenant?.settings as Record<string, unknown> | null)?.accessType === 'CUSTOM';
+      info = (pausedCustom ? await findPlan(this.prisma, customPlanCodeFor(tenantId)) : null) ?? (await findPlan(this.prisma, 'STARTER'));
+    }
     const plan: PlanCode = info?.tier ?? (allOn ? 'ENTERPRISE' : 'STARTER');
     const planCode = info?.code ?? plan;
     const planLimits: PlanLimits = info?.limits ?? { maxUsers: null, maxDepartments: null, maxTicketsMonthly: null, aiCallsMonthly: AI_CALLS_MONTHLY_DEFAULT[plan] };
@@ -145,7 +153,10 @@ export class EntitlementsService {
     }
 
     const settings = (tenant?.settings ?? {}) as Record<string, unknown>;
+    // Custom while its running setup is the private custom record (buying a plan ends it); paused ones keep the flag
+    const custom = subscription ? isCustomPlanCode(planCodeOf(subscription)) : settings.accessType === 'CUSTOM';
     const value: Entitlements = {
+      custom,
       access: source === 'SUBSCRIPTION' || source === 'TRIAL' ? 'FULL' : source === 'GRACE' ? 'GRACE' : 'BLOCKED',
       graceEndsAt: graceEndsAt ? graceEndsAt.toISOString() : null,
       trialDenied: typeof settings.trialDenied === 'string' ? settings.trialDenied : null,
@@ -171,7 +182,11 @@ export class EntitlementsService {
 
   /** Throws a clear "upgrade" error when the company's plan does not include the feature. */
   async require(tenantId: string, feature: FeatureKey): Promise<void> {
-    if (!(await this.has(tenantId, feature))) throw new ForbiddenException(upgradeMessage(feature));
+    const e = await this.get(tenantId);
+    if (e.features[feature]) return;
+    throw new ForbiddenException(
+      e.custom ? `${FEATURE_LABEL(feature)} is not part of your company's setup. Contact Kalpak to add it.` : upgradeMessage(feature),
+    );
   }
 
   /**

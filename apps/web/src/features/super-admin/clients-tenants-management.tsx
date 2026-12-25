@@ -1138,7 +1138,16 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                         >
                           {c.plan}
                         </span>
-                        {c.accessType === 'MANUAL' ? (
+                        {c.accessType === 'CUSTOM' ? (
+                          <button
+                            type="button"
+                            onClick={() => setFeaturesTarget({ id: c.id, name: c.name })}
+                            title="Set up by Kalpak with its own features and limits. Click to see or change them."
+                            className="mt-1 block w-fit rounded-md border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-[10px] font-bold text-violet-800 hover:bg-violet-100"
+                          >
+                            Custom setup
+                          </button>
+                        ) : c.accessType === 'MANUAL' ? (
                           <span className="mt-1 block w-fit rounded-md border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800" title="Access given by the Super Admin, no online payment">
                             Manual access
                           </span>
@@ -1322,7 +1331,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                           <button
                             type="button"
                             onClick={() => setManualAccessTarget(c)}
-                            title="Give or extend manual access (plan until a date, no payment)"
+                            title={c.accessType === 'CUSTOM' ? 'Extend or shorten access (custom company)' : 'Give or extend manual access (plan until a date, no payment)'}
                             className="p-1.5 rounded-xl text-slate-500 hover:text-teal-700 hover:bg-teal-50 transition-colors"
                           >
                             <CalendarClock className="w-3.5 h-3.5" />
