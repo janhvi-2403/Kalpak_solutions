@@ -2,21 +2,9 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import {
-  ArrowRight,
-  Building2,
-  Clock,
-  Loader2,
-  Play,
-  Route,
-  Settings2,
-  Tag,
-  Users,
-  Package,
-  AlertTriangle,
-} from 'lucide-react';
+import { ArrowRight, Building2, Clock, Loader2, Route, Settings2, Tag, Users, Package, AlertTriangle } from 'lucide-react';
 import { Button, Card, CardHeader, CardTitle, CardContent } from '@/components/ui';
-import { Lightbulb, Check, X, Bot } from 'lucide-react';
+import { Lightbulb, Check, X } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 
 interface DeadlineRow {
@@ -51,24 +39,6 @@ interface RoutingOverview {
   }>;
 }
 
-interface PreviewResult {
-  department: { id: string; name: string } | null;
-  departmentSource: 'MATCHED' | 'DEFAULT' | 'NONE';
-  reason: string | null;
-  methodLabel: string | null;
-  confidence: number;
-  decision: 'AUTO' | 'HEAD' | 'NONE';
-  ai: { suggestion: { departmentName: string; confidence: number; reason: string; language: string | null; provider: string } | null; note: string | null; error: string | null } | null;
-  priority: DeadlineRow['priority'];
-  priorityReason: string;
-  deadlineHours: number;
-  headAfterHours: number | null;
-  adminsAfterHours: number | null;
-  strategy: string;
-  assignee: { name: string; matchedSkill: string | null; openTickets: number } | null;
-  assignmentNote: string;
-}
-
 const STRATEGY_LABEL: Record<string, string> = {
   MANUAL_DEPT_HEAD: 'Manual — the department head assigns',
   HYBRID: 'Hybrid — automatic when the system is sure, otherwise the head',
@@ -89,13 +59,8 @@ const CRITICAL_LABEL: Record<string, string> = {
   HEAD: 'head decides',
 };
 
-const confidenceStyle = (c: number) =>
-  c >= 80 ? 'bg-emerald-100 text-emerald-800' : c >= 60 ? 'bg-amber-100 text-amber-800' : 'bg-red-100 text-red-800';
-
 const hrs = (h: number | null) => (h === null ? 'off' : h < 1 ? `${Math.round(h * 60)} min` : `${h} h`);
 const title = (p: string) => p.charAt(0) + p.slice(1).toLowerCase();
-
-const EXAMPLES = ['Laptop cannot connect to wifi', 'Please send a quotation for spares', 'machine band ho gayi, motor garam hai'];
 
 interface KeywordSuggestions {
   corrections: number;
@@ -105,10 +70,6 @@ interface KeywordSuggestions {
 export function RoutingOverviewTab() {
   const [data, setData] = useState<RoutingOverview | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [text, setText] = useState('');
-  const [testing, setTesting] = useState(false);
-  const [result, setResult] = useState<PreviewResult | null>(null);
-  const [testError, setTestError] = useState<string | null>(null);
   const [kw, setKw] = useState<KeywordSuggestions | null>(null);
   const [kwBusy, setKwBusy] = useState<string | null>(null);
 
@@ -147,27 +108,6 @@ export function RoutingOverviewTab() {
     void loadKeywords();
   }, [load, loadKeywords]);
 
-  const runTest = async (sample?: string) => {
-    const value = (sample ?? text).trim();
-    if (!value) return;
-    if (sample) setText(sample);
-    setTesting(true);
-    setTestError(null);
-    try {
-      setResult(
-        await apiClient<PreviewResult>('/tickets/routing/preview', {
-          method: 'POST',
-          body: JSON.stringify({ text: value }),
-        }),
-      );
-    } catch (err) {
-      setResult(null);
-      setTestError(err instanceof Error ? err.message : 'Test failed.');
-    } finally {
-      setTesting(false);
-    }
-  };
-
   if (loadError) {
     return (
       <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-sm text-red-700 flex items-center justify-between">
@@ -188,106 +128,6 @@ export function RoutingOverviewTab() {
 
   return (
     <div className="space-y-6">
-      {/* ── Test a ticket ── */}
-      <Card className="border border-slate-200/80 shadow-xs">
-        <CardHeader className="pb-3 border-b border-slate-100">
-          <div className="flex items-center gap-2">
-            <Play className="w-4 h-4 text-orange-600" />
-            <CardTitle className="text-sm font-bold">Test a ticket</CardTitle>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Type what a customer might write. Kalpak runs its real routing on it and shows where the ticket would go.
-            Nothing is saved and nobody is notified.
-          </p>
-        </CardHeader>
-        <CardContent className="pt-4 space-y-3">
-          <textarea
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={2000}
-            rows={3}
-            placeholder="e.g. VFD-200 tripping again, line stopped"
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100"
-          />
-          <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => void runTest()} disabled={testing || !text.trim()}>
-              {testing ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Play className="w-4 h-4 mr-1" />}
-              Test
-            </Button>
-            <span className="text-xs text-slate-400 ml-2">Try:</span>
-            {EXAMPLES.map((ex) => (
-              <button
-                key={ex}
-                type="button"
-                onClick={() => void runTest(ex)}
-                className="text-xs px-2 py-1 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50"
-              >
-                {ex}
-              </button>
-            ))}
-          </div>
-
-          {testError && <p className="text-sm text-red-600">{testError}</p>}
-
-          {result && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
-              <div className="rounded-xl border border-slate-200 p-3">
-                <p className="text-[11px] font-semibold uppercase text-slate-400 mb-1">Department</p>
-                {result.department ? (
-                  <p className="font-bold text-slate-900">{result.department.name}</p>
-                ) : (
-                  <p className="font-bold text-red-700">No department</p>
-                )}
-                <p className="text-xs text-slate-500 mt-1">
-                  {result.reason
-                    ? `Why: ${result.reason}`
-                    : 'Nothing matched and no default department is set, so admins would be asked to route it.'}
-                </p>
-                {result.department && (
-                  <p className="text-xs mt-2">
-                    <span className={`font-bold px-2 py-0.5 rounded ${confidenceStyle(result.confidence)}`}>
-                      {result.confidence}% sure
-                    </span>
-                    {result.methodLabel && <span className="text-slate-500 ml-2">{result.methodLabel}</span>}
-                  </p>
-                )}
-              </div>
-              <div className="rounded-xl border border-slate-200 p-3">
-                <p className="text-[11px] font-semibold uppercase text-slate-400 mb-1">Priority & deadline</p>
-                <span className={`inline-block text-xs font-bold px-2 py-0.5 rounded border ${PRIORITY_STYLE[result.priority]}`}>
-                  {title(result.priority)}
-                </span>
-                <span className="text-sm font-semibold text-slate-800 ml-2">fix within {hrs(result.deadlineHours)}</span>
-                <p className="text-xs text-slate-500 mt-1">Why: {result.priorityReason}.</p>
-                <p className="text-xs text-slate-500">
-                  If overdue: head alerted after {hrs(result.headAfterHours)}, admins after {hrs(result.adminsAfterHours)}.
-                </p>
-              </div>
-              <div className="rounded-xl border border-slate-200 p-3">
-                <p className="text-[11px] font-semibold uppercase text-slate-400 mb-1">Assigned to</p>
-                <p className="font-bold text-slate-900">
-                  {result.assignee ? result.assignee.name : result.decision === 'NONE' ? 'Nobody yet' : 'Department head decides'}
-                </p>
-                <span
-                  className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded mt-1 ${
-                    result.decision === 'AUTO' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-700'
-                  }`}
-                >
-                  {result.decision === 'AUTO' ? 'AUTOMATIC' : result.decision === 'HEAD' ? 'HEAD REVIEWS' : 'ADMINS ROUTE'}
-                </span>
-                <p className="text-xs text-slate-500 mt-1">{result.assignmentNote}</p>
-              </div>
-              {result.ai && (
-                <div className="md:col-span-3 rounded-xl border border-violet-200 bg-violet-50/50 p-3 text-xs text-violet-900 flex items-start gap-2">
-                  <Bot className="w-4 h-4 shrink-0" />
-                  <span>{result.ai.note ?? `AI skipped: ${result.ai.error}`}</span>
-                </div>
-              )}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
       {/* ── How assignment works ── */}
       <Card className="border border-slate-200/80 shadow-xs">
         <CardHeader className="pb-3 border-b border-slate-100 flex flex-row items-center justify-between">
