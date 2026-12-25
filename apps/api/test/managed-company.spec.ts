@@ -96,3 +96,28 @@ describe('Super Admin adds a company by hand', () => {
     expect(purge).toHaveBeenCalledWith('t-new', 'sa1');
   });
 });
+
+describe('Super Admin chooses features for a company', () => {
+  it('saves features switched on or off for this company only, ignoring unknown names', async () => {
+    const { svc, prisma } = build();
+    await svc.createManagedCompany('sa1', {
+      ...base,
+      accessUntil: inAYear(),
+      featureOverrides: { whatsappNotifications: true, chatbot: false, madeUp: true } as any,
+    });
+    expect(prisma.tenantPolicy.update).toHaveBeenCalledWith({
+      where: { tenantId: 't-new' },
+      data: { featureOverrides: { whatsappNotifications: true, chatbot: false } },
+    });
+  });
+
+  it('shows what a plan includes before it is given', async () => {
+    const { svc } = build();
+    const p = await svc.planFeaturesPreview('professional');
+    const byKey = Object.fromEntries(p.features.map((f) => [f.key, f.included]));
+    expect(p.code).toBe('PROFESSIONAL');
+    expect(byKey.autoAssignment).toBe(true); // Professional and above
+    expect(byKey.whatsappNotifications).toBe(false); // Enterprise only
+    await expect(svc.planFeaturesPreview('GOLD')).rejects.toThrow(/does not exist/);
+  });
+});

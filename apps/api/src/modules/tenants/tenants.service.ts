@@ -7,7 +7,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
-import { FeatureKey } from '../../core/entitlements/features';
+import { FEATURE_KEYS, FEATURES, FeatureKey, defaultFeatureFor, isFeatureKey } from '../../core/entitlements/features';
 import { PrismaService } from '../../core/database/prisma.service';
 import { logger } from '@kalpak/logger';
 import { AuditService } from '../audit/audit.service';
@@ -1577,6 +1577,23 @@ export class TenantsService {
    * Super Admin adds a company by hand: the company gets the chosen plan until the chosen date,
    * without paying online, and its Client Admin is e-mailed an invite to set a password.
    */
+  /** Super Admin: what a plan includes (features and limits), shown before giving it to a company. */
+  async planFeaturesPreview(code: string) {
+    const plan = await findPlan(this.prisma, code);
+    if (!plan) throw new NotFoundException(`Plan "${code}" does not exist.`);
+    const record = (plan.features ?? {}) as Record<string, unknown>;
+    return {
+      code: plan.code,
+      name: plan.name,
+      limits: plan.limits,
+      features: FEATURE_KEYS.map((key) => ({
+        key,
+        label: FEATURES[key].label,
+        included: typeof record[key] === 'boolean' ? (record[key] as boolean) : defaultFeatureFor(plan.tier, key),
+      })),
+    };
+  }
+
   async createManagedCompany(actorId: string, dto: CreateManagedCompanyDto) {
     const name = dto.companyName.trim();
     const adminEmail = dto.adminEmail.trim().toLowerCase();
@@ -1631,8 +1648,18 @@ export class TenantsService {
         billingCycle: dto.billingCycle,
         manual: true,
       });
-      if (ticketPrefix) {
-        await this.prisma.tenantPolicy.update({ where: { tenantId: tenant.id }, data: { ticketPrefix } });
+      // Features switched on or off for this company only (the rest follow the plan)
+      const featureOverrides: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(dto.featureOverrides ?? {})) {
+        if (isFeatureKey(k) && typeof v === 'boolean') featureOverrides[k] = v;
+      }
+      const hasOverrides = Object.keys(featureOverrides).length > 0;
+      if (ticketPrefix || hasOverrides) {
+        await this.prisma.tenantPolicy.update({
+          where: { tenantId: tenant.id },
+          data: { ...(ticketPrefix && { ticketPrefix }), ...(hasOverrides && { featureOverrides }) },
+        });
+        this.entitlements?.invalidate(tenant.id);
       }
       const invite = await this.createInvitation(tenant.id, actorId, {
         email: adminEmail,
@@ -1648,7 +1675,7 @@ export class TenantsService {
         resourceType: 'TENANT',
         resourceId: tenant.id,
         action: 'SUPER_ADMIN_ADDED_COMPANY',
-        metadata: { slug, companyName: name, plan: planInfo.code, accessUntil: endsAt.toISOString(), adminEmail },
+        metadata: { slug, companyName: name, plan: planInfo.code, accessUntil: endsAt.toISOString(), adminEmail, featureOverrides },
       });
 
       const delivered = Boolean(invite.invitation?.emailDelivered) && !invite.invitation?.sandboxRerouted;

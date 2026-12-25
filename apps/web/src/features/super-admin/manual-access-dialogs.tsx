@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Building2, CalendarClock, Check, Copy, KeyRound, X } from 'lucide-react';
+import { Building2, CalendarClock, Check, Copy, KeyRound, Minus, X } from 'lucide-react';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 
 interface PlanOption {
@@ -50,6 +50,118 @@ function errorText(err: unknown, fallback: string): string {
   return fallback;
 }
 
+interface PlanPreview {
+  code: string;
+  name: string;
+  limits: { maxUsers: number | null; maxDepartments: number | null; maxTicketsMonthly: number | null; aiCallsMonthly?: number | null };
+  features: Array<{ key: string; label: string; included: boolean }>;
+}
+
+const limitText = (n: number | null | undefined) => (n === null || n === undefined ? 'Unlimited' : String(n));
+
+/**
+ * What the chosen plan includes: its limits and every feature. With onChange, each feature can be
+ * switched on or off for this company only (anything not switched follows the plan).
+ */
+export function PlanFeaturesPicker({
+  planCode,
+  overrides,
+  onChange,
+}: {
+  planCode: string;
+  overrides?: Record<string, boolean>;
+  onChange?: (next: Record<string, boolean>) => void;
+}) {
+  const [preview, setPreview] = useState<PlanPreview | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!planCode) return;
+    let live = true;
+    setPreview(null);
+    setError(null);
+    apiClient<PlanPreview>(`/tenants/plan-features/${encodeURIComponent(planCode)}`)
+      .then((p) => live && setPreview(p))
+      .catch(() => live && setError('Could not load what this plan includes.'));
+    return () => {
+      live = false;
+    };
+  }, [planCode]);
+
+  if (error) return <p className="text-[11px] text-rose-700">{error}</p>;
+  if (!preview) return <p className="text-[11px] text-slate-500">Loading plan features...</p>;
+
+  const editable = Boolean(onChange);
+  const changed = Object.keys(overrides ?? {}).length;
+
+  return (
+    <div className="space-y-2 rounded-2xl border border-slate-200 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="font-black text-slate-800">{preview.name} includes</span>
+        {editable && changed > 0 && (
+          <button type="button" onClick={() => onChange?.({})} className="text-[11px] font-bold text-orange-600 hover:underline">
+            Reset to plan ({changed} changed)
+          </button>
+        )}
+      </div>
+      <div className="grid grid-cols-3 gap-2 text-center">
+        {(
+          [
+            ['Users', preview.limits.maxUsers],
+            ['Departments', preview.limits.maxDepartments],
+            ['Tickets / month', preview.limits.maxTicketsMonthly],
+          ] as const
+        ).map(([label, n]) => (
+          <div key={label} className="rounded-xl bg-slate-50 px-2 py-1.5">
+            <p className="text-sm font-black text-slate-900">{limitText(n)}</p>
+            <p className="text-[10px] text-slate-500">{label}</p>
+          </div>
+        ))}
+      </div>
+      <ul className="divide-y divide-slate-100">
+        {preview.features.map((f) => {
+          const override = overrides?.[f.key];
+          const on = override ?? f.included;
+          const isChanged = override !== undefined && override !== f.included;
+          const toggle = () => {
+            if (!onChange) return;
+            const next = { ...(overrides ?? {}) };
+            if (!on === f.included) delete next[f.key];
+            else next[f.key] = !on;
+            onChange(next);
+          };
+          return (
+            <li key={f.key} className="flex items-center justify-between gap-3 py-1.5">
+              <span className="flex min-w-0 items-center gap-2">
+                {on ? <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" /> : <Minus className="h-3.5 w-3.5 shrink-0 text-slate-300" />}
+                <span className={on ? 'text-slate-800' : 'text-slate-400'}>{f.label}</span>
+                {isChanged && (
+                  <span className="shrink-0 rounded-md bg-orange-50 px-1.5 py-0.5 text-[10px] font-bold text-orange-700">
+                    {on ? 'Added' : 'Removed'}
+                  </span>
+                )}
+              </span>
+              {editable && (
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={on}
+                  aria-label={f.label}
+                  onClick={toggle}
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${on ? 'bg-emerald-500' : 'bg-slate-300'}`}
+                >
+                  <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${on ? 'left-[18px]' : 'left-0.5'}`} />
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      {editable && <p className="text-[11px] text-slate-500">Switch a feature to give or remove it for this company only. The rest follow the plan.</p>}
+    </div>
+  );
+}
+
 const field = 'w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:bg-white focus:outline-none focus:border-orange-500';
 
 function Shell({ title, kicker, icon, onClose, children }: { title: string; kicker: string; icon: React.ReactNode; onClose: () => void; children: React.ReactNode }) {
@@ -88,6 +200,7 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
     plan: 'PROFESSIONAL',
     accessUntil: dayFromToday(365),
   });
+  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
   const [slugTouched, setSlugTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +228,7 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
           adminPhone: form.adminPhone.trim() || undefined,
           plan: form.plan,
           accessUntil: form.accessUntil,
+          ...(Object.keys(overrides).length > 0 && { featureOverrides: overrides }),
         }),
       });
       setResult({ message: res.message, inviteUrl: res.invitation?.inviteUrl, emailDelivered: Boolean(res.invitation?.emailDelivered) });
@@ -169,8 +283,8 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
     <Shell title="Add a company" kicker="Manual access (given by Kalpak)" icon={<Building2 className="h-5 w-5" />} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3.5 text-xs">
         <p className="rounded-xl bg-slate-50 p-3 text-slate-600">
-          The company gets the plan you choose until the date you choose, with no online payment. Its features follow that plan (you can
-          switch single features on or off later). When the date passes, the company is paused like an unpaid one.
+          The company gets the plan you choose until the date you choose, with no online payment. Its features follow that plan; you can
+          switch single features on or off below, or later with the Features button. When the date passes, the company is paused like an unpaid one.
         </p>
 
         <div className="space-y-1">
@@ -226,7 +340,15 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
         <div className="grid grid-cols-2 gap-3">
           <div className="space-y-1">
             <label className="font-bold text-slate-700">Plan</label>
-            <select className={field} value={form.plan} onChange={(e) => set('plan', e.target.value)} required>
+            <select
+              className={field}
+              value={form.plan}
+              onChange={(e) => {
+                set('plan', e.target.value);
+                setOverrides({});
+              }}
+              required
+            >
               {plans.map((p) => (
                 <option key={p.code} value={p.code}>
                   {p.name}
@@ -239,6 +361,8 @@ export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; 
             <input type="date" className={field} value={form.accessUntil} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => set('accessUntil', e.target.value)} required />
           </div>
         </div>
+
+        <PlanFeaturesPicker planCode={form.plan} overrides={overrides} onChange={setOverrides} />
 
         {error && <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-800">{error}</p>}
 
@@ -313,6 +437,8 @@ export function ManualAccessDialog({
             <input type="date" className={field} value={until} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => setUntil(e.target.value)} required />
           </div>
         </div>
+        <PlanFeaturesPicker planCode={plan} />
+        <p className="text-[11px] text-slate-500">Features switched on or off for this company only stay as they are; change them with the Features button.</p>
         <p className="flex items-start gap-1.5 text-[11px] text-slate-500">
           <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           To stop access before this date, use Suspend on the company row.

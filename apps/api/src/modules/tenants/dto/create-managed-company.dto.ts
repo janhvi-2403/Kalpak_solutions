@@ -1,4 +1,4 @@
-import { IsDateString, IsEmail, IsIn, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
+import { IsDateString, IsEmail, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 /** Super Admin adds a company by hand: access is given by Kalpak, no online payment. */
@@ -53,4 +53,12 @@ export class CreateManagedCompanyDto {
   @IsOptional()
   @IsIn(['MONTHLY', 'ANNUAL'])
   billingCycle?: 'MONTHLY' | 'ANNUAL';
+
+  @ApiPropertyOptional({
+    example: { whatsappNotifications: true, chatbot: false },
+    description: 'Features switched on or off for this company only; features not listed follow the plan',
+  })
+  @IsOptional()
+  @IsObject()
+  featureOverrides?: Record<string, boolean>;
 }

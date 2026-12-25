@@ -288,6 +288,14 @@ export class TenantsController {
     return this.entitlementsView(tenantCtx.tenantId);
   }
 
+  @Get('plan-features/:code')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: what a plan includes (features and limits), before giving it to a company' })
+  async getPlanFeatures(@Param('code') code: string) {
+    return this.tenantsService.planFeaturesPreview(code);
+  }
+
   @Get(':id/features')
   @UseGuards(PermissionsGuard)
   @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)

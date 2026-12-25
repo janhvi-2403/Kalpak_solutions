@@ -31,9 +31,11 @@ import {
   Gift,
   Plus,
   CalendarClock,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 import { AddCompanyDialog, ManualAccessDialog } from './manual-access-dialogs';
+import { CompanyFeaturesDialog } from './company-features-dialog';
 
 // ── Types & Enums ─────────────────────────────────────────────────────────────
 
@@ -277,6 +279,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
   // Super Admin adds companies by hand / gives manual access
   const [showAddCompany, setShowAddCompany] = useState(false);
   const [manualAccessTarget, setManualAccessTarget] = useState<CompanyTenantRecord | null>(null);
+  const [featuresTarget, setFeaturesTarget] = useState<{ id: string; name: string } | null>(null);
   const [trialDays, setTrialDays] = useState('14');
   const [isGrantingTrial, setIsGrantingTrial] = useState(false);
   const grantTrial = async () => {
@@ -1290,6 +1293,16 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                             className="p-1.5 rounded-xl text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Features this company can use (plan + per-company switches) */}
+                          <button
+                            type="button"
+                            onClick={() => setFeaturesTarget({ id: c.id, name: c.name })}
+                            title="Features: see what this company can use, switch single features on or off"
+                            className="p-1.5 rounded-xl text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 transition-colors"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
                           </button>
 
                           {/* Give / extend manual access (plan until a date, no payment) */}
@@ -2507,6 +2520,8 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
           }}
         />
       )}
+
+      <CompanyFeaturesDialog tenant={featuresTarget} onClose={() => setFeaturesTarget(null)} />
 
       {manualAccessTarget && (
         <ManualAccessDialog
