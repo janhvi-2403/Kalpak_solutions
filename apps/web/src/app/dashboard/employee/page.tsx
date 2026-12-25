@@ -33,6 +33,7 @@ import {
   Play,
   RotateCcw,
   Activity,
+  Megaphone,
 } from 'lucide-react';
 import {
   Button,
@@ -218,10 +219,24 @@ export default function SupportEmployeeDashboardPage() {
     }
   }, []);
 
+  // Notices from my department head (department notice board)
+  const [notices, setNotices] = useState<
+    { id: string; title: string; message: string; isUrgent: boolean; authorName: string; createdAt: string; departmentName?: string | null }[]
+  >([]);
+  const loadNotices = useCallback(async () => {
+    try {
+      const rows = await apiClient<typeof notices>('/department-announcements/mine');
+      setNotices(Array.isArray(rows) ? rows : []);
+    } catch {
+      setNotices([]);
+    }
+  }, []);
+
   useEffect(() => {
     loadMyTickets();
     loadQueue();
-  }, [loadMyTickets, loadQueue]);
+    loadNotices();
+  }, [loadMyTickets, loadQueue, loadNotices]);
 
   const handleTakeTicket = async (ticket: TicketItem) => {
     try {
@@ -733,6 +748,36 @@ export default function SupportEmployeeDashboardPage() {
       ───────────────────────────────────────────────────────────────────────────── */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
+          {/* Department notices posted by the department head */}
+          {notices.length > 0 && (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Megaphone className="w-4 h-4 text-orange-500" />
+                Department Notices
+              </h3>
+              {notices.slice(0, 5).map((n) => (
+                <div
+                  key={n.id}
+                  className={`p-3.5 rounded-xl border space-y-1 ${n.isUrgent ? 'border-red-200 bg-red-50/60' : 'border-slate-200 bg-slate-50/60'}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                      {n.title}
+                      {n.isUrgent && (
+                        <span className="text-[9px] bg-red-100 text-red-700 font-bold px-1.5 rounded-full uppercase">Urgent</span>
+                      )}
+                    </span>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      {n.departmentName ? `${n.departmentName} · ` : ''}
+                      {new Date(n.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} · {n.authorName}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed whitespace-pre-line">{n.message}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Key Metric Cards */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <Card className="border-slate-200 shadow-sm bg-white hover:border-blue-400 transition-all">

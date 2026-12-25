@@ -1828,3 +1828,21 @@ model TrialClaim {
   @@unique([kind, valueHash], map: "uq_trial_claims_kind_value")
   @@map("trial_claims")
 }
+
+/// Notices a department head (or company admin) posts for the department's engineers
+model DepartmentAnnouncement {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId     String    @map("tenant_id") @db.Uuid
+  departmentId String    @map("department_id") @db.Uuid
+  title        String    @db.VarChar(150)
+  message      String    @db.VarChar(2000)
+  isUrgent     Boolean   @default(false) @map("is_urgent")
+  createdById  String?   @map("created_by_id") @db.Uuid
+  /// Name of the author when posted (kept if the user is removed later)
+  authorName   String    @map("author_name") @db.VarChar(150)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  deletedAt    DateTime? @map("deleted_at") @db.Timestamptz(6)
+
+  @@index([tenantId, departmentId, createdAt], map: "idx_department_announcements_dept")
+  @@map("department_announcements")
+}

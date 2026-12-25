@@ -349,26 +349,8 @@ export default function DepartmentDashboardPage() {
   ]);
 
   // Announcements Bulletin State
-  const [announcements, setAnnouncements] = useState<DepartmentAnnouncement[]>([
-    {
-      id: '1',
-      title: 'Calibration Toolkit Upgrade in Progress',
-      message: 'All sensor calibration benches are undergoing firmware calibration today from 2 PM to 4 PM. High-priority jobs will be routed to Bench B.',
-      isUrgent: false,
-      pinned: true,
-      createdAt: new Date(Date.now() - 3600000 * 5).toISOString(),
-      authorName: user?.fullName || 'Department Head',
-    },
-    {
-      id: '2',
-      title: 'Urgent: High Pressure Seal Spares Restocked',
-      message: 'Bin #4 in warehouse section C has been replenished with 50 Bar Viton seals. Technicians can check out replacement parts via regular work orders.',
-      isUrgent: true,
-      pinned: false,
-      createdAt: new Date(Date.now() - 3600000 * 24).toISOString(),
-      authorName: 'Operations Lead',
-    },
-  ]);
+  const [announcements, setAnnouncements] = useState<DepartmentAnnouncement[]>([]);
+  const [isPostingNotice, setIsPostingNotice] = useState(false);
   const [announcementModalOpen, setAnnouncementModalOpen] = useState(false);
   const [newAnnouncementTitle, setNewAnnouncementTitle] = useState('');
   const [newAnnouncementMsg, setNewAnnouncementMsg] = useState('');
@@ -575,11 +557,22 @@ export default function DepartmentDashboardPage() {
     }
   }, [departments]);
 
+  // Department notice board (saved on the server; the department's engineers see it too)
+  const loadAnnouncements = useCallback(async (deptId: string) => {
+    try {
+      const rows = await apiClient<DepartmentAnnouncement[]>(`/department-announcements?departmentId=${deptId}`);
+      setAnnouncements(Array.isArray(rows) ? rows : []);
+    } catch {
+      setAnnouncements([]);
+    }
+  }, []);
+
   useEffect(() => {
     if (selectedDeptId) {
       loadDepartmentData(selectedDeptId);
+      loadAnnouncements(selectedDeptId);
     }
-  }, [selectedDeptId, loadDepartmentData]);
+  }, [selectedDeptId, loadDepartmentData, loadAnnouncements]);
 
   const handleRefresh = () => {
     setRefreshing(true);
@@ -827,25 +820,41 @@ export default function DepartmentDashboardPage() {
     showToast('Department ticket report downloaded as CSV');
   };
 
-  const handlePostAnnouncement = () => {
-    if (!newAnnouncementTitle.trim() || !newAnnouncementMsg.trim()) return;
+  const handlePostAnnouncement = async () => {
+    if (!selectedDeptId || !newAnnouncementTitle.trim() || !newAnnouncementMsg.trim()) return;
+    setIsPostingNotice(true);
+    try {
+      await apiClient('/department-announcements', {
+        method: 'POST',
+        body: JSON.stringify({
+          departmentId: selectedDeptId,
+          title: newAnnouncementTitle.trim(),
+          message: newAnnouncementMsg.trim(),
+          isUrgent: newAnnouncementUrgent,
+        }),
+      });
+      setNewAnnouncementTitle('');
+      setNewAnnouncementMsg('');
+      setNewAnnouncementUrgent(false);
+      setAnnouncementModalOpen(false);
+      await loadAnnouncements(selectedDeptId);
+      showToast('Notice posted. Engineers of this department will see it on their dashboard.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not post the notice');
+    } finally {
+      setIsPostingNotice(false);
+    }
+  };
 
-    const newA: DepartmentAnnouncement = {
-      id: Date.now().toString(),
-      title: newAnnouncementTitle.trim(),
-      message: newAnnouncementMsg.trim(),
-      isUrgent: newAnnouncementUrgent,
-      pinned: true,
-      createdAt: new Date().toISOString(),
-      authorName: user?.fullName || 'Department Head',
-    };
-
-    setAnnouncements((prev) => [newA, ...prev]);
-    setNewAnnouncementTitle('');
-    setNewAnnouncementMsg('');
-    setNewAnnouncementUrgent(false);
-    setAnnouncementModalOpen(false);
-    showToast('Department announcement broadcasted to all technicians!');
+  const handleDeleteAnnouncement = async (id: string) => {
+    if (!confirm('Remove this notice for everyone in the department?')) return;
+    try {
+      await apiClient(`/department-announcements/${id}`, { method: 'DELETE' });
+      setAnnouncements((prev) => prev.filter((a) => a.id !== id));
+      showToast('Notice removed');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not remove the notice');
+    }
   };
 
   return (
@@ -1908,6 +1917,11 @@ export default function DepartmentDashboardPage() {
             </div>
 
             <div className="space-y-3">
+              {announcements.length === 0 && (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No notices yet. Post one and every engineer of this department sees it on their dashboard.
+                </p>
+              )}
               {announcements.map((ann) => (
                 <div
                   key={ann.id}
@@ -1924,8 +1938,17 @@ export default function DepartmentDashboardPage() {
                         </span>
                       )}
                     </div>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {new Date(ann.createdAt).toLocaleDateString()} by {ann.authorName}
+                    <span className="flex items-center gap-2 text-[10px] text-slate-400 font-mono">
+                      {new Date(ann.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })} by {ann.authorName}
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAnnouncement(ann.id)}
+                        className="text-slate-400 hover:text-red-600"
+                        title="Remove notice"
+                        aria-label="Remove notice"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </span>
                   </div>
                   <p className="text-xs text-slate-600 leading-relaxed">{ann.message}</p>
@@ -2525,8 +2548,12 @@ export default function DepartmentDashboardPage() {
               <Button variant="outline" size="sm" onClick={() => setAnnouncementModalOpen(false)}>
                 Cancel
               </Button>
-              <Button size="sm" onClick={handlePostAnnouncement}>
-                Broadcast Notice
+              <Button
+                size="sm"
+                onClick={handlePostAnnouncement}
+                disabled={isPostingNotice || !newAnnouncementTitle.trim() || !newAnnouncementMsg.trim()}
+              >
+                {isPostingNotice ? 'Posting...' : 'Post Notice'}
               </Button>
             </div>
           </div>
