@@ -164,6 +164,38 @@ interface DepartmentNotificationPref {
  * after it (or finished late) counts as missed. Open tickets not yet due are not counted.
  * null when there is nothing to measure.
  */
+/**
+ * Last 7 days including today, oldest first: tickets received (created) and resolved each day.
+ * "Resolved" counts the resolve time, or the close time for tickets closed without one.
+ */
+function weeklyFlow(list: TicketItem[], now = new Date()): { day: string; in: number; out: number }[] {
+  const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const days = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (6 - i));
+    return {
+      key: dayKey(d),
+      day: i === 6 ? 'Today' : d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' }),
+      in: 0,
+      out: 0,
+    };
+  });
+  const byKey = new Map(days.map((d) => [d.key, d]));
+  for (const t of list) {
+    const created = byKey.get(dayKey(new Date(t.createdAt)));
+    if (created) created.in++;
+    const doneAt = t.resolvedAt || t.closedAt;
+    const resolved = doneAt ? byKey.get(dayKey(new Date(doneAt))) : undefined;
+    if (resolved) resolved.out++;
+  }
+  return days.map(({ day, in: received, out }) => ({ day, in: received, out }));
+}
+
+/** Bar length as % of the row, scaled to the busiest day; a zero still shows a small bar for its label. */
+function barWidth(value: number, rows: { in: number; out: number }[]): number {
+  const max = Math.max(1, ...rows.map((r) => Math.max(r.in, r.out)));
+  return value === 0 ? 6 : Math.max(10, Math.round((value / max) * 45));
+}
+
 function slaRateOf(list: TicketItem[], now: Date): number | null {
   let met = 0;
   let missed = 0;
@@ -1732,33 +1764,25 @@ export default function DepartmentDashboardPage() {
               </div>
             </div>
 
-            {/* Weekly Trends Simulator */}
+            {/* Last 7 days: tickets received vs resolved, from this department's tickets */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-xs space-y-4">
               <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
                 7-Day Ingestion vs Resolution Velocity
               </h4>
               <div className="space-y-3 pt-2">
-                {[
-                  { day: 'Monday', in: 4, out: 5 },
-                  { day: 'Tuesday', in: 3, out: 3 },
-                  { day: 'Wednesday', in: 6, out: 5 },
-                  { day: 'Thursday', in: 2, out: 4 },
-                  { day: 'Friday', in: 5, out: 6 },
-                  { day: 'Saturday', in: 1, out: 2 },
-                  { day: 'Sunday', in: 0, out: 1 },
-                ].map((row, idx) => (
+                {weeklyFlow(tickets).map((row, idx, rows) => (
                   <div key={idx} className="flex items-center gap-3 text-xs">
-                    <span className="w-20 text-slate-500 font-medium">{row.day}</span>
+                    <span className="w-24 text-slate-500 font-medium">{row.day}</span>
                     <div className="flex-1 flex gap-1 items-center">
                       <div
-                        className="h-4 bg-orange-400 rounded-sm text-[10px] text-white flex items-center justify-center font-mono font-bold"
-                        style={{ width: `${Math.max(16, row.in * 14)}px` }}
+                        className="h-4 min-w-[18px] bg-orange-400 rounded-sm text-[10px] text-white flex items-center justify-center font-mono font-bold"
+                        style={{ width: `${barWidth(row.in, rows)}%` }}
                       >
                         {row.in}
                       </div>
                       <div
-                        className="h-4 bg-emerald-500 rounded-sm text-[10px] text-white flex items-center justify-center font-mono font-bold"
-                        style={{ width: `${Math.max(16, row.out * 14)}px` }}
+                        className="h-4 min-w-[18px] bg-emerald-500 rounded-sm text-[10px] text-white flex items-center justify-center font-mono font-bold"
+                        style={{ width: `${barWidth(row.out, rows)}%` }}
                       >
                         {row.out}
                       </div>
