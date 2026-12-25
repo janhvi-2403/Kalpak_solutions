@@ -26,6 +26,7 @@ import { createFeedbackToken } from './ticket-feedback-token';
 import { isChatOnline } from './ticket-chat-token';
 import { computeDueAt, slaDays, slaHoursFor } from './ticket-sla';
 import { classifyTicket, loadRoutingData } from './ticket-classifier';
+import { formatTicketNumber, ticketPrefixFor } from './ticket-number';
 import { AI_ROUTING_BELOW, AiRoutingService, combineWithAi } from './ai-routing';
 import { createRatingToken, RATING_LINK_TTL_MS } from './ticket-rating-token';
 import { BLOCKED_INTAKE_MESSAGE } from '../../core/billing/access-policy';
@@ -122,42 +123,35 @@ export class TicketsService {
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────
-  // Generate ticket number: KAL-2026-0001 per tenant (Collision-free)
+  // Ticket number with the company's own prefix, e.g. INF-2026-0001 (per company, per year)
   // ─────────────────────────────────────────────────────────────────────────
   private async generateTicketNumber(tenantId: string): Promise<string> {
     const year = new Date().getFullYear();
-    const prefix = `KAL-${year}-`;
+    const [tenant, policy] = await Promise.all([
+      this.prisma.tenant.findUnique({ where: { id: tenantId }, select: { name: true, slug: true } }).catch(() => null),
+      this.prisma.tenantPolicy.findUnique({ where: { tenantId }, select: { ticketPrefix: true } }).catch(() => null),
+    ]);
+    const prefix = ticketPrefixFor(policy?.ticketPrefix, tenant?.name, tenant?.slug);
+    const start = `${prefix}-${year}-`;
 
     const lastTicket = await this.prisma.serviceTicket.findFirst({
-      where: {
-        tenantId,
-        ticketNumber: { startsWith: prefix },
-      },
+      where: { tenantId, ticketNumber: { startsWith: start } },
       orderBy: { ticketNumber: 'desc' },
       select: { ticketNumber: true },
     });
 
     let nextNum = 1;
-    if (lastTicket?.ticketNumber) {
-      const match = lastTicket.ticketNumber.match(/KAL-\d{4}-(\d+)/);
-      if (match && match[1]) {
-        nextNum = parseInt(match[1], 10) + 1;
-      }
-    }
+    const last = lastTicket?.ticketNumber?.slice(start.length);
+    if (last && /^\d+$/.test(last)) nextNum = parseInt(last, 10) + 1;
 
-    // Double check that the candidate ticketNumber is truly unique in this tenant
+    // Make sure the number is free in this company
     while (true) {
-      const candidate = `KAL-${year}-${String(nextNum).padStart(4, '0')}`;
+      const candidate = formatTicketNumber(prefix, year, nextNum);
       const existing = await this.prisma.serviceTicket.findFirst({
-        where: {
-          tenantId,
-          ticketNumber: candidate,
-        },
+        where: { tenantId, ticketNumber: candidate },
         select: { id: true },
       });
-      if (!existing) {
-        return candidate;
-      }
+      if (!existing) return candidate;
       nextNum++;
     }
   }

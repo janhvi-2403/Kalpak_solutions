@@ -18,6 +18,7 @@ import { MailboxService, MailboxFetchResult } from './mailbox.service';
 import { encryptSecret, decryptSecret } from '@kalpak/auth';
 import { getConfig } from '@kalpak/config';
 import { TenantContext, SystemRole, AuditEventType } from '@kalpak/types';
+import { findTicketNumber } from '../tickets/ticket-number';
 import { EmailConnection, EmailConnectionStatus, TicketPriority } from '@kalpak/database';
 
 @Injectable()
@@ -427,10 +428,9 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
           // ─────────────────────────────────────────────────────────────────
           let matchedTicket: any = null;
 
-          // A. Check ticket number in Subject (e.g. KAL-2026-0001, TK-10001, [KAL-2026-0001])
-          const ticketNumberMatch = msg.subject.match(/\b((?:KAL-\d{4}-\d{4,})|(?:TK-\d{4,}))\b/i);
-          if (ticketNumberMatch && ticketNumberMatch[1]) {
-            const detectedNumber = ticketNumberMatch[1].toUpperCase();
+          // A. Check ticket number in Subject (e.g. INF-2026-0001, older KAL-2026-0001, TK-10001)
+          const detectedNumber = findTicketNumber(msg.subject);
+          if (detectedNumber) {
             matchedTicket = await this.prisma.serviceTicket.findFirst({
               where: {
                 tenantId,

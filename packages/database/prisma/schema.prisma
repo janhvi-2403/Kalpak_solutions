@@ -323,6 +323,8 @@ model TenantPolicy {
   aiRoutingEnabled         Boolean          @default(true) @map("ai_routing_enabled")
   /// Trust a confident AI answer enough to auto-assign in hybrid mode (otherwise suggestion only)
   aiRoutingTrust           Boolean          @default(false) @map("ai_routing_trust")
+  /// Ticket number prefix, e.g. "INF" for INF-2026-0001; null = first letters of the company name
+  ticketPrefix             String?          @map("ticket_prefix") @db.VarChar(6)
   /// The company's own urgency words, checked before the built-in ones (e.g. "line 3 down")
   priorityWordsCritical    String[]         @default([]) @map("priority_words_critical")
   priorityWordsHigh        String[]         @default([]) @map("priority_words_high")

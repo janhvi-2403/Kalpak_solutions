@@ -8,6 +8,7 @@ import { ParsedInboundEmail, InboundEmailAttachment } from './providers/email-pr
 import { TenantContext, SystemRole, AuditEventType } from '@kalpak/types';
 import { AuditService } from '../audit/audit.service';
 import * as fs from 'fs';
+import { findTicketNumber } from '../tickets/ticket-number';
 import * as path from 'path';
 
 export interface InboundEmailProcessResult {
@@ -261,9 +262,8 @@ export class InboundEmailService {
       // ───────────────────────────────────────────────────────────────────────
       // STEP 5: Threading & Existing Ticket Reply Detection
       // ───────────────────────────────────────────────────────────────────────
-      const ticketNumberMatch = parsed.subject.match(/\b(KAL-\d{4}-\d{4,})\b/i);
-      if (ticketNumberMatch && ticketNumberMatch[1]) {
-        const potentialTicketNumber = ticketNumberMatch[1].toUpperCase();
+      const potentialTicketNumber = findTicketNumber(parsed.subject);
+      if (potentialTicketNumber) {
         const existingTicket = await this.prisma.serviceTicket.findFirst({
           where: {
             tenantId: tenant.id,

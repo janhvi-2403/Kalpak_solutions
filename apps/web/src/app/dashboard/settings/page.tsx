@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { apiClient, ApiClientError } from '@/lib/api-client';
+import { useAuth } from '@/lib/auth-context';
 import { UpgradeBadge, useEntitlements } from '@/lib/entitlements';
 import { AutomationRunPanel } from '@/features/tickets/components/automation-run-panel';
 import { WhatsAppSettings } from '@/features/whatsapp/whatsapp-settings';
@@ -56,6 +57,7 @@ interface TenantPolicy {
   slaHoursLow?: number;
   escalationEnabled?: boolean;
   autoRouting?: boolean;
+  ticketPrefix?: string | null;
   priorityWordsCritical?: string[];
   priorityWordsHigh?: string[];
   priorityWordsLow?: string[];
@@ -92,6 +94,7 @@ function splitWords(text: string): string[] {
 }
 
 export default function SettingsPage() {
+  const { activeTenant } = useAuth();
   const [activeTab, setActiveTab] = useState<'policy' | 'security'>('policy');
   const [policy, setPolicy] = useState<TenantPolicy | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -135,6 +138,8 @@ export default function SettingsPage() {
   const [aiRoutingTrust, setAiRoutingTrust] = useState(false);
   // Company's own urgency words, typed comma-separated
   const [priorityWords, setPriorityWords] = useState({ critical: '', high: '', low: '' });
+  // Ticket number prefix (INF -> INF-2026-0001); empty = first letters of the company name
+  const [ticketPrefix, setTicketPrefix] = useState('');
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
 
   // MFA / 2FA State
@@ -187,6 +192,7 @@ export default function SettingsPage() {
       setPreferPreviousTechnician(data.preferPreviousTechnician ?? true);
       setAiRoutingEnabled(data.aiRoutingEnabled ?? false);
       setAiRoutingTrust(data.aiRoutingTrust ?? false);
+      setTicketPrefix(data.ticketPrefix ?? '');
       setPriorityWords({
         critical: (data.priorityWordsCritical ?? []).join(', '),
         high: (data.priorityWordsHigh ?? []).join(', '),
@@ -353,6 +359,7 @@ export default function SettingsPage() {
           preferPreviousTechnician,
           aiRoutingEnabled,
           aiRoutingTrust,
+          ticketPrefix: ticketPrefix.trim() || null,
           priorityWordsCritical: splitWords(priorityWords.critical),
           priorityWordsHigh: splitWords(priorityWords.high),
           priorityWordsLow: splitWords(priorityWords.low),
@@ -775,6 +782,33 @@ export default function SettingsPage() {
                   </label>
                 )}
                 {can('aiRouting') && <AiUsageMeter />}
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-4 space-y-2">
+                <label htmlFor="ticket-prefix" className="block text-sm font-semibold text-slate-900">
+                  Ticket number prefix
+                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    id="ticket-prefix"
+                    maxLength={6}
+                    className="w-28 rounded-md border border-slate-300 px-3 py-2 text-sm font-mono uppercase focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    placeholder="e.g. INF"
+                    value={ticketPrefix}
+                    onChange={(e) => setTicketPrefix(e.target.value.replace(/[^a-zA-Z]/g, '').toUpperCase())}
+                  />
+                  <span className="text-xs text-slate-500">
+                    New tickets:{' '}
+                    <span className="font-mono font-semibold text-slate-800">
+                      {(ticketPrefix || (activeTenant?.name ?? '').replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'TKT')}-
+                      {new Date().getFullYear()}-0001
+                    </span>
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500">
+                  2 to 6 letters. Leave empty to use the first letters of your company name. Existing tickets keep their
+                  numbers.
+                </p>
               </div>
 
               <div className="rounded-lg border border-slate-200 p-4 space-y-3">

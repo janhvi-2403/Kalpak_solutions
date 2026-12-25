@@ -1026,6 +1026,12 @@ export class TenantsService {
     // Features are managed by the platform only
     delete dto.featureOverrides;
 
+    // Ticket prefix: upper case letters; empty = from the company name
+    if (dto.ticketPrefix !== undefined) {
+      const prefix = String(dto.ticketPrefix ?? '').trim().toUpperCase();
+      dto.ticketPrefix = prefix || null;
+    }
+
     // Urgency words: trimmed, lower case, no blanks or repeats; a word belongs to one level only
     const seenWords = new Set<string>();
     for (const key of ['priorityWordsCritical', 'priorityWordsHigh', 'priorityWordsLow']) {

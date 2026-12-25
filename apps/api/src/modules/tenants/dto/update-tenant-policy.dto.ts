@@ -6,7 +6,7 @@ import {
   NotificationChannel,
   PlatformAccess,
 } from '@kalpak/types';
-import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID, IsIn, IsArray, ArrayMaxSize, IsString, MaxLength } from 'class-validator';
+import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID, IsIn, IsArray, ArrayMaxSize, IsString, MaxLength, Matches } from 'class-validator';
 
 export class UpdateTenantPolicyDto {
   @IsOptional()
@@ -103,6 +103,12 @@ export class UpdateTenantPolicyDto {
   @IsOptional()
   @IsBoolean()
   aiRoutingEnabled?: boolean;
+
+  /** Ticket number prefix, 2-6 letters (e.g. "INF" -> INF-2026-0001); empty = from the company name */
+  @IsOptional()
+  @IsString()
+  @Matches(/^([A-Za-z]{2,6})?$/, { message: 'Ticket prefix must be 2 to 6 letters' })
+  ticketPrefix?: string | null;
 
   /** Company's own Critical words, checked before the built-in ones, e.g. "line 3 down" */
   @IsOptional()
