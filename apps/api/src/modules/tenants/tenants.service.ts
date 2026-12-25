@@ -15,7 +15,8 @@ import { syncTenantStatus, expiredText, LONG_UNPAID_DAYS } from '../../core/bill
 import { MailService } from '../../core/mail/mail.service';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
-import { AuditEventType, SystemRole, TenantStatus } from '@kalpak/types';
+import { AuditEventType, RESERVED_SUBDOMAINS, SystemRole, TenantStatus } from '@kalpak/types';
+import { CreateManagedCompanyDto } from './dto/create-managed-company.dto';
 import { generateSessionToken, hashToken } from '@kalpak/auth';
 import { findPlan, planCodeOf, planLabel, userQuotaOf } from '../../core/billing/plan-catalog';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
@@ -49,6 +50,27 @@ export function currentPlanOf(
     return { plan: chosen, tier: tierOf(chosen), sub: null, state: t.status === 'TRIAL' ? 'TRIAL' : 'NONE' };
   }
   return { plan: planCodeOf(last), tier: tierOf(last.plan), sub: last, state: 'EXPIRED' };
+}
+
+/** Access given by Kalpak by hand (Super Admin), not bought online */
+export function isManualAccess(sub: { metadata?: unknown } | null | undefined): boolean {
+  return ((sub?.metadata as Record<string, unknown> | undefined)?.source ?? null) === 'MANUAL';
+}
+
+/** "Infosys Ltd." -> "infosys-ltd" */
+export function slugForCompany(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60)
+    .replace(/-+$/, '');
+}
+
+/** "2027-03-31" -> the end of that day in India; a full date-time is used as given */
+export function endOfAccessDay(value: string): Date {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T23:59:59+05:30`) : new Date(value);
 }
 
 @Injectable()
@@ -1385,6 +1407,8 @@ export class TenantsService {
           plan,
           planName: nameOfPlan(plan),
           planState: cur.state,
+          // MANUAL = access given by the Super Admin; otherwise bought (PAID), trial or expired
+          accessType: cur.state === 'PAID' && isManualAccess(sub) ? 'MANUAL' : cur.state,
           billingCycle: sub?.billingCycle || 'ANNUAL',
           amount: sub?.amount ? Number(sub.amount) : (cur.tier === 'ENTERPRISE' ? 143988 : cur.tier === 'PROFESSIONAL' ? 67188 : 28788),
           startsAt: sub?.startsAt || t.createdAt,
@@ -1429,6 +1453,8 @@ export class TenantsService {
       billingCycle?: 'MONTHLY' | 'ANNUAL';
       status?: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'CANCELLED';
       endsAt?: string;
+      /** Access given by Kalpak (no payment): the plan is free for this company */
+      manual?: boolean;
     }
   ) {
     this.entitlements?.invalidate(tenantId);
@@ -1455,7 +1481,7 @@ export class TenantsService {
     const planLimits = planInfo;
     const maxTechnicians = userQuotaOf(planInfo);
     const billingCycle = dto.billingCycle || 'ANNUAL';
-    const amount = billingCycle === 'ANNUAL' ? planLimits.annualTotalPrice : planLimits.monthlyPrice;
+    const listPrice = billingCycle === 'ANNUAL' ? planLimits.annualTotalPrice : planLimits.monthlyPrice;
     const endsAt = dto.endsAt ? new Date(dto.endsAt) : new Date(Date.now() + 365 * 86400000);
 
     // 1. The new plan replaces the running one (other records, e.g. unfinished checkouts or a
@@ -1466,6 +1492,9 @@ export class TenantsService {
       where: { tenantId, status: 'ACTIVE', endsAt: { gt: now } },
       orderBy: { createdAt: 'desc' },
     });
+    // Manual access stays manual when the Super Admin changes its plan or date, unless told otherwise
+    const isManual = dto.manual ?? isManualAccess(existingSub);
+    const amount = isManual ? 0 : listPrice;
     await this.prisma.$transaction(async (tx) => {
       if (status === 'ACTIVE') {
         await tx.subscription.updateMany({ where: { tenantId, status: 'ACTIVE' }, data: { status: 'EXPIRED' } });
@@ -1480,7 +1509,7 @@ export class TenantsService {
           amount,
           startsAt: now,
           endsAt,
-          metadata: { setBySuperAdminId: actorUserId, setAt: now.toISOString() },
+          metadata: { setBySuperAdminId: actorUserId, setAt: now.toISOString(), ...(isManual && { source: 'MANUAL' }) },
         },
       });
     });
@@ -1511,6 +1540,7 @@ export class TenantsService {
         settings: {
           ...currentSettings,
           selectedPlan: dto.plan,
+          accessType: isManual ? 'MANUAL' : 'SUBSCRIPTION',
         },
       },
     });
@@ -1527,6 +1557,8 @@ export class TenantsService {
         newPlan: dto.plan,
         billingCycle,
         maxUsersQuota: maxTechnicians,
+        manualAccess: isManual,
+        endsAt: endsAt.toISOString(),
       },
     });
 
@@ -1539,6 +1571,109 @@ export class TenantsService {
       billingCycle,
       maxUsersQuota: maxTechnicians,
     };
+  }
+
+  /**
+   * Super Admin adds a company by hand: the company gets the chosen plan until the chosen date,
+   * without paying online, and its Client Admin is e-mailed an invite to set a password.
+   */
+  async createManagedCompany(actorId: string, dto: CreateManagedCompanyDto) {
+    const name = dto.companyName.trim();
+    const adminEmail = dto.adminEmail.trim().toLowerCase();
+    const slug = (dto.slug?.trim().toLowerCase() || slugForCompany(name)).slice(0, 60).replace(/-+$/, '');
+
+    if (slug.length < 3 || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug)) {
+      throw new BadRequestException('Web address must be 3-60 small letters, numbers or single hyphens (e.g. infosys).');
+    }
+    if ((RESERVED_SUBDOMAINS as readonly string[]).includes(slug)) {
+      throw new BadRequestException(`"${slug}" is reserved by Kalpak. Please choose another web address.`);
+    }
+    if (await this.prisma.tenant.findUnique({ where: { slug }, select: { id: true } })) {
+      throw new ConflictException(`The web address "${slug}" is already used by another company.`);
+    }
+    const planInfo = await findPlan(this.prisma, dto.plan);
+    if (!planInfo) throw new BadRequestException(`Plan '${dto.plan}' does not exist.`);
+
+    const endsAt = endOfAccessDay(dto.accessUntil);
+    const now = Date.now();
+    if (Number.isNaN(endsAt.getTime()) || endsAt.getTime() <= now) {
+      throw new BadRequestException('Access until must be a date in the future.');
+    }
+    if (endsAt.getTime() > now + 5 * 366 * 86_400_000) {
+      throw new BadRequestException('Access can be given for at most 5 years at a time.');
+    }
+    const ticketPrefix = dto.ticketPrefix?.trim().toUpperCase() || null;
+    const phone = dto.adminPhone?.trim() || null;
+
+    const tenant = await this.prisma.tenant.create({
+      data: {
+        name,
+        slug,
+        status: TenantStatus.ACTIVE as any,
+        settings: {
+          businessEmail: adminEmail,
+          phoneNumber: phone,
+          country: 'India',
+          timezone: 'Asia/Kolkata',
+          selectedPlan: planInfo.code,
+          accessType: 'MANUAL',
+          addedBySuperAdminId: actorId,
+          onboarding: { completed: true, currentStep: 9 },
+        },
+      },
+    });
+
+    try {
+      await this.updateTenantSubscription(tenant.id, actorId, {
+        plan: planInfo.code,
+        status: 'ACTIVE',
+        endsAt: endsAt.toISOString(),
+        billingCycle: dto.billingCycle,
+        manual: true,
+      });
+      if (ticketPrefix) {
+        await this.prisma.tenantPolicy.update({ where: { tenantId: tenant.id }, data: { ticketPrefix } });
+      }
+      const invite = await this.createInvitation(tenant.id, actorId, {
+        email: adminEmail,
+        role: SystemRole.CLIENT_ADMIN,
+        fullName: dto.adminName.trim(),
+        ...(phone && { phone }),
+      } as CreateInvitationDto);
+
+      await this.auditService.record({
+        tenantId: tenant.id,
+        actorId,
+        eventType: AuditEventType.TENANT_CREATED,
+        resourceType: 'TENANT',
+        resourceId: tenant.id,
+        action: 'SUPER_ADMIN_ADDED_COMPANY',
+        metadata: { slug, companyName: name, plan: planInfo.code, accessUntil: endsAt.toISOString(), adminEmail },
+      });
+
+      const delivered = Boolean(invite.invitation?.emailDelivered) && !invite.invitation?.sandboxRerouted;
+      return {
+        success: true,
+        message: delivered
+          ? `${name} is added on ${planInfo.name} until ${endsAt.toLocaleDateString('en-IN')}. An invite was e-mailed to ${adminEmail}.`
+          : `${name} is added on ${planInfo.name} until ${endsAt.toLocaleDateString('en-IN')}. The invite e-mail could not be sent; copy the invite link and send it to ${adminEmail}.`,
+        tenant: { id: tenant.id, name: tenant.name, slug: tenant.slug },
+        plan: planInfo.code,
+        accessUntil: endsAt.toISOString(),
+        invitation: {
+          email: adminEmail,
+          inviteUrl: invite.invitation?.inviteUrl,
+          emailDelivered: delivered,
+          expiresAt: invite.invitation?.expiresAt,
+        },
+      };
+    } catch (err) {
+      // Nothing half-made is left behind
+      await this.purgeTenant(tenant.id, actorId).catch((e) =>
+        logger.error({ tenantId: tenant.id, error: e?.message }, '[TenantsService] Could not remove half-added company'),
+      );
+      throw err;
+    }
   }
 
   async updateTenantStatus(

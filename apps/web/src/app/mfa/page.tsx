@@ -4,16 +4,32 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiClient, ApiClientError } from '@/lib/api-client';
 import { Button, Input, Alert } from '@/components/ui';
-import { ShieldAlert, ArrowRight } from 'lucide-react';
+import { Mail, ArrowRight } from 'lucide-react';
 import { KalpakLogo } from '@/components/KalpakLogo';
 import { getDefaultDashboardForRole, buildTenantSubdomainUrl } from '@/lib/subdomain';
 
 export default function MfaChallengePage() {
   const router = useRouter();
   const [code, setCode] = useState('');
-  const [isBackupCode, setIsBackupCode] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [isSending, setIsSending] = useState(false);
+
+  const handleResend = async () => {
+    setError(null);
+    setNotice(null);
+    setIsSending(true);
+    try {
+      const res = await apiClient<{ otpSentTo?: string }>('/auth/mfa/resend', { method: 'POST' });
+      setCode('');
+      setNotice(`A new code was sent${res.otpSentTo ? ` to ${res.otpSentTo}` : ''}. The earlier code no longer works.`);
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.errorResponse.message || 'Could not send a new code.' : 'Could not send a new code.');
+    } finally {
+      setIsSending(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -43,7 +59,7 @@ export default function MfaChallengePage() {
       }
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setError(err.errorResponse.message || 'Invalid verification code. Please check your authenticator app.');
+        setError(err.errorResponse.message || 'Wrong code. Please try again.');
       } else {
         setError('Network error. Please try again.');
       }
@@ -71,13 +87,11 @@ export default function MfaChallengePage() {
           </div>
 
           <div className="w-12 h-12 rounded-2xl bg-orange-500/10 text-orange-600 border border-orange-500/20 flex items-center justify-center mb-4">
-            <ShieldAlert className="w-6 h-6" />
+            <Mail className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Two-Factor Authentication</h1>
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">Check your email</h1>
           <p className="text-sm text-slate-500 mt-1">
-            {isBackupCode
-              ? 'Enter one of your emergency recovery backup codes.'
-              : 'Enter the 6-digit verification code from your authenticator app.'}
+            Enter the 6-digit sign-in code we e-mailed you. It works for 10 minutes.
           </p>
         </div>
 
@@ -86,19 +100,26 @@ export default function MfaChallengePage() {
             <Alert variant="error">{error}</Alert>
           </div>
         )}
+        {notice && !error && (
+          <div className="mb-6">
+            <Alert variant="success">{notice}</Alert>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <Input
               id="mfa-code"
               type="text"
-              label={isBackupCode ? 'Emergency Recovery Code' : '6-Digit TOTP Code'}
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              label="6-digit code"
               required
               autoFocus
-              maxLength={isBackupCode ? 9 : 6}
+              maxLength={6}
               value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\s+/g, ''))}
-              placeholder={isBackupCode ? 'XXXX-XXXX' : '123456'}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="123456"
               className="text-center tracking-widest text-2xl font-mono font-bold"
             />
           </div>
@@ -115,14 +136,11 @@ export default function MfaChallengePage() {
           <div className="flex items-center justify-between pt-3 text-xs">
             <button
               type="button"
-              onClick={() => {
-                setIsBackupCode(!isBackupCode);
-                setCode('');
-                setError(null);
-              }}
-              className="text-orange-600 hover:text-orange-700 font-bold transition-colors"
+              onClick={() => void handleResend()}
+              disabled={isSending}
+              className="text-orange-600 hover:text-orange-700 font-bold transition-colors disabled:text-slate-400"
             >
-              {isBackupCode ? 'Use 6-digit TOTP code' : 'Use emergency backup code'}
+              {isSending ? 'Sending...' : 'Send a new code'}
             </button>
 
             <button

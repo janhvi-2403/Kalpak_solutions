@@ -1,0 +1,332 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { Building2, CalendarClock, Check, Copy, KeyRound, X } from 'lucide-react';
+import { apiClient, ApiClientError } from '@/lib/api-client';
+
+interface PlanOption {
+  code: string;
+  name: string;
+}
+
+/** Plans the Super Admin can give: every plan except archived ones */
+function usePlanOptions() {
+  const [plans, setPlans] = useState<PlanOption[]>([]);
+  useEffect(() => {
+    apiClient<Array<{ id: string; code?: string; name: string; status?: string }>>('/plans/manage')
+      .then((list) =>
+        setPlans(
+          (list || [])
+            .filter((p) => String(p.status || '').toUpperCase() !== 'ARCHIVED')
+            .map((p) => ({ code: String(p.code || p.id).toUpperCase(), name: p.name })),
+        ),
+      )
+      .catch(() =>
+        setPlans([
+          { code: 'STARTER', name: 'Starter' },
+          { code: 'PROFESSIONAL', name: 'Professional' },
+          { code: 'ENTERPRISE', name: 'Enterprise' },
+        ]),
+      );
+  }, []);
+  return plans;
+}
+
+/** yyyy-mm-dd, n days from today */
+function dayFromToday(days: number): string {
+  const d = new Date(Date.now() + days * 86_400_000);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function slugFrom(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+}
+
+function errorText(err: unknown, fallback: string): string {
+  if (err instanceof ApiClientError) {
+    const m = err.errorResponse?.message as unknown;
+    return Array.isArray(m) ? m.join(', ') : (m as string) || fallback;
+  }
+  return fallback;
+}
+
+const field = 'w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs focus:bg-white focus:outline-none focus:border-orange-500';
+
+function Shell({ title, kicker, icon, onClose, children }: { title: string; kicker: string; icon: React.ReactNode; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+        <div className="mb-4 flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-orange-50 text-orange-600">{icon}</div>
+            <div>
+              <span className="text-[11px] font-black uppercase text-orange-600">{kicker}</span>
+              <h3 className="text-lg font-black text-slate-900">{title}</h3>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** Super Admin adds a company by hand: plan until a date, Client Admin invited by e-mail. */
+export function AddCompanyDialog({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const plans = usePlanOptions();
+  const [form, setForm] = useState({
+    companyName: '',
+    slug: '',
+    ticketPrefix: '',
+    adminName: '',
+    adminEmail: '',
+    adminPhone: '',
+    plan: 'PROFESSIONAL',
+    accessUntil: dayFromToday(365),
+  });
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<{ message: string; inviteUrl?: string; emailDelivered: boolean } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const set = (k: keyof typeof form, v: string) =>
+    setForm((f) => ({ ...f, [k]: v, ...(k === 'companyName' && !slugTouched ? { slug: slugFrom(v) } : {}) }));
+
+  const prefixPreview = (form.ticketPrefix.trim() || form.companyName.replace(/[^A-Za-z]/g, '').slice(0, 3) || 'TKT').toUpperCase();
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient<{ message: string; invitation: { inviteUrl?: string; emailDelivered: boolean } }>('/tenants/managed', {
+        method: 'POST',
+        body: JSON.stringify({
+          companyName: form.companyName.trim(),
+          slug: form.slug.trim() || undefined,
+          ticketPrefix: form.ticketPrefix.trim() || undefined,
+          adminName: form.adminName.trim(),
+          adminEmail: form.adminEmail.trim(),
+          adminPhone: form.adminPhone.trim() || undefined,
+          plan: form.plan,
+          accessUntil: form.accessUntil,
+        }),
+      });
+      setResult({ message: res.message, inviteUrl: res.invitation?.inviteUrl, emailDelivered: Boolean(res.invitation?.emailDelivered) });
+      onCreated();
+    } catch (err) {
+      setError(errorText(err, 'Could not add the company. Please try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (result) {
+    return (
+      <Shell title="Company added" kicker="Manual access" icon={<Check className="h-5 w-5" />} onClose={onClose}>
+        <div className="space-y-4 text-xs">
+          <p className={`rounded-xl border p-3 font-semibold ${result.emailDelivered ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+            {result.message}
+          </p>
+          {result.inviteUrl && (
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700">Invite link (works for 7 days)</label>
+              <div className="flex items-center gap-2">
+                <input readOnly value={result.inviteUrl} className={`${field} font-mono`} onFocus={(e) => e.target.select()} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(result.inviteUrl!).then(() => {
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 1500);
+                    });
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-slate-100 px-3 py-2 font-bold text-slate-700 hover:bg-slate-200"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-500">The Client Admin opens this link, sets a password, then signs in with a code e-mailed to them.</p>
+            </div>
+          )}
+          <div className="flex justify-end border-t border-slate-100 pt-3">
+            <button type="button" onClick={onClose} className="rounded-xl bg-orange-600 px-4 py-2 font-bold text-white hover:bg-orange-500">
+              Done
+            </button>
+          </div>
+        </div>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell title="Add a company" kicker="Manual access (given by Kalpak)" icon={<Building2 className="h-5 w-5" />} onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3.5 text-xs">
+        <p className="rounded-xl bg-slate-50 p-3 text-slate-600">
+          The company gets the plan you choose until the date you choose, with no online payment. Its features follow that plan (you can
+          switch single features on or off later). When the date passes, the company is paused like an unpaid one.
+        </p>
+
+        <div className="space-y-1">
+          <label className="font-bold text-slate-700">Company name</label>
+          <input className={field} value={form.companyName} onChange={(e) => set('companyName', e.target.value)} placeholder="Infosys" required minLength={2} maxLength={150} />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Web address name</label>
+            <input
+              className={`${field} font-mono`}
+              value={form.slug}
+              onChange={(e) => {
+                setSlugTouched(true);
+                set('slug', e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+              }}
+              placeholder="infosys"
+              required
+              minLength={3}
+              maxLength={60}
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Ticket prefix (optional)</label>
+            <input
+              className={`${field} font-mono uppercase`}
+              value={form.ticketPrefix}
+              onChange={(e) => set('ticketPrefix', e.target.value.replace(/[^A-Za-z]/g, '').slice(0, 6))}
+              placeholder={prefixPreview}
+            />
+            <p className="text-[11px] text-slate-500">Tickets: {prefixPreview}-{new Date().getFullYear()}-0001</p>
+          </div>
+        </div>
+
+        <div className="border-t border-slate-100 pt-3 font-black uppercase tracking-wider text-[11px] text-slate-500">Client Admin</div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Full name</label>
+            <input className={field} value={form.adminName} onChange={(e) => set('adminName', e.target.value)} required minLength={2} maxLength={150} />
+          </div>
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Phone (optional)</label>
+            <input className={field} value={form.adminPhone} onChange={(e) => set('adminPhone', e.target.value)} maxLength={30} />
+          </div>
+        </div>
+        <div className="space-y-1">
+          <label className="font-bold text-slate-700">Email (the invite is sent here)</label>
+          <input type="email" className={field} value={form.adminEmail} onChange={(e) => set('adminEmail', e.target.value)} required />
+        </div>
+
+        <div className="border-t border-slate-100 pt-3 font-black uppercase tracking-wider text-[11px] text-slate-500">Access</div>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Plan</label>
+            <select className={field} value={form.plan} onChange={(e) => set('plan', e.target.value)} required>
+              {plans.map((p) => (
+                <option key={p.code} value={p.code}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Access until</label>
+            <input type="date" className={field} value={form.accessUntil} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => set('accessUntil', e.target.value)} required />
+          </div>
+        </div>
+
+        {error && <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-800">{error}</p>}
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+          <button type="button" onClick={onClose} className="rounded-xl bg-slate-100 px-4 py-2 font-bold text-slate-700 hover:bg-slate-200">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy} className="rounded-xl bg-orange-600 px-4 py-2 font-bold text-white shadow-md hover:bg-orange-500 disabled:opacity-60">
+            {busy ? 'Adding...' : 'Add company & invite admin'}
+          </button>
+        </div>
+      </form>
+    </Shell>
+  );
+}
+
+/** Give or extend manual access for an existing company: plan and last day, no payment. */
+export function ManualAccessDialog({
+  company,
+  onClose,
+  onSaved,
+}: {
+  company: { id: string; name: string; planCode?: string; planExpiry?: string; accessType?: string };
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const plans = usePlanOptions();
+  const currentEnd = company.planExpiry && /^\d{4}-\d{2}-\d{2}$/.test(company.planExpiry) ? company.planExpiry : '';
+  const [plan, setPlan] = useState((company.planCode || 'PROFESSIONAL').toUpperCase());
+  const [until, setUntil] = useState(currentEnd && currentEnd > dayFromToday(0) ? currentEnd : dayFromToday(365));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await apiClient<{ message: string }>(`/tenants/${company.id}/subscription`, {
+        method: 'PATCH',
+        body: JSON.stringify({ plan, status: 'ACTIVE', endsAt: `${until}T23:59:59+05:30`, manual: true }),
+      });
+      onSaved(res.message || `Access saved for ${company.name}.`);
+    } catch (err) {
+      setError(errorText(err, 'Could not save access. Please try again.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Shell title={company.name} kicker="Manual access (given by Kalpak)" icon={<CalendarClock className="h-5 w-5" />} onClose={onClose}>
+      <form onSubmit={save} className="space-y-3.5 text-xs">
+        <p className="rounded-xl bg-slate-50 p-3 text-slate-600">
+          {company.accessType === 'MANUAL'
+            ? 'This company has manual access. Change its plan or extend its last day here.'
+            : 'Give this company a plan until a date without online payment. This replaces its current plan.'}
+        </p>
+        <div className="grid grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Plan</label>
+            <select className={field} value={plan} onChange={(e) => setPlan(e.target.value)} required>
+              {plans.map((p) => (
+                <option key={p.code} value={p.code}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="font-bold text-slate-700">Access until</label>
+            <input type="date" className={field} value={until} min={dayFromToday(1)} max={dayFromToday(5 * 365)} onChange={(e) => setUntil(e.target.value)} required />
+          </div>
+        </div>
+        <p className="flex items-start gap-1.5 text-[11px] text-slate-500">
+          <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          To stop access before this date, use Suspend on the company row.
+        </p>
+        {error && <p className="rounded-xl border border-rose-200 bg-rose-50 p-3 font-semibold text-rose-800">{error}</p>}
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+          <button type="button" onClick={onClose} className="rounded-xl bg-slate-100 px-4 py-2 font-bold text-slate-700 hover:bg-slate-200">
+            Cancel
+          </button>
+          <button type="submit" disabled={busy} className="rounded-xl bg-orange-600 px-4 py-2 font-bold text-white shadow-md hover:bg-orange-500 disabled:opacity-60">
+            {busy ? 'Saving...' : 'Save access'}
+          </button>
+        </div>
+      </form>
+    </Shell>
+  );
+}

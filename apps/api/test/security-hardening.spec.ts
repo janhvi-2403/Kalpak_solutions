@@ -21,7 +21,6 @@ describe('Verification status poll', () => {
       session: { create: jest.fn() },
     };
     const svc = new AuthService(prisma, { record: jest.fn() } as any, {} as any, {} as any);
-    jest.spyOn(svc as any, 'setupUserMfa').mockResolvedValue({ secret: 's', otpauthUri: 'u', qrCode: 'q', backupCodes: [] });
     return { svc, prisma };
   }
 
@@ -35,19 +34,13 @@ describe('Verification status poll', () => {
     expect((await svc.getVerificationStatus('kalpak123@gmail.com', undefined, undefined, 'guessed-key')) as any).toMatchObject({ signInRequired: true });
   });
 
-  it('the browser that signed up (holding the wait key) continues to 2FA setup', async () => {
+  it('even the browser that signed up must sign in (password, then the e-mailed code)', async () => {
     const { svc, prisma } = build(verifiedNoMfa);
     const key = (svc as any).verificationWaitKey(verifiedNoMfa.id, verifiedNoMfa.createdAt);
     const res: any = await svc.getVerificationStatus('kalpak123@gmail.com', undefined, undefined, key);
-    expect(res.token).toEqual(expect.any(String));
-    expect(prisma.session.create).toHaveBeenCalled();
-  });
-
-  it('the wait key stops working after the onboarding window', async () => {
-    const old = { ...verifiedNoMfa, createdAt: new Date(Date.now() - 3 * 24 * 3600_000) };
-    const { svc } = build(old);
-    const key = (svc as any).verificationWaitKey(old.id, old.createdAt);
-    expect(((await svc.getVerificationStatus(old.email, undefined, undefined, key)) as any).token).toBeUndefined();
+    expect(res.token).toBeUndefined();
+    expect(res.signInRequired).toBe(true);
+    expect(prisma.session.create).not.toHaveBeenCalled();
   });
 });
 

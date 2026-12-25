@@ -10,9 +10,6 @@ import {
   CheckCircle2,
   ArrowRight,
   ShieldCheck,
-  KeyRound,
-  Copy,
-  Check,
   Lock,
 } from 'lucide-react';
 import { PublicInvitationInfo } from '@kalpak/types';
@@ -27,9 +24,6 @@ function AcceptInvitationContent() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [totpCode, setTotpCode] = useState('');
-  const [copiedSecret, setCopiedSecret] = useState(false);
-  const [copiedCodes, setCopiedCodes] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isAccepted, setIsAccepted] = useState(false);
@@ -63,24 +57,7 @@ function AcceptInvitationContent() {
 
   const isClientAdmin = invitationInfo?.role === 'CLIENT_ADMIN';
   const isDeptAdmin = invitationInfo?.role === 'DEPARTMENT_ADMIN';
-  const isMandatoryMfa = isClientAdmin || isDeptAdmin;
   const roleDisplay = isDeptAdmin ? 'Department Head' : isClientAdmin ? 'Client Administrator' : (invitationInfo?.role || 'Team Member');
-
-  const handleCopySecret = () => {
-    if (invitationInfo?.mfaSetup?.secret) {
-      navigator.clipboard.writeText(invitationInfo.mfaSetup.secret);
-      setCopiedSecret(true);
-      setTimeout(() => setCopiedSecret(false), 2000);
-    }
-  };
-
-  const handleCopyBackupCodes = () => {
-    if (invitationInfo?.mfaSetup?.backupCodes) {
-      navigator.clipboard.writeText(invitationInfo.mfaSetup.backupCodes.join('\n'));
-      setCopiedCodes(true);
-      setTimeout(() => setCopiedCodes(false), 2000);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,11 +73,6 @@ function AcceptInvitationContent() {
       return;
     }
 
-    if (isMandatoryMfa && (!totpCode || totpCode.trim().length !== 6)) {
-      setError(`Please enter the 6-digit verification code from your authenticator app to complete 2-step authentication.`);
-      return;
-    }
-
     setIsSubmitting(true);
 
     try {
@@ -111,9 +83,6 @@ function AcceptInvitationContent() {
           fullName: fullName.trim(),
           phone: phone.trim() || undefined,
           password,
-          totpCode: totpCode.trim() || undefined,
-          totpSecret: invitationInfo?.mfaSetup?.secret || undefined,
-          backupCodes: invitationInfo?.mfaSetup?.backupCodes || undefined,
         }),
       });
 
@@ -153,9 +122,9 @@ function AcceptInvitationContent() {
         </h1>
         <p className="text-xs sm:text-sm text-slate-500 mt-1">
           {isDeptAdmin
-            ? `Set your account password and security verification to activate Department Head authority for ${invitationInfo?.department || 'your department'}.`
+            ? `Set your account password to activate Department Head access for ${invitationInfo?.department || 'your department'}.`
             : isClientAdmin
-            ? 'Set your account password and register 2-step authentication to activate administrator privileges.'
+            ? 'Set your account password to activate your administrator access.'
             : 'You have been invited to join the Kalpak Service Operations workspace.'}
         </p>
       </div>
@@ -276,98 +245,10 @@ function AcceptInvitationContent() {
               />
             </div>
 
-            {/* Step 2: 2-Step Authentication (MFA) Setup */}
-            {invitationInfo.mfaSetup && (
-              <div className="pt-4 border-t border-slate-200 space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-orange-600" />
-                    <span>2. Setup 2-Step Authentication</span>
-                  </div>
-                  {isMandatoryMfa && (
-                    <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
-                      Mandatory for {isDeptAdmin ? 'Department Heads' : 'Admins'}
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  Scan this QR code using <strong>Google Authenticator</strong>, <strong>Microsoft Authenticator</strong>, or <strong>Authy</strong> on your mobile phone:
-                </p>
-
-                {/* QR Code and Secret Key */}
-                <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row items-center gap-4">
-                  <div className="p-2 bg-white rounded-lg border border-slate-200 shrink-0 shadow-xs">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={invitationInfo.mfaSetup.qrCode}
-                      alt="Authenticator QR Code"
-                      className="w-32 h-32 object-contain"
-                    />
-                  </div>
-
-                  <div className="space-y-2 text-xs flex-1 min-w-0">
-                    <div>
-                      <span className="text-slate-500 font-medium text-[11px] block">
-                        Manual Entry Secret Key:
-                      </span>
-                      <div className="flex items-center gap-1.5 mt-1">
-                        <code className="bg-white border border-slate-200 px-2 py-1 rounded text-slate-800 font-mono text-[11px] truncate flex-1 select-all">
-                          {invitationInfo.mfaSetup.secret}
-                        </code>
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={handleCopySecret}
-                          className="h-7 text-xs px-2 shrink-0"
-                          title="Copy secret key"
-                        >
-                          {copiedSecret ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                        </Button>
-                      </div>
-                    </div>
-
-                    {invitationInfo.mfaSetup.backupCodes && (
-                      <div className="pt-1">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={handleCopyBackupCodes}
-                          className="text-[11px] text-blue-600 h-6 px-1.5 hover:bg-blue-50"
-                        >
-                          {copiedCodes ? (
-                            <span className="text-emerald-600 flex items-center gap-1 font-bold">
-                              <Check className="w-3 h-3" /> Backup Codes Copied!
-                            </span>
-                          ) : (
-                            <span className="flex items-center gap-1">
-                              <Copy className="w-3 h-3" /> Copy 8 Emergency Backup Codes
-                            </span>
-                          )}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* 6-Digit Verification Input */}
-                <div>
-                  <Input
-                    id="totp-code"
-                    label="Enter 6-Digit Authenticator Verification Code"
-                    required={isMandatoryMfa}
-                    maxLength={6}
-                    value={totpCode}
-                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="123456"
-                    className="font-mono text-center tracking-widest text-lg font-bold"
-                    helperText="Enter the 6-digit rotating code currently displayed in your authenticator app"
-                  />
-                </div>
-              </div>
-            )}
+            <p className="text-xs text-slate-500 leading-relaxed flex items-start gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-orange-600 mt-0.5 shrink-0" />
+              <span>Each time you sign in, we will e-mail a 6-digit code to {invitationInfo.email} to finish signing in.</span>
+            </p>
 
             {error && (
               <div className="mt-4">

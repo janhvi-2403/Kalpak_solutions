@@ -14,7 +14,6 @@ import {
 import {
   Building2,
   ArrowRight,
-  KeyRound,
   ArrowLeft,
   Mail,
 } from 'lucide-react';
@@ -55,7 +54,17 @@ export function LoginForm() {
   // Inline MFA Challenge state
   const [isMfaStep, setIsMfaStep] = useState(false);
   const [totpCode, setTotpCode] = useState('');
-  const [isBackupCode, setIsBackupCode] = useState(false);
+  const [otpSentTo, setOtpSentTo] = useState<string | null>(null);
+  const [resendIn, setResendIn] = useState(0);
+  const [isResendingCode, setIsResendingCode] = useState(false);
+  const [codeNotice, setCodeNotice] = useState<string | null>(null);
+
+  // Countdown before "Send a new code" works again
+  React.useEffect(() => {
+    if (resendIn <= 0) return;
+    const t = setTimeout(() => setResendIn((n) => n - 1), 1000);
+    return () => clearTimeout(t);
+  }, [resendIn]);
   const [cachedUser, setCachedUser] = useState<AuthLoginResponse['user'] | null>(null);
 
   const [warmingStatus, setWarmingStatus] = useState<string | null>(null);
@@ -139,6 +148,9 @@ export function LoginForm() {
       if (response.mfaRequired) {
         setIsMfaStep(true);
         setTotpCode('');
+        setOtpSentTo((response as any).otpSentTo || loginEmail.trim().toLowerCase());
+        setCodeNotice(null);
+        setResendIn(60);
         setIsLoading(false);
         return;
       }
@@ -165,11 +177,6 @@ export function LoginForm() {
         if (errCode === 'EMAIL_NOT_VERIFIED' || rawMsg.toLowerCase().includes('verify your email')) {
           setUnverifiedEmail(errEmail || loginEmail.trim().toLowerCase());
           setError(rawMsg || 'Please verify your email address before signing in.');
-          return;
-        }
-
-        if (errCode === 'MFA_SETUP_REQUIRED' || rawMsg.toLowerCase().includes('two-factor authentication is required')) {
-          window.location.href = `/verify-email?email=${encodeURIComponent(errEmail || loginEmail.trim().toLowerCase())}`;
           return;
         }
 
@@ -251,7 +258,12 @@ export function LoginForm() {
       navigateAfterAuth(isSuperAdmin, userRole, targetTenantSlug, freshSession?.activeTenant?.settings);
     } catch (err) {
       if (err instanceof ApiClientError) {
-        setError(err.errorResponse.message || 'Invalid verification code or backup code');
+        if ((err.errorResponse as any)?.code === 'OTP_LOCKED') {
+          // Too many wrong codes: start again with the password
+          setIsMfaStep(false);
+          setTotpCode('');
+        }
+        setError(err.errorResponse.message || 'Wrong code. Please try again.');
       } else {
         setError('Failed to verify code. Please check your network connection.');
       }
@@ -261,6 +273,23 @@ export function LoginForm() {
   };
 
 
+
+  const handleResendCode = async () => {
+    setError(null);
+    setCodeNotice(null);
+    setIsResendingCode(true);
+    try {
+      const res = await apiClient<{ otpSentTo?: string }>('/auth/mfa/resend', { method: 'POST' });
+      if (res.otpSentTo) setOtpSentTo(res.otpSentTo);
+      setTotpCode('');
+      setResendIn(60);
+      setCodeNotice('A new code is on its way. The earlier code no longer works.');
+    } catch (err) {
+      setError(err instanceof ApiClientError ? err.errorResponse.message || 'Could not send a new code.' : 'Could not send a new code.');
+    } finally {
+      setIsResendingCode(false);
+    }
+  };
 
   return (
     <div className="w-full max-w-xl">
@@ -291,14 +320,12 @@ export function LoginForm() {
             <>
               <div className="flex items-center gap-2 mb-2">
                 <div className="w-8 h-8 rounded-lg bg-orange-500/10 text-orange-600 border border-orange-500/20 flex items-center justify-center">
-                  <KeyRound className="w-4 h-4" />
+                  <Mail className="w-4 h-4" />
                 </div>
-                <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">Two-Factor Authentication</h1>
+                <h1 className="text-xl font-extrabold text-slate-900 tracking-tight">Check your email</h1>
               </div>
               <p className="text-sm text-slate-500">
-                {isBackupCode
-                  ? 'Enter one of your emergency single-use backup codes.'
-                  : 'Enter the 6-digit verification code from your authenticator app.'}
+                We sent a 6-digit code to <strong className="font-semibold text-slate-800">{otpSentTo}</strong>. It works for 10 minutes.
               </p>
             </>
           )}
@@ -424,26 +451,31 @@ export function LoginForm() {
           </form>
         </>
       ) : (
-          /* Step 2: Inline MFA Verification Challenge */
+          /* Step 2: 6-digit code e-mailed after the password */
           <form onSubmit={handleMfaSubmit} className="space-y-4">
+            {codeNotice ? <Alert variant="success">{codeNotice}</Alert> : null}
             <div>
               <Input
                 id="login-mfa-code"
                 type="text"
-                label={isBackupCode ? 'Emergency Recovery Code' : '6-Digit TOTP Code'}
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                label="6-digit code"
                 required
                 autoFocus
-                maxLength={isBackupCode ? 9 : 6}
+                maxLength={6}
                 value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value.replace(/\s+/g, ''))}
-                placeholder={isBackupCode ? 'XXXX-XXXX' : '123456'}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="123456"
                 className="text-center tracking-widest text-2xl font-mono font-bold"
               />
+              <p className="mt-1.5 text-xs text-slate-500">Not in your inbox? Check the spam folder.</p>
             </div>
 
             <Button
               type="submit"
               isLoading={isLoading}
+              disabled={totpCode.length !== 6}
               className="w-full h-11 text-sm font-extrabold shadow-lg shadow-orange-500/20 mt-2"
             >
               <span>Verify & Continue</span>
@@ -453,14 +485,11 @@ export function LoginForm() {
             <div className="flex items-center justify-between pt-3 text-xs">
               <button
                 type="button"
-                onClick={() => {
-                  setIsBackupCode(!isBackupCode);
-                  setTotpCode('');
-                  setError(null);
-                }}
-                className="text-orange-600 hover:text-orange-700 font-bold transition-colors"
+                onClick={() => void handleResendCode()}
+                disabled={resendIn > 0 || isResendingCode}
+                className="text-orange-600 hover:text-orange-700 font-bold transition-colors disabled:text-slate-400 disabled:cursor-not-allowed"
               >
-                {isBackupCode ? 'Use 6-digit TOTP code' : 'Use emergency backup code'}
+                {isResendingCode ? 'Sending...' : resendIn > 0 ? `Send a new code in ${resendIn}s` : 'Send a new code'}
               </button>
 
               <button
@@ -469,6 +498,7 @@ export function LoginForm() {
                   setIsMfaStep(false);
                   setTotpCode('');
                   setError(null);
+                  setCodeNotice(null);
                 }}
                 className="text-slate-500 hover:text-slate-700 font-medium inline-flex items-center gap-1 transition-colors"
               >

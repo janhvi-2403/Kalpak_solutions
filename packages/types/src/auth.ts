@@ -91,11 +91,6 @@ export interface PublicInvitationInfo {
   alreadyAccepted?: boolean;
   fullName?: string | null;
   phone?: string | null;
-  mfaSetup?: {
-    secret: string;
-    qrCode: string;
-    backupCodes: string[];
-  };
 }
 
 export interface OnboardingState {

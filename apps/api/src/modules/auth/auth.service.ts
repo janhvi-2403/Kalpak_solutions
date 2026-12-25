@@ -6,6 +6,7 @@ import {
   ConflictException,
   BadRequestException,
   InternalServerErrorException,
+  ServiceUnavailableException,
   Optional,
 } from '@nestjs/common';
 import { trialPlanFor } from '../../core/billing/plan-catalog';
@@ -15,6 +16,16 @@ import { PrismaService } from '../../core/database/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import { MailService } from '../../core/mail/mail.service';
 import { LoginDto } from './dto/login.dto';
+import {
+  LOGIN_OTP_MAX_ATTEMPTS,
+  LOGIN_OTP_RESEND_MS,
+  LOGIN_OTP_TTL_MS,
+  generateLoginOtp,
+  hashLoginOtp,
+  loginOtpMatches,
+  maskEmail,
+  needsLoginOtp,
+} from './login-otp';
 import { SignupDto } from './dto/signup.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
@@ -26,15 +37,6 @@ import {
   hashPassword,
   generateSessionToken,
   hashToken,
-  verifyTotp,
-  decryptSecret,
-  verifyAndConsumeBackupCode,
-  generateTotpSecret,
-  getTotpUri,
-  generateTotpQrDataUrl,
-  generateBackupCodes,
-  hashBackupCode,
-  encryptSecret,
 } from '@kalpak/auth';
 import {
   AuditEventType,
@@ -46,7 +48,7 @@ import {
 } from '@kalpak/types';
 import { getConfig } from '@kalpak/config';
 import { logger } from '@kalpak/logger';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { createHmac } from 'crypto';
 import { SubdomainResolverService } from '../../core/tenant/subdomain-resolver.service';
 import { isValidIanaTimezone, normalizePhoneNumber } from '@kalpak/validation';
 
@@ -75,6 +77,7 @@ export class AuthService {
     activeTenantId: string | null;
     memberships: TenantMembershipInfo[];
     mfaRequired: boolean;
+    otpSentTo?: string;
     tenantSelectionRequired?: boolean;
   }> {
     const email = dto.email.trim().toLowerCase();
@@ -152,18 +155,6 @@ export class AuthService {
       });
     }
 
-    // 4. Two-Factor Authentication enforcement
-    // Accounts must configure Google Authenticator before accessing workspace or plans
-    if (!user.mfaEnabled && !user.isSuperAdmin && !user.email.endsWith('@acme.com')) {
-      throw new ForbiddenException({
-        statusCode: 403,
-        error: 'Forbidden',
-        code: 'MFA_SETUP_REQUIRED',
-        message: 'Two-Factor Authentication is required for your organization. Please complete your Google Authenticator setup.',
-        email: user.email,
-      });
-    }
-
     // 4. Resolve active tenant context
     const validMemberships = user.memberships.filter(
       (m) => m.tenant.deletedAt === null && m.tenant.status !== TenantStatus.CANCELLED
@@ -191,6 +182,8 @@ export class AuthService {
 
     const activeTenantId = activeMembership?.tenantId || null;
 
+    // Staff and the Super Admin finish signing in with a 6-digit code e-mailed to them
+    const needsCode = needsLoginOtp(user, validMemberships.map((m) => m.role.name));
 
     // 5. Issue session token and store hash in database
     const rawToken = generateSessionToken();
@@ -206,10 +199,19 @@ export class AuthService {
         sessionTokenHash,
         ipAddress,
         userAgent,
-        mfaVerified: !user.mfaEnabled,
+        mfaVerified: !needsCode,
         expiresAt,
       },
     });
+
+    if (needsCode) {
+      try {
+        await this.issueLoginOtp(session.id, user);
+      } catch (err) {
+        await this.prisma.session.update({ where: { id: session.id }, data: { revokedAt: new Date() } });
+        throw err;
+      }
+    }
 
     // Update last login
     await this.prisma.user.update({
@@ -221,12 +223,12 @@ export class AuthService {
     await this.auditService.record({
       tenantId: activeTenantId,
       actorId: user.id,
-      eventType: user.mfaEnabled
+      eventType: needsCode
         ? AuditEventType.AUTH_MFA_CHALLENGE
         : AuditEventType.AUTH_LOGIN_SUCCESS,
       resourceType: 'SESSION',
       resourceId: session.id,
-      action: user.mfaEnabled ? 'MFA_CHALLENGE_ISSUED' : 'LOGIN_SUCCESS',
+      action: needsCode ? 'EMAIL_CODE_SENT' : 'LOGIN_SUCCESS',
       metadata: { ipAddress, activeTenantId },
       ipAddress,
       userAgent,
@@ -302,9 +304,53 @@ export class AuthService {
       user: userPrincipal,
       activeTenantId,
       memberships: membershipsInfo,
-      mfaRequired: user.mfaEnabled,
+      mfaRequired: needsCode,
+      otpSentTo: needsCode ? maskEmail(user.email) : undefined,
       tenantSelectionRequired,
     };
+  }
+
+  /** E-mails a fresh 6-digit sign-in code for this session (the old one stops working). */
+  private async issueLoginOtp(sessionId: string, user: { email: string; fullName?: string | null }) {
+    const code = generateLoginOtp();
+    const now = new Date();
+    await this.prisma.session.update({
+      where: { id: sessionId },
+      data: {
+        otpHash: hashLoginOtp(sessionId, code),
+        otpExpiresAt: new Date(now.getTime() + LOGIN_OTP_TTL_MS),
+        otpAttempts: 0,
+        otpSentAt: now,
+      },
+    });
+    const sent = await this.mailService
+      .sendLoginOtpEmail(user.email, code, user.fullName)
+      .catch((e: any) => ({ success: false, error: e?.message }));
+    if (sent.success) return;
+    const isProduction = process.env.NODE_ENV === 'production' || !!process.env.RENDER;
+    if (!isProduction) {
+      // Local development without an e-mail service: the code is only in the server log
+      logger.warn({ email: user.email }, `[AuthService] Sign-in code not e-mailed (dev only): ${code}`);
+      return;
+    }
+    logger.error({ email: user.email, error: (sent as any).error }, '[AuthService] Sign-in code e-mail failed');
+    throw new ServiceUnavailableException("We couldn't e-mail your sign-in code. Please try again in a minute.");
+  }
+
+  /** Sends a new sign-in code, at most once a minute. */
+  async resendLoginOtp(sessionId: string) {
+    const session = await this.prisma.session.findUnique({ where: { id: sessionId }, include: { user: true } });
+    if (!session || session.revokedAt !== null || session.expiresAt < new Date()) {
+      throw new UnauthorizedException('Your sign-in has expired. Please sign in again.');
+    }
+    if (session.mfaVerified) return { success: true, alreadyVerified: true };
+    if (!session.otpHash) throw new UnauthorizedException('Please sign in again.');
+    const waitMs = session.otpSentAt ? session.otpSentAt.getTime() + LOGIN_OTP_RESEND_MS - Date.now() : 0;
+    if (waitMs > 0) {
+      throw new BadRequestException(`Please wait ${Math.ceil(waitMs / 1000)} seconds before asking for a new code.`);
+    }
+    await this.issueLoginOtp(session.id, session.user);
+    return { success: true, otpSentTo: maskEmail(session.user.email) };
   }
 
   async signup(dto: SignupDto, ipAddress?: string, userAgent?: string) {
@@ -637,13 +683,7 @@ export class AuthService {
     }
 
     if (tokenRecord.usedAt !== null) {
-      if (tokenRecord.user.mfaEnabled) {
-        return {
-          success: true,
-          message: 'Email and Two-Factor Authentication have already been verified. You can now sign in.',
-          alreadyConfigured: true,
-        };
-      }
+      return { success: true, message: 'Your email is already verified. You can now sign in.', alreadyVerified: true };
     } else {
       // Mark user verified and token used
       await this.prisma.$transaction([
@@ -675,45 +715,16 @@ export class AuthService {
     // 1. Resolve user's active tenant if any
     const memberships = tokenRecord.user.memberships || [];
     const defaultM = memberships.find((m) => m.isDefault) || memberships[0];
-    const activeTenantId = defaultM?.tenantId || null;
     if (defaultM?.tenant) await this.claimFreeTrial(defaultM.tenant, tokenRecord.user.email);
 
-    // 2. Issue authenticated session token so user can configure 2FA immediately
-    const rawToken = generateSessionToken();
-    const sessionTokenHash = hashToken(rawToken);
-    const ttlHours = this.config.SESSION_TTL_HOURS || 24;
-    const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
-
-    await this.prisma.session.create({
-      data: {
-        userId: tokenRecord.userId,
-        activeTenantId,
-        sessionTokenHash,
-        ipAddress,
-        userAgent,
-        mfaVerified: false,
-        expiresAt,
-      },
-    });
-
-    // 3. Generate fresh TOTP secret & QR Code for Google Authenticator setup
-    const mfaSetup = await this.setupUserMfa(tokenRecord.userId);
-
+    // Signing in (password + e-mailed code) comes next
     return {
       success: true,
-      message: 'Email verified successfully! Please configure Two-Factor Authentication with Google Authenticator to secure your account.',
-      token: rawToken,
+      message: 'Email verified successfully! You can now sign in.',
       user: {
         id: tokenRecord.user.id,
         email: tokenRecord.user.email,
         fullName: tokenRecord.user.fullName,
-        mfaEnabled: false,
-      },
-      mfaSetup: {
-        secret: mfaSetup.secret,
-        otpauthUri: mfaSetup.otpauthUri,
-        qrCode: mfaSetup.qrCode,
-        backupCodes: mfaSetup.backupCodes,
       },
     };
   }
@@ -725,16 +736,7 @@ export class AuthService {
       .digest('base64url');
   }
 
-  private isValidWaitKey(user: { id: string; createdAt: Date }, key?: string): boolean {
-    if (!key) return false;
-    // Only for the onboarding window, not forever
-    if (Date.now() - user.createdAt.getTime() > 48 * 60 * 60 * 1000) return false;
-    const expected = Buffer.from(this.verificationWaitKey(user.id, user.createdAt));
-    const given = Buffer.from(key);
-    return given.length === expected.length && timingSafeEqual(given, expected);
-  }
-
-  async getVerificationStatus(email: string, ipAddress?: string, userAgent?: string, waitKey?: string) {
+  async getVerificationStatus(email: string, _ipAddress?: string, _userAgent?: string, _waitKey?: string) {
     const targetEmail = (email || '').trim().toLowerCase();
     if (!targetEmail) {
       return { verified: false, message: 'Email is required' };
@@ -757,60 +759,8 @@ export class AuthService {
       return { verified: false, emailVerified: false };
     }
 
-    if (user.mfaEnabled) {
-      return {
-        verified: true,
-        emailVerified: true,
-        mfaConfigured: true,
-      };
-    }
-
-    // Email is verified (e.g. via phone), but 2FA is not yet configured. Only the browser that
-    // signed up (it holds the wait key) may continue here; anyone else must sign in normally.
-    if (!this.isValidWaitKey(user, waitKey)) {
-      return { verified: true, emailVerified: true, mfaConfigured: false, signInRequired: true };
-    }
-    const memberships = user.memberships || [];
-    const defaultM = memberships.find((m) => m.isDefault) || memberships[0];
-    const activeTenantId = defaultM?.tenantId || null;
-
-    const rawToken = generateSessionToken();
-    const sessionTokenHash = hashToken(rawToken);
-    const ttlHours = this.config.SESSION_TTL_HOURS || 24;
-    const expiresAt = new Date(Date.now() + ttlHours * 60 * 60 * 1000);
-
-    await this.prisma.session.create({
-      data: {
-        userId: user.id,
-        activeTenantId,
-        sessionTokenHash,
-        ipAddress,
-        userAgent,
-        mfaVerified: false,
-        expiresAt,
-      },
-    });
-
-    const mfaSetup = await this.setupUserMfa(user.id);
-
-    return {
-      verified: true,
-      emailVerified: true,
-      mfaConfigured: false,
-      token: rawToken,
-      user: {
-        id: user.id,
-        email: user.email,
-        fullName: user.fullName,
-        mfaEnabled: false,
-      },
-      mfaSetup: {
-        secret: mfaSetup.secret,
-        otpauthUri: mfaSetup.otpauthUri,
-        qrCode: mfaSetup.qrCode,
-        backupCodes: mfaSetup.backupCodes,
-      },
-    };
+    // Verified: the person signs in next (password, then the e-mailed code)
+    return { verified: true, emailVerified: true, signInRequired: true };
   }
 
   async resendVerification(dto: ResendVerificationDto) {
@@ -1004,29 +954,6 @@ export class AuthService {
       invitation.revokedAt !== null ||
       invitation.acceptedAt !== null;
 
-    // Generate TOTP setup material for 2-step authentication configuration
-    let mfaSetup = undefined;
-    if (!isExpired) {
-      try {
-        const rawTotpSecret = generateTotpSecret();
-        const otpauthUri = getTotpUri(
-          rawTotpSecret,
-          invitation.email,
-          this.config.MFA_APP_NAME || 'Kalpak Solutions'
-        );
-        const qrCode = await generateTotpQrDataUrl(otpauthUri);
-        const backupCodes = generateBackupCodes(this.config.MFA_BACKUP_CODES_COUNT || 8);
-
-        mfaSetup = {
-          secret: rawTotpSecret,
-          qrCode,
-          backupCodes,
-        };
-      } catch (err) {
-        // Fallback gracefully if QR generation fails
-      }
-    }
-
     return {
       email: invitation.email,
       fullName: invitation.fullName,
@@ -1037,7 +964,6 @@ export class AuthService {
       tenantSlug: invitation.tenant.slug,
       isExpired,
       alreadyAccepted: invitation.acceptedAt !== null,
-      mfaSetup,
     };
   }
 
@@ -1063,35 +989,9 @@ export class AuthService {
       throw new BadRequestException('This invitation has expired. Please contact your organization administrator.');
     }
 
-    // Client Admins and Department Heads require 2-step authentication setup
-    const isClientAdmin = invitation.role.name === 'CLIENT_ADMIN';
+    // Sign-in protection is the e-mailed code at every sign-in; nothing to set up here
+    const enableMfa = false;
     const isDeptAdmin = invitation.role.name === 'DEPARTMENT_ADMIN';
-    const isMandatoryMfa = isClientAdmin || isDeptAdmin;
-    let enableMfa = false;
-    let encryptedTotpSecret: string | null = null;
-    let hashedBackupCodes: string[] = [];
-
-    if (dto.totpCode && dto.totpSecret) {
-      const cleanCode = dto.totpCode.trim();
-      const isValid = verifyTotp(cleanCode, dto.totpSecret);
-      if (!isValid) {
-        throw new BadRequestException(
-          'Invalid 6-digit authenticator verification code. Please check your authenticator app and try again.'
-        );
-      }
-
-      enableMfa = true;
-      encryptedTotpSecret = encryptSecret(dto.totpSecret, this.config.MFA_ENCRYPTION_KEY);
-      const plainBackupCodes =
-        dto.backupCodes && dto.backupCodes.length > 0
-          ? dto.backupCodes
-          : generateBackupCodes(this.config.MFA_BACKUP_CODES_COUNT || 8);
-      hashedBackupCodes = plainBackupCodes.map(hashBackupCode);
-    } else if (isMandatoryMfa) {
-      throw new BadRequestException(
-        `2-Step Authentication is mandatory for ${isDeptAdmin ? 'Department Head' : 'Administrator'} accounts. Please scan the QR code and enter the 6-digit code from your authenticator app.`
-      );
-    }
 
     const email = invitation.email.toLowerCase();
     const passwordHash = await hashPassword(dto.password);
@@ -1111,9 +1011,6 @@ export class AuthService {
             isActive: true,
             emailVerified: true,
             emailVerifiedAt: new Date(),
-            mfaEnabled: enableMfa,
-            mfaSecret: encryptedTotpSecret,
-            mfaBackupCodes: hashedBackupCodes,
           },
         });
       } else {
@@ -1125,13 +1022,6 @@ export class AuthService {
             passwordHash,
             emailVerified: true,
             emailVerifiedAt: user.emailVerifiedAt || new Date(),
-            ...(enableMfa
-              ? {
-                  mfaEnabled: true,
-                  mfaSecret: encryptedTotpSecret,
-                  mfaBackupCodes: hashedBackupCodes,
-                }
-              : {}),
           },
         });
       }
@@ -1358,52 +1248,42 @@ export class AuthService {
       throw new UnauthorizedException('Session is invalid or expired');
     }
 
-    if (!session.user.mfaSecret && (!session.user.mfaBackupCodes || session.user.mfaBackupCodes.length === 0)) {
-      throw new ForbiddenException('MFA is not configured for this account');
+    if (session.mfaVerified) return { success: true, mfaVerified: true };
+    if (!session.otpHash) {
+      throw new UnauthorizedException('No sign-in code was sent for this sign-in. Please sign in again.');
+    }
+    if (!session.otpExpiresAt || session.otpExpiresAt < new Date()) {
+      throw new UnauthorizedException('This code has expired. Ask for a new code.');
     }
 
     const cleanCode = (code || '').replace(/\s+|-/g, '').trim();
-    let isValid = false;
-
-    // 1. Try 6-digit TOTP verification first
-    if (/^\d{6}$/.test(cleanCode) && session.user.mfaSecret) {
-      const rawSecret = decryptSecret(session.user.mfaSecret, this.config.MFA_ENCRYPTION_KEY);
-      isValid = verifyTotp(cleanCode, rawSecret, 2);
-    }
-
-    // 2. Try Emergency Backup Code if TOTP failed or backup code format entered (XXXX-XXXX)
-    if (!isValid && session.user.mfaBackupCodes && session.user.mfaBackupCodes.length > 0) {
-      const backupResult = verifyAndConsumeBackupCode(cleanCode, session.user.mfaBackupCodes);
-      if (backupResult.valid && backupResult.matchedHash) {
-        isValid = true;
-        // Remove the consumed single-use backup code from database
-        const remainingCodes = session.user.mfaBackupCodes.filter(
-          (h) => h !== backupResult.matchedHash
-        );
-        await this.prisma.user.update({
-          where: { id: session.user.id },
-          data: { mfaBackupCodes: remainingCodes },
-        });
-      }
-    }
-
-    if (!isValid) {
+    if (!loginOtpMatches(session.id, cleanCode, session.otpHash)) {
+      const attempts = session.otpAttempts + 1;
+      const locked = attempts >= LOGIN_OTP_MAX_ATTEMPTS;
+      await this.prisma.session.update({
+        where: { id: session.id },
+        data: locked ? { otpAttempts: attempts, otpHash: null, revokedAt: new Date() } : { otpAttempts: attempts },
+      });
       await this.auditService.record({
         tenantId: session.activeTenantId,
         actorId: session.userId,
         eventType: AuditEventType.AUTH_MFA_FAILED,
         resourceType: 'SESSION',
         resourceId: session.id,
-        action: 'MFA_VERIFICATION_FAILED',
+        action: locked ? 'EMAIL_CODE_LOCKED' : 'EMAIL_CODE_WRONG',
         ipAddress,
         userAgent,
       });
-      throw new UnauthorizedException('Invalid verification code or backup code');
+      if (locked) {
+        throw new UnauthorizedException({ message: 'Too many wrong codes. Please sign in again.', code: 'OTP_LOCKED' });
+      }
+      const left = LOGIN_OTP_MAX_ATTEMPTS - attempts;
+      throw new UnauthorizedException(`Wrong code. ${left} ${left === 1 ? 'try' : 'tries'} left.`);
     }
 
     await this.prisma.session.update({
       where: { id: session.id },
-      data: { mfaVerified: true },
+      data: { mfaVerified: true, otpHash: null, otpExpiresAt: null },
     });
 
     await this.auditService.record({
@@ -1412,7 +1292,7 @@ export class AuthService {
       eventType: AuditEventType.AUTH_MFA_SUCCESS,
       resourceType: 'SESSION',
       resourceId: session.id,
-      action: 'MFA_VERIFIED_SUCCESS',
+      action: 'EMAIL_CODE_VERIFIED',
       ipAddress,
       userAgent,
     });
@@ -1641,141 +1521,6 @@ export class AuthService {
     };
   }
 
-  async getUserMfaStatus(userId: string) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { mfaEnabled: true, mfaBackupCodes: true },
-    });
-    if (!user) throw new NotFoundException('User not found');
-    return {
-      mfaEnabled: user.mfaEnabled,
-      backupCodesRemaining: user.mfaBackupCodes?.length || 0,
-    };
-  }
-
-  async setupUserMfa(userId: string, forceRegenerate = false) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, mfaEnabled: true, mfaSecret: true, mfaBackupCodes: true },
-    });
-    if (!user) throw new NotFoundException('User not found');
-
-    let rawSecret: string | null = null;
-
-    // If an MFA secret is already pending verification, reuse it to prevent rapid polls or page refreshes from invalidating the displayed QR code
-    if (!forceRegenerate && user.mfaSecret && !user.mfaEnabled) {
-      try {
-        rawSecret = decryptSecret(user.mfaSecret, this.config.MFA_ENCRYPTION_KEY);
-      } catch {
-        rawSecret = null;
-      }
-    }
-
-    if (!rawSecret) {
-      rawSecret = generateTotpSecret();
-      const backupCodes = generateBackupCodes(this.config.MFA_BACKUP_CODES_COUNT || 8);
-      const hashedBackupCodes = backupCodes.map((c) => hashBackupCode(c));
-      const encryptedSecret = encryptSecret(rawSecret, this.config.MFA_ENCRYPTION_KEY);
-
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: {
-          mfaSecret: encryptedSecret,
-          mfaBackupCodes: hashedBackupCodes,
-        },
-      });
-
-      const otpauthUri = getTotpUri(
-        rawSecret,
-        user.email,
-        this.config.MFA_APP_NAME || 'Kalpak Solutions'
-      );
-      const qrCode = await generateTotpQrDataUrl(otpauthUri);
-
-      return {
-        secret: rawSecret,
-        otpauthUri,
-        qrCode,
-        backupCodes,
-      };
-    }
-
-    // Reuse existing stable secret
-    const otpauthUri = getTotpUri(
-      rawSecret,
-      user.email,
-      this.config.MFA_APP_NAME || 'Kalpak Solutions'
-    );
-    const qrCode = await generateTotpQrDataUrl(otpauthUri);
-
-    const backupCodes = generateBackupCodes(this.config.MFA_BACKUP_CODES_COUNT || 8);
-    const hashedBackupCodes = backupCodes.map((c) => hashBackupCode(c));
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { mfaBackupCodes: hashedBackupCodes },
-    });
-
-    return {
-      secret: rawSecret,
-      otpauthUri,
-      qrCode,
-      backupCodes,
-    };
-  }
-
-  async enableUserMfa(
-    userId: string,
-    code: string,
-    sessionId?: string,
-    ipAddress?: string,
-    userAgent?: string
-  ) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
-    if (!user || !user.mfaSecret) {
-      throw new BadRequestException('MFA setup has not been initiated. Please generate a QR code first.');
-    }
-
-    const rawSecret = decryptSecret(user.mfaSecret, this.config.MFA_ENCRYPTION_KEY);
-    const cleanCode = (code || '').replace(/\s+|-/g, '').trim();
-    const isValid = verifyTotp(cleanCode, rawSecret, 2);
-    if (!isValid) {
-      throw new BadRequestException('Invalid verification code. Please check your authenticator app.');
-    }
-
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { mfaEnabled: true },
-    });
-
-    // Mark all active sessions of this user (including the current session) verified
-    await this.prisma.session.updateMany({
-      where: {
-        OR: [
-          { userId: user.id, revokedAt: null },
-          ...(sessionId ? [{ id: sessionId }] : []),
-        ],
-      },
-      data: { mfaVerified: true },
-    });
-
-    await this.auditService.record({
-      actorId: user.id,
-      eventType: AuditEventType.AUTH_MFA_ENABLED,
-      resourceType: 'USER',
-      resourceId: user.id,
-      action: 'MFA_ENABLED',
-      ipAddress,
-      userAgent,
-    });
-
-    return {
-      success: true,
-      message: 'Two-Factor Authentication (2FA) has been successfully activated for your account.',
-    };
-  }
-
   /**
    * Signed-in user changes their own password. Other devices are signed out; this one stays in.
    */
@@ -1819,46 +1564,6 @@ export class AuthService {
     return { success: true, message: 'Password changed. You have been signed out on your other devices.' };
   }
 
-  async disableUserMfa(
-    userId: string,
-    password?: string,
-    ipAddress?: string,
-    userAgent?: string
-  ) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-    });
-    if (!user) throw new NotFoundException('User not found');
-
-    // Always ask for the password: a stolen session alone must not be able to switch 2FA off
-    if (!password || !(await verifyPassword(password, user.passwordHash))) {
-      throw new UnauthorizedException('Enter your correct password to turn off 2FA.');
-    }
-
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: {
-        mfaEnabled: false,
-        mfaSecret: null,
-        mfaBackupCodes: [],
-      },
-    });
-
-    await this.auditService.record({
-      actorId: user.id,
-      eventType: AuditEventType.AUTH_MFA_DISABLED,
-      resourceType: 'USER',
-      resourceId: user.id,
-      action: 'MFA_DISABLED',
-      ipAddress,
-      userAgent,
-    });
-
-    return {
-      success: true,
-      message: 'Two-Factor Authentication (2FA) has been disabled.',
-    };
-  }
 }
 
 const COMMON_PASSWORDS = new Set(['password', 'password123', 'kalpak@123', 'kalpaksolutions123', 'admin@123', 'welcome@123', 'qwerty123', '12345678', '123456789', '1234567890']);

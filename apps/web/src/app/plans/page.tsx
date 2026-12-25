@@ -251,7 +251,7 @@ function PlansContent() {
           </h1>
 
           <p className="mt-4 text-base sm:text-lg text-slate-600 leading-relaxed">
-            All plans include ticket management, customer profiles, SLA monitoring, and 2FA security. Pick the right
+            All plans include ticket management, customer profiles, SLA monitoring, and e-mailed sign-in codes. Pick the right
             tier to match your technician fleet and automated routing needs.
           </p>
 

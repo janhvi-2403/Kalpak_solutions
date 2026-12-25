@@ -155,7 +155,7 @@ export default function ClientAdminsPage() {
 
       setFeedback({
         type: 'success',
-        message: `Invitation successfully dispatched to ${inviteEmail}. They will set their password and 2-step authentication.`,
+        message: `Invitation successfully dispatched to ${inviteEmail}. They will set their password; every sign-in is finished with a code e-mailed to them.`,
       });
 
       await fetchData();
@@ -297,7 +297,7 @@ export default function ClientAdminsPage() {
                 </Badge>
               </div>
               <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-                Manage organization co-administrators, invite new admins with 2-step authentication, and maintain business continuity.
+                Manage organization co-administrators, invite new admins, and maintain business continuity.
               </p>
             </div>
           </div>
@@ -324,7 +324,7 @@ export default function ClientAdminsPage() {
           </p>
           <p className="text-xs text-amber-700 leading-relaxed">
             Deactivation of the last active administrator is strictly prohibited by server-side policy to prevent organizational lockout.
-            All invited Client Admins are required to configure a password and 2-step authenticator upon accepting their invite.
+            Invited Client Admins set their own password. Every sign-in is finished with a 6-digit code e-mailed to them.
           </p>
         </div>
       </div>
@@ -391,10 +391,8 @@ export default function ClientAdminsPage() {
           <CardContent className="p-4">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">2-Step Auth (MFA)</p>
-                <p className="text-2xl font-bold text-blue-600 mt-1">
-                  {admins.filter((a) => a.mfaEnabled).length} / {admins.length}
-                </p>
+                <p className="text-xs font-medium text-slate-500 uppercase tracking-wider">Sign-in code</p>
+                <p className="text-2xl font-bold text-blue-600 mt-1">By email</p>
               </div>
               <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
                 <KeyRound className="w-5 h-5" />
@@ -415,7 +413,7 @@ export default function ClientAdminsPage() {
                 <Mail className="w-5 h-5" />
               </div>
             </div>
-            <p className="text-[11px] text-slate-400 mt-2">Awaiting password & 2FA activation</p>
+            <p className="text-[11px] text-slate-400 mt-2">Waiting for them to set a password</p>
           </CardContent>
         </Card>
       </div>
@@ -523,16 +521,10 @@ export default function ClientAdminsPage() {
                               CLIENT_ADMIN
                             </span>
                             <div>
-                              {admin.mfaEnabled ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                  <Lock className="w-2.5 h-2.5 text-emerald-600" />
-                                  2FA Active
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                                  2FA Pending
-                                </span>
-                              )}
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
+                                <Lock className="w-2.5 h-2.5 text-emerald-600" />
+                                Email code at sign-in
+                              </span>
                             </div>
                           </div>
                         </td>
@@ -630,7 +622,7 @@ export default function ClientAdminsPage() {
                 </span>
               </CardTitle>
               <CardDescription className="text-xs text-slate-500 mt-0.5">
-                Invited users who have not yet completed their password creation and 2-step authenticator pairing.
+                Invited users who have not yet set their password.
               </CardDescription>
             </div>
           </div>
@@ -745,7 +737,7 @@ export default function ClientAdminsPage() {
         isOpen={isInviteModalOpen}
         onClose={closeInviteModal}
         title="Invite Additional Client Administrator"
-        description="Grant full organizational management rights with mandatory 2-step authentication."
+        description="Grant full organizational management rights. They sign in with their password and a code e-mailed to them."
       >
         {createdInviteUrl ? (
           <div className="space-y-4 py-2">
@@ -755,7 +747,7 @@ export default function ClientAdminsPage() {
                 <span>Invitation Email Dispatched!</span>
               </div>
               <p className="text-emerald-800">
-                An invitation email has been sent to <strong>{inviteEmail}</strong>. They will set their password and pair their authenticator app.
+                An invitation email has been sent to <strong>{inviteEmail}</strong>. They will set their password, then sign in with a code e-mailed to them.
               </p>
             </div>
 

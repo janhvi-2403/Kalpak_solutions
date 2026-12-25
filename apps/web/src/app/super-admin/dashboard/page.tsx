@@ -212,7 +212,7 @@ export default function SuperAdminDashboardPage() {
             { id: 'billing', label: 'Billing & Payments', icon: Receipt, desc: 'Invoices & gateway' },
             { id: 'ai', label: 'Kalpak AI', icon: Bot, desc: 'AI on/off & usage' },
             { id: 'support', label: 'Support Inbox', icon: LifeBuoy, desc: 'Requests from companies' },
-            { id: 'account', label: 'My Account', icon: KeyRound, desc: 'Password & 2FA' },
+            { id: 'account', label: 'My Account', icon: KeyRound, desc: 'Password & sign-in' },
           ].map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -261,7 +261,7 @@ export default function SuperAdminDashboardPage() {
               {activeTab === 'billing' && 'Billing, Invoices & Payment Gateway'}
               {activeTab === 'ai' && 'Kalpak AI · Usage per Company'}
               {activeTab === 'support' && 'Support Inbox'}
-              {activeTab === 'account' && 'My Account · Password & Two-Factor Authentication'}
+              {activeTab === 'account' && 'My Account · Password & Sign-in Code'}
             </h1>
           </div>
 

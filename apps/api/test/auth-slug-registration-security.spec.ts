@@ -265,7 +265,7 @@ describe('Auth Organization Slug & Email Verification Security', () => {
 
       const res = await authService.verifyEmail({ token: 'used-token-val' });
       expect(res.success).toBe(true);
-      expect(res.message).toContain('already been verified');
+      expect(res.message).toContain('already verified');
       expect(mockPrisma.user.update).not.toHaveBeenCalled();
     });
   });

@@ -29,7 +29,7 @@ import { UserPrincipal } from '@kalpak/types';
 import { getConfig } from '@kalpak/config';
 import { generateCsrfToken } from '@kalpak/auth';
 import { SubdomainResolverService } from '../../core/tenant/subdomain-resolver.service';
-import { ChangePasswordDto, DisableMfaDto } from './dto/change-password.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { RateLimiterGuard, RateLimit } from '../../core/auth/rate-limiter.guard';
 
 @ApiTags('Authentication')
@@ -126,6 +126,7 @@ export class AuthController {
       activeTenantId: result.activeTenantId,
       memberships: result.memberships,
       mfaRequired: result.mfaRequired,
+      otpSentTo: result.otpSentTo,
       tenantSelectionRequired: result.tenantSelectionRequired,
       // Provide session token explicitly for headless/mobile API clients
       token: result.rawToken,
@@ -174,58 +175,23 @@ export class AuthController {
   async verifyEmail(
     @Body() dto: VerifyEmailDto,
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response
   ) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.get('user-agent');
-
-    const result = await this.authService.verifyEmail(dto, ipAddress, userAgent);
-
-    if (result.token) {
-      const maxAgeMs = this.config.SESSION_TTL_HOURS * 60 * 60 * 1000;
-      const cookieDomain = this.getCookieDomain(req);
-      const isSecure = this.config.COOKIE_SECURE || process.env.NODE_ENV === 'production' || !!process.env.RENDER;
-      res.cookie(this.config.SESSION_COOKIE_NAME, result.token, {
-        httpOnly: true,
-        secure: isSecure,
-        sameSite: isSecure ? 'none' : 'lax',
-        maxAge: maxAgeMs,
-        path: '/',
-        domain: cookieDomain,
-      });
-    }
-
-    return result;
+    return this.authService.verifyEmail(dto, ipAddress, userAgent);
   }
 
   @Public()
   @Get('verification-status')
-  @ApiOperation({ summary: 'Check if user has verified email on mobile device and fetch 2FA QR code for computer screen' })
+  @ApiOperation({ summary: 'Check if a user has verified their email (the sign-up page waits on this)' })
   async getVerificationStatus(
     @Query('email') email: string,
     @Query('key') key: string | undefined,
     @Req() req: Request,
-    @Res({ passthrough: true }) res: Response
   ) {
     const ipAddress = req.ip || req.socket.remoteAddress;
     const userAgent = req.get('user-agent');
-    const result = await this.authService.getVerificationStatus(email, ipAddress, userAgent, key);
-
-    if (result.token) {
-      const maxAgeMs = this.config.SESSION_TTL_HOURS * 60 * 60 * 1000;
-      const cookieDomain = this.getCookieDomain(req);
-      const isSecure = this.config.COOKIE_SECURE || process.env.NODE_ENV === 'production' || !!process.env.RENDER;
-      res.cookie(this.config.SESSION_COOKIE_NAME, result.token, {
-        httpOnly: true,
-        secure: isSecure,
-        sameSite: isSecure ? 'none' : 'lax',
-        maxAge: maxAgeMs,
-        path: '/',
-        domain: cookieDomain,
-      });
-    }
-
-    return result;
+    return this.authService.getVerificationStatus(email, ipAddress, userAgent, key);
   }
 
   @Public()
@@ -290,9 +256,10 @@ export class AuthController {
   }
 
   @AllowUnverifiedMfa()
+  @RateLimit({ points: 10, durationSeconds: 300 })
   @Post('mfa/verify')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Verify 6-digit TOTP code for MFA challenge' })
+  @ApiOperation({ summary: 'Verify the 6-digit sign-in code e-mailed after the password' })
   async verifyMfa(
     @Body() dto: MfaVerifyDto,
     @Req() req: Request & { session?: { id: string } }
@@ -304,48 +271,13 @@ export class AuthController {
     return this.authService.verifyMfa(sessionId, dto.code, ipAddress, userAgent);
   }
 
-  @Get('mfa/status')
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Get current user MFA status and backup codes state' })
-  async getMfaStatus(@CurrentUser() user: UserPrincipal) {
-    return this.authService.getUserMfaStatus(user.id);
-  }
-
-  @Post('mfa/setup')
   @AllowUnverifiedMfa()
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Generate TOTP secret and QR code for in-app 2-step authentication configuration' })
-  async setupMfa(@CurrentUser() user: UserPrincipal) {
-    return this.authService.setupUserMfa(user.id);
-  }
-
-  @Post('mfa/enable')
-  @AllowUnverifiedMfa()
-  @ApiBearerAuth()
+  @RateLimit({ points: 5, durationSeconds: 900 })
+  @Post('mfa/resend')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Verify 6-digit code and activate Two-Factor Authentication' })
-  async enableMfa(
-    @CurrentUser() user: UserPrincipal,
-    @Body() dto: MfaVerifyDto,
-    @Req() req: Request & { session?: { id: string } }
-  ) {
-    const ipAddress = req.ip || req.socket.remoteAddress;
-    const userAgent = req.get('user-agent');
-    return this.authService.enableUserMfa(user.id, dto.code, req.session?.id, ipAddress, userAgent);
-  }
-
-  @Post('mfa/disable')
-  @ApiBearerAuth()
-  @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Disable Two-Factor Authentication for current user' })
-  async disableMfa(
-    @CurrentUser() user: UserPrincipal,
-    @Body() body: DisableMfaDto,
-    @Req() req: Request
-  ) {
-    const ipAddress = req.ip || req.socket.remoteAddress;
-    const userAgent = req.get('user-agent');
-    return this.authService.disableUserMfa(user.id, body.password, ipAddress, userAgent);
+  @ApiOperation({ summary: 'E-mail a new 6-digit sign-in code (once a minute)' })
+  async resendLoginCode(@Req() req: Request & { session?: { id: string } }) {
+    return this.authService.resendLoginOtp(req.session?.id as string);
   }
 
   @Post('change-password')

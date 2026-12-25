@@ -48,16 +48,3 @@ describe('change password', () => {
     expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'PASSWORD_CHANGED' }));
   });
 });
-
-describe('turning off 2FA', () => {
-  it('always needs the password', async () => {
-    const user = { id: 'u1', passwordHash: await hashPassword('Old-Pass-2026!') };
-    const prisma: any = { user: { findUnique: jest.fn().mockResolvedValue(user), update: jest.fn() } };
-    const svc = new AuthService(prisma, { record: jest.fn() } as any, {} as any, {} as any);
-    await expect(svc.disableUserMfa('u1', undefined)).rejects.toThrow(/password/);
-    await expect(svc.disableUserMfa('u1', 'wrong')).rejects.toThrow(/password/);
-    expect(prisma.user.update).not.toHaveBeenCalled();
-    await svc.disableUserMfa('u1', 'Old-Pass-2026!');
-    expect(prisma.user.update).toHaveBeenCalled();
-  });
-});

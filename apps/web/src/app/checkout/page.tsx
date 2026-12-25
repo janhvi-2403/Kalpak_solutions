@@ -353,7 +353,7 @@ function CheckoutContent() {
     }
   };
 
-  // Onboarding flow: Register -> Verify & 2FA -> Plan -> Payment -> Company Setup -> Login -> Dashboard.
+  // Onboarding flow: Register -> Verify email -> Plan -> Payment -> Company Setup -> Login -> Dashboard.
   // Once company setup is finished, end the onboarding session and send the admin to sign in.
   const signOutToLogin = async () => {
     try {

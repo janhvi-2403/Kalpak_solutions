@@ -567,6 +567,40 @@ export class MailService implements OnModuleInit {
   }
 
   /**
+   * The 6-digit code people enter after their password when signing in.
+   */
+  async sendLoginOtpEmail(email: string, otpCode: string, fullName?: string | null): Promise<EmailDispatchResult> {
+    const safeName = (fullName || '').replace(/[<>&"']/g, '').trim() || 'there';
+    const subject = `${otpCode} is your Kalpak sign-in code`;
+    const textContent =
+      `Hello ${safeName},\n\nYour Kalpak sign-in code is: ${otpCode}\n\n` +
+      `It works for 10 minutes and only once. If you did not try to sign in, change your password.`;
+
+    const htmlContent = `
+<!DOCTYPE html>
+<html>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f8fafc; padding: 24px; color: #1e293b; margin: 0;">
+  <div style="max-width: 580px; margin: 0 auto; background: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; overflow: hidden;">
+    <div style="background: linear-gradient(135deg, #ea580c 0%, #f97316 100%); padding: 28px 24px; color: #ffffff;">
+      <h1 style="margin: 0; font-size: 20px; font-weight: 700;">Kalpak Solutions</h1>
+      <p style="margin: 4px 0 0 0; font-size: 13px; opacity: 0.9;">Sign-in code</p>
+    </div>
+    <div style="padding: 24px;">
+      <p style="font-size: 15px; margin-top: 0;">Hello ${safeName},</p>
+      <p style="font-size: 14px; color: #475569;">Enter this code to finish signing in:</p>
+      <div style="background: #fff7ed; border-radius: 8px; padding: 16px; margin: 20px 0; border: 1px solid #fed7aa; text-align: center;">
+        <span style="font-size: 32px; font-weight: 900; letter-spacing: 0.25em; color: #ea580c; font-family: monospace;">${otpCode}</span>
+      </div>
+      <p style="font-size: 12px; color: #64748b;">It works for 10 minutes and only once. If you did not try to sign in, change your password.</p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    return this.sendEmail({ to: email, subject, text: textContent, html: htmlContent });
+  }
+
+  /**
    * Dispatches employee workspace invitation email.
    */
   async sendInvitationEmail(

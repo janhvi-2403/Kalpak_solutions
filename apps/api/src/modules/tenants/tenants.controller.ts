@@ -19,6 +19,7 @@ import { TenantsService } from './tenants.service';
 import { SwitchTenantDto } from './dto/switch-tenant.dto';
 import { CreateInvitationDto, CreateTeamInvitationDto } from './dto/create-invitation.dto';
 import { UpdateOnboardingDto } from './dto/update-onboarding.dto';
+import { CreateManagedCompanyDto } from './dto/create-managed-company.dto';
 import { UpdateTenantPolicyDto } from './dto/update-tenant-policy.dto';
 import { IsObject } from 'class-validator';
 import { EntitlementsService } from '../../core/entitlements/entitlements.service';
@@ -339,6 +340,14 @@ export class TenantsController {
     return this.tenantsService.updateTenantPolicy(tenantId, user.id, dto, { allowPlatformFields: true });
   }
 
+  @Post('managed')
+  @UseGuards(PermissionsGuard)
+  @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
+  @ApiOperation({ summary: 'Super Admin: add a company by hand with a plan until a date; its Client Admin gets an invite' })
+  async createManagedCompany(@CurrentUser() user: UserPrincipal, @Body() dto: CreateManagedCompanyDto) {
+    return this.tenantsService.createManagedCompany(user.id, dto);
+  }
+
   @Patch(':id/subscription')
   @UseGuards(PermissionsGuard)
   @RequirePermissions(PermissionCode.TENANT_MANAGE_ALL)
@@ -351,6 +360,7 @@ export class TenantsController {
       billingCycle?: 'MONTHLY' | 'ANNUAL';
       status?: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'CANCELLED';
       endsAt?: string;
+      manual?: boolean;
     }
   ) {
     return this.tenantsService.updateTenantSubscription(tenantId, user.id, dto);

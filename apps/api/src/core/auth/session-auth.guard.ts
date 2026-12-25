@@ -108,8 +108,10 @@ export class SessionAuthGuard implements CanActivate {
       context.getClass(),
     ]);
 
-    if (user.mfaEnabled && !session.mfaVerified && !allowUnverifiedMfa) {
-      throw new UnauthorizedException('Multi-Factor Authentication (MFA) challenge required');
+    // A sign-in waiting for its e-mailed code (or an older authenticator sign-in) is not finished
+    const waitingForCode = Boolean(session.otpHash) || user.mfaEnabled;
+    if (waitingForCode && !session.mfaVerified && !allowUnverifiedMfa) {
+      throw new UnauthorizedException('Enter the 6-digit sign-in code we e-mailed you');
     }
 
     // 6. Attach authenticated user and session to the request

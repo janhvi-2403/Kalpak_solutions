@@ -29,8 +29,11 @@ import {
   UserCheck,
   Trash2,
   Gift,
+  Plus,
+  CalendarClock,
 } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
+import { AddCompanyDialog, ManualAccessDialog } from './manual-access-dialogs';
 
 // ── Types & Enums ─────────────────────────────────────────────────────────────
 
@@ -59,6 +62,8 @@ export interface CompanyTenantRecord {
   plan: PlanTierType;
   /** Plan code (STARTER, PROFESSIONAL, ENTERPRISE or a custom plan's code) */
   planCode?: string;
+  /** MANUAL = access given by the Super Admin; PAID = bought online; TRIAL; EXPIRED; NONE */
+  accessType?: string;
   registeredOn: string;
   planExpiry: string;
   activeUsers: number;
@@ -165,6 +170,7 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
       contactPhone: adminPhone,
       plan: mappedPlan,
       planCode: rawPlan || 'STARTER',
+      accessType: String(dbTenant.accessType || dbTenant.planState || ''),
       registeredOn: dbTenant.createdAt ? String(dbTenant.createdAt).substring(0, 10) : '2026-10-10',
       planExpiry: dbTenant.endsAt ? String(dbTenant.endsAt).substring(0, 10) : 'No expiration set',
       activeUsers: Number(dbTenant.activeUsers ?? realMembers.length ?? 0),
@@ -268,6 +274,9 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
   const [deleteTarget, setDeleteTarget] = useState<CompanyTenantRecord | null>(null);
   // Give a company a free trial (one per business is the rule; this is the super admin's exception)
   const [trialTarget, setTrialTarget] = useState<CompanyTenantRecord | null>(null);
+  // Super Admin adds companies by hand / gives manual access
+  const [showAddCompany, setShowAddCompany] = useState(false);
+  const [manualAccessTarget, setManualAccessTarget] = useState<CompanyTenantRecord | null>(null);
   const [trialDays, setTrialDays] = useState('14');
   const [isGrantingTrial, setIsGrantingTrial] = useState(false);
   const grantTrial = async () => {
@@ -772,6 +781,15 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
           <div className="flex md:flex-col items-center justify-end gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setShowAddCompany(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white hover:bg-orange-50 text-orange-700 text-xs font-bold shadow-md border border-orange-200 transition-colors"
+              title="Add a company by hand: plan until a date, no online payment"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add company</span>
+            </button>
+            <button
+              type="button"
               onClick={exportToCsv}
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold shadow-md transition-colors"
             >
@@ -1114,6 +1132,19 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                         >
                           {c.plan}
                         </span>
+                        {c.accessType === 'MANUAL' ? (
+                          <span className="mt-1 block w-fit rounded-md border border-teal-200 bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-teal-800" title="Access given by the Super Admin, no online payment">
+                            Manual access
+                          </span>
+                        ) : c.accessType === 'PAID' ? (
+                          <span className="mt-1 block w-fit rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                            Paid
+                          </span>
+                        ) : c.accessType === 'TRIAL' ? (
+                          <span className="mt-1 block w-fit rounded-md border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-[10px] font-bold text-blue-800">
+                            Trial
+                          </span>
+                        ) : null}
                       </td>
 
                       {/* Registered on */}
@@ -1259,6 +1290,16 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
                             className="p-1.5 rounded-xl text-slate-400 hover:text-rose-700 hover:bg-rose-50 transition-colors"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          {/* Give / extend manual access (plan until a date, no payment) */}
+                          <button
+                            type="button"
+                            onClick={() => setManualAccessTarget(c)}
+                            title="Give or extend manual access (plan until a date, no payment)"
+                            className="p-1.5 rounded-xl text-slate-500 hover:text-teal-700 hover:bg-teal-50 transition-colors"
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
                           </button>
 
                           {/* Give / extend a free trial */}
@@ -2457,6 +2498,26 @@ export function ClientsTenantsManagement({ tenants = [], onRefresh }: ClientsTen
             </div>
           </div>
         </div>
+      )}
+      {showAddCompany && (
+        <AddCompanyDialog
+          onClose={() => setShowAddCompany(false)}
+          onCreated={() => {
+            void onRefresh?.();
+          }}
+        />
+      )}
+
+      {manualAccessTarget && (
+        <ManualAccessDialog
+          company={manualAccessTarget}
+          onClose={() => setManualAccessTarget(null)}
+          onSaved={(message) => {
+            setManualAccessTarget(null);
+            showToast(message, 'success');
+            void onRefresh?.();
+          }}
+        />
       )}
     </div>
   );
