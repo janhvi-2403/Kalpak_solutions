@@ -129,14 +129,38 @@ export function containsTerm(normalizedText: string, term: string): boolean {
   return normalizedText.includes(` ${t} `);
 }
 
-export function detectPriority(text: string): { priority: Priority; reason: string | null } {
+/** A company's own urgency words, set by its admin in Settings (added to the built-in words). */
+export interface PriorityWords {
+  critical?: string[];
+  high?: string[];
+  low?: string[];
+}
+
+/**
+ * Priority from urgency words. The company's own words are checked first (so "printer down"
+ * can be made LOW even though "down" is a built-in HIGH word), then the built-in words.
+ * Within each list, Critical beats High beats Low. No word = MEDIUM, reason null.
+ */
+export function detectPriority(text: string, companyWords?: PriorityWords | null): { priority: Priority; reason: string | null } {
   const n = normalize(text);
-  const critical = CRITICAL_WORDS.find((w) => containsTerm(n, w));
-  if (critical) return { priority: 'CRITICAL', reason: `"${critical}"` };
-  const high = HIGH_WORDS.find((w) => containsTerm(n, w));
-  if (high) return { priority: 'HIGH', reason: `"${high}"` };
-  const low = LOW_WORDS.find((w) => containsTerm(n, w));
-  if (low) return { priority: 'LOW', reason: `"${low}"` };
+  const levels: { priority: Priority; words: string[] }[][] = [
+    [
+      { priority: 'CRITICAL', words: companyWords?.critical ?? [] },
+      { priority: 'HIGH', words: companyWords?.high ?? [] },
+      { priority: 'LOW', words: companyWords?.low ?? [] },
+    ],
+    [
+      { priority: 'CRITICAL', words: CRITICAL_WORDS },
+      { priority: 'HIGH', words: HIGH_WORDS },
+      { priority: 'LOW', words: LOW_WORDS },
+    ],
+  ];
+  for (const level of levels) {
+    for (const { priority, words } of level) {
+      const hit = words.find((w) => containsTerm(n, w));
+      if (hit) return { priority, reason: `"${hit}"` };
+    }
+  }
   return { priority: 'MEDIUM', reason: null };
 }
 
@@ -144,11 +168,12 @@ export function classifyTicket(
   input: ClassifyInput,
   departments: RoutingDepartment[],
   products: RoutingProduct[],
+  priorityWords?: PriorityWords | null,
 ): Classification {
   const text = `${input.title ?? ''} ${input.description ?? ''}`;
   const n = normalize(text);
   const byId = new Map(departments.map((d) => [d.id, d]));
-  const { priority, reason: priorityReason } = detectPriority(text);
+  const { priority, reason: priorityReason } = detectPriority(text, priorityWords);
   const result = (
     dept: RoutingDepartment | undefined,
     reason: string,
@@ -263,15 +288,16 @@ export function rankDepartments(
   return [...best.values()].sort((a, b) => b.confidence - a.confidence);
 }
 
-/** Loads what the classifier needs for one company (active departments and products). */
+/** Loads what the classifier needs for one company (active departments, products, urgency words). */
 export async function loadRoutingData(
   prisma: {
     department: { findMany: (args: any) => Promise<any[]> };
     product?: { findMany: (args: any) => Promise<any[]> };
+    tenantPolicy?: { findUnique: (args: any) => Promise<any> };
   },
   tenantId: string,
-): Promise<{ departments: RoutingDepartment[]; products: RoutingProduct[] }> {
-  const [departments, products] = await Promise.all([
+): Promise<{ departments: RoutingDepartment[]; products: RoutingProduct[]; priorityWords: PriorityWords }> {
+  const [departments, products, policy] = await Promise.all([
     prisma.department.findMany({
       where: { tenantId, isActive: true, deletedAt: null },
       select: { id: true, name: true, code: true, routingKeywords: true },
@@ -283,9 +309,22 @@ export async function loadRoutingData(
           take: 2000,
         })
       : Promise.resolve([]),
+    prisma.tenantPolicy?.findUnique
+      ? prisma.tenantPolicy
+          .findUnique({
+            where: { tenantId },
+            select: { priorityWordsCritical: true, priorityWordsHigh: true, priorityWordsLow: true },
+          })
+          .catch(() => null)
+      : Promise.resolve(null),
   ]);
   return {
     departments: (departments ?? []).map((d) => ({ ...d, routingKeywords: d.routingKeywords ?? [] })),
     products: products ?? [],
+    priorityWords: {
+      critical: policy?.priorityWordsCritical ?? [],
+      high: policy?.priorityWordsHigh ?? [],
+      low: policy?.priorityWordsLow ?? [],
+    },
   };
 }

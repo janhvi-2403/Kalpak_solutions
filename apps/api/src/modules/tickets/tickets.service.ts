@@ -269,8 +269,8 @@ export class TicketsService {
     if (dto.departmentId && opts.routingReason) autoNotes.push(`Auto-routed ${opts.routingReason}${opts.routingConfidence != null ? ` (confidence ${opts.routingConfidence}%)` : ''}.`);
     if ((policy?.autoRouting ?? true) && (!departmentId || !priority)) {
       try {
-        const { departments, products } = await loadRoutingData(this.prisma as any, tenantId);
-        const c = classifyTicket({ title: dto.title, description: dto.description, productId: assetProductId }, departments, products);
+        const { departments, products, priorityWords } = await loadRoutingData(this.prisma as any, tenantId);
+        const c = classifyTicket({ title: dto.title, description: dto.description, productId: assetProductId }, departments, products, priorityWords);
         if (!departmentId && c.departmentId) {
           departmentId = c.departmentId;
           routingMethod = c.method;

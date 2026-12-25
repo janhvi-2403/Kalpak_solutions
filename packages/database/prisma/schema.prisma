@@ -323,6 +323,10 @@ model TenantPolicy {
   aiRoutingEnabled         Boolean          @default(true) @map("ai_routing_enabled")
   /// Trust a confident AI answer enough to auto-assign in hybrid mode (otherwise suggestion only)
   aiRoutingTrust           Boolean          @default(false) @map("ai_routing_trust")
+  /// The company's own urgency words, checked before the built-in ones (e.g. "line 3 down")
+  priorityWordsCritical    String[]         @default([]) @map("priority_words_critical")
+  priorityWordsHigh        String[]         @default([]) @map("priority_words_high")
+  priorityWordsLow         String[]         @default([]) @map("priority_words_low")
   /// Keyword suggestions an admin dismissed, as "departmentId:keyword"
   dismissedKeywordSuggestions String[]      @default([]) @map("dismissed_keyword_suggestions")
   defaultDepartmentId   String?             @map("default_department_id") @db.Uuid

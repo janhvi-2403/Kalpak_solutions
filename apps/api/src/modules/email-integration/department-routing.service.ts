@@ -8,6 +8,8 @@ export interface RoutingResult {
   departmentCode?: string;
   departmentName?: string;
   priority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+  /** The urgency word that set the priority; undefined = no word matched (use the mailbox default) */
+  priorityReason?: string;
   category: string;
   matchedKeywords: string[];
   /** Why this department was picked (written to the ticket as an internal note) */
@@ -27,8 +29,8 @@ export class DepartmentRoutingService {
   constructor(private readonly prisma: PrismaService) {}
 
   async routeInboundEmail(tenantId: string, subject: string, bodyText: string): Promise<RoutingResult> {
-    const { departments, products } = await loadRoutingData(this.prisma as any, tenantId);
-    const c = classifyTicket({ title: subject ?? '', description: bodyText ?? '' }, departments, products);
+    const { departments, products, priorityWords } = await loadRoutingData(this.prisma as any, tenantId);
+    const c = classifyTicket({ title: subject ?? '', description: bodyText ?? '' }, departments, products, priorityWords);
     const dept = c.departmentId ? departments.find((d) => d.id === c.departmentId) : undefined;
 
     logger.info(
@@ -41,6 +43,7 @@ export class DepartmentRoutingService {
       departmentCode: dept?.code,
       departmentName: dept?.name,
       priority: c.priority,
+      priorityReason: c.priorityReason ?? undefined,
       category: c.category ?? 'General',
       matchedKeywords: c.matched,
       reason: c.reason ?? undefined,

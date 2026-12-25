@@ -373,7 +373,8 @@ export class InboundEmailService {
       // STEP 6: Department & Priority Classification
       // ───────────────────────────────────────────────────────────────────────
       let routedDepartmentId: string | undefined;
-      let ticketPriority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' = 'MEDIUM';
+      // The mailbox's default priority, unless the email contains an urgency word
+      let ticketPriority: 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL' = (emailConfig.defaultPriority as any) || 'MEDIUM';
       let routingReason: string | undefined;
       let routingMethod: string | undefined;
       let routingConfidence: number | undefined;
@@ -385,7 +386,7 @@ export class InboundEmailService {
           parsed.bodyText
         );
         routedDepartmentId = routing.departmentId;
-        ticketPriority = routing.priority;
+        if (routing.priorityReason) ticketPriority = routing.priority;
         if (routing.departmentId) {
           routingReason = `to ${routing.departmentName}: ${routing.reason}`;
           routingMethod = routing.method;

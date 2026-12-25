@@ -56,6 +56,9 @@ interface TenantPolicy {
   slaHoursLow?: number;
   escalationEnabled?: boolean;
   autoRouting?: boolean;
+  priorityWordsCritical?: string[];
+  priorityWordsHigh?: string[];
+  priorityWordsLow?: string[];
   escalateHeadAfterHours?: number | null;
   escalateAdminsAfterHours?: number | null;
   notificationChannels: string;
@@ -77,6 +80,15 @@ interface TenantPolicy {
   preferPreviousTechnician?: boolean;
   aiRoutingEnabled?: boolean;
   aiRoutingTrust?: boolean;
+}
+
+/** "a, b ,, c" -> ["a", "b", "c"] (the server also trims, lower-cases and removes repeats) */
+function splitWords(text: string): string[] {
+  return text
+    .split(/[,\n]/)
+    .map((w) => w.trim())
+    .filter(Boolean)
+    .slice(0, 50);
 }
 
 export default function SettingsPage() {
@@ -121,6 +133,8 @@ export default function SettingsPage() {
   const [preferPreviousTechnician, setPreferPreviousTechnician] = useState(true);
   const [aiRoutingEnabled, setAiRoutingEnabled] = useState(false);
   const [aiRoutingTrust, setAiRoutingTrust] = useState(false);
+  // Company's own urgency words, typed comma-separated
+  const [priorityWords, setPriorityWords] = useState({ critical: '', high: '', low: '' });
   const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
 
   // MFA / 2FA State
@@ -173,6 +187,11 @@ export default function SettingsPage() {
       setPreferPreviousTechnician(data.preferPreviousTechnician ?? true);
       setAiRoutingEnabled(data.aiRoutingEnabled ?? false);
       setAiRoutingTrust(data.aiRoutingTrust ?? false);
+      setPriorityWords({
+        critical: (data.priorityWordsCritical ?? []).join(', '),
+        high: (data.priorityWordsHigh ?? []).join(', '),
+        low: (data.priorityWordsLow ?? []).join(', '),
+      });
       const depts = await apiClient<{ id: string; name: string }[]>('/departments').catch(() => []);
       setDepartments(Array.isArray(depts) ? depts : []);
     } catch (err) {
@@ -334,6 +353,9 @@ export default function SettingsPage() {
           preferPreviousTechnician,
           aiRoutingEnabled,
           aiRoutingTrust,
+          priorityWordsCritical: splitWords(priorityWords.critical),
+          priorityWordsHigh: splitWords(priorityWords.high),
+          priorityWordsLow: splitWords(priorityWords.low),
         }),
       });
 
@@ -411,6 +433,13 @@ export default function SettingsPage() {
         >
           <Mail className="w-4 h-4" />
           Email Configuration
+        </Link>
+        <Link
+          href="/dashboard/settings/email-to-ticket"
+          className="px-4 py-2.5 text-slate-600 hover:text-slate-900 border-b-2 border-transparent transition-colors flex items-center gap-2"
+        >
+          <Mail className="w-4 h-4" />
+          Email-to-Ticket
         </Link>
       </div>
 
@@ -746,6 +775,40 @@ export default function SettingsPage() {
                   </label>
                 )}
                 {can('aiRouting') && <AiUsageMeter />}
+              </div>
+
+              <div className="rounded-lg border border-slate-200 p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900">Your urgency words</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Words in a new ticket (subject or message) that set its priority. Your words are checked first, then
+                    the standard ones (&ldquo;production stopped&rdquo;, &ldquo;urgent&rdquo;, &ldquo;how to&rdquo;&hellip;).
+                    Separate words or phrases with commas. A ticket with no urgency word gets the default priority.
+                  </p>
+                </div>
+                {([
+                  { key: 'critical', label: 'Critical', example: 'line 3 down, boiler leak, main server down' },
+                  { key: 'high', label: 'High', example: 'customer waiting, shipment on hold' },
+                  { key: 'low', label: 'Low', example: 'quotation, brochure, printer down' },
+                ] as const).map(({ key, label, example }) => (
+                  <div key={key}>
+                    <label htmlFor={`pw-${key}`} className="block text-xs font-medium text-slate-700 mb-1">
+                      {label}
+                    </label>
+                    <textarea
+                      id={`pw-${key}`}
+                      rows={2}
+                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      placeholder={`e.g. ${example}`}
+                      value={priorityWords[key]}
+                      onChange={(e) => setPriorityWords((prev) => ({ ...prev, [key]: e.target.value }))}
+                    />
+                  </div>
+                ))}
+                <p className="text-xs text-slate-500">
+                  Up to 50 per level, whole words only (&ldquo;fire&rdquo; does not match &ldquo;firewall&rdquo;). Staff can
+                  still change a ticket&rsquo;s priority by hand.
+                </p>
               </div>
 
               <Select

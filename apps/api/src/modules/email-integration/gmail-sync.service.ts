@@ -563,7 +563,8 @@ export class GmailSyncService implements OnModuleInit, OnModuleDestroy {
                   routingMethod = routing.method;
                   routingConfidence = routing.confidence;
                 }
-                if (routing.priority) priority = routing.priority as TicketPriority;
+                // Only an urgency word overrides the mailbox's default priority
+                if (routing.priorityReason) priority = routing.priority as TicketPriority;
               } catch (routeErr) {
                 this.logger.warn(`Auto-route error, using default: ${routeErr}`);
               }

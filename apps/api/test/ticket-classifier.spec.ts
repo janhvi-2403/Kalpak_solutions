@@ -63,6 +63,30 @@ describe('ticket classifier', () => {
   });
 });
 
+describe("company's own urgency words", () => {
+  const words = { critical: ['line 3 down'], high: ['customer waiting'], low: ['printer down'] };
+
+  it('uses the company words', () => {
+    expect(detectPriority('Line 3 down since 9am', words)).toEqual({ priority: 'CRITICAL', reason: '"line 3 down"' });
+    expect(detectPriority('Customer waiting at the counter', words).priority).toBe('HIGH');
+  });
+
+  it('checks company words before the built-in ones', () => {
+    // "down" alone is a built-in HIGH word; the company made "printer down" LOW
+    expect(detectPriority('Printer down on 2nd floor', words).priority).toBe('LOW');
+    expect(detectPriority('Printer down on 2nd floor').priority).toBe('HIGH');
+  });
+
+  it('still uses the built-in words when no company word matches', () => {
+    expect(detectPriority('Production stopped', words).priority).toBe('CRITICAL');
+    expect(detectPriority('Please update my address', words)).toEqual({ priority: 'MEDIUM', reason: null });
+  });
+
+  it('classifyTicket passes them through', () => {
+    expect(classifyTicket({ title: 'line 3 down' }, depts, products, words).priority).toBe('CRITICAL');
+  });
+});
+
 describe('DepartmentRoutingService (email) uses the classifier', () => {
   it('routes by company keywords and gives a reason', async () => {
     const prisma: any = {
@@ -73,6 +97,22 @@ describe('DepartmentRoutingService (email) uses the classifier', () => {
     expect(r.departmentId).toBe('d-elec');
     expect(r.priority).toBe('HIGH');
     expect(r.reason).toContain('vfd');
+  });
+
+  it("loads the company's urgency words", async () => {
+    const prisma: any = {
+      department: { findMany: jest.fn().mockResolvedValue([IT, ELEC]) },
+      tenantPolicy: { findUnique: jest.fn().mockResolvedValue({ priorityWordsCritical: ['line 3 down'], priorityWordsHigh: [], priorityWordsLow: [] }) },
+    };
+    const r = await new DepartmentRoutingService(prisma).routeInboundEmail('t1', 'Line 3 down', '');
+    expect(r.priority).toBe('CRITICAL');
+    expect(r.priorityReason).toBe('"line 3 down"');
+  });
+
+  it('says when no urgency word matched (so the mailbox default applies)', async () => {
+    const prisma: any = { department: { findMany: jest.fn().mockResolvedValue([IT]) } };
+    const r = await new DepartmentRoutingService(prisma).routeInboundEmail('t1', 'Hello', 'please call me');
+    expect(r.priorityReason).toBeUndefined();
   });
 
   it('no longer dumps unmatched emails into the first department', async () => {

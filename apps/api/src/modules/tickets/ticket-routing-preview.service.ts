@@ -110,8 +110,8 @@ export class TicketRoutingPreviewService {
 
   async preview(tenantId: string, text: string) {
     const { policy, summary } = await this.policySummary(tenantId);
-    const { departments, products } = await loadRoutingData(this.prisma as any, tenantId);
-    const c = classifyTicket({ title: text, description: '' }, departments, products);
+    const { departments, products, priorityWords } = await loadRoutingData(this.prisma as any, tenantId);
+    const c = classifyTicket({ title: text, description: '' }, departments, products, priorityWords);
 
     // Same decisions as ticket creation: classifier (if on) → default department → nobody
     let departmentId: string | null = null;

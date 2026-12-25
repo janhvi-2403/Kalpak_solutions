@@ -6,7 +6,7 @@ import {
   NotificationChannel,
   PlatformAccess,
 } from '@kalpak/types';
-import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID, IsIn } from 'class-validator';
+import { IsEnum, IsOptional, IsBoolean, IsInt, Min, Max, IsDateString, IsUUID, IsIn, IsArray, ArrayMaxSize, IsString, MaxLength } from 'class-validator';
 
 export class UpdateTenantPolicyDto {
   @IsOptional()
@@ -103,6 +103,30 @@ export class UpdateTenantPolicyDto {
   @IsOptional()
   @IsBoolean()
   aiRoutingEnabled?: boolean;
+
+  /** Company's own Critical words, checked before the built-in ones, e.g. "line 3 down" */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  priorityWordsCritical?: string[];
+
+  /** Company's own High words, checked before the built-in ones, e.g. "customer waiting" */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  priorityWordsHigh?: string[];
+
+  /** Company's own Low words, checked before the built-in ones, e.g. "quotation" */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsString({ each: true })
+  @MaxLength(60, { each: true })
+  priorityWordsLow?: string[];
 
   /** Let a very confident AI answer auto-assign in hybrid mode (otherwise suggestion only) */
   @IsOptional()

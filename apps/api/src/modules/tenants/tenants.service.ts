@@ -1026,6 +1026,15 @@ export class TenantsService {
     // Features are managed by the platform only
     delete dto.featureOverrides;
 
+    // Urgency words: trimmed, lower case, no blanks or repeats; a word belongs to one level only
+    const seenWords = new Set<string>();
+    for (const key of ['priorityWordsCritical', 'priorityWordsHigh', 'priorityWordsLow']) {
+      if (!Array.isArray(dto[key])) continue;
+      dto[key] = (dto[key] as string[])
+        .map((w) => String(w).trim().toLowerCase().replace(/\s+/g, ' '))
+        .filter((w) => w.length >= 2 && !seenWords.has(w) && (seenWords.add(w), true));
+    }
+
     if (dto.escalateHeadAfterHours && dto.escalateAdminsAfterHours && dto.escalateAdminsAfterHours < dto.escalateHeadAfterHours) {
       throw new BadRequestException('Admins should be alerted after the department head, not before');
     }
